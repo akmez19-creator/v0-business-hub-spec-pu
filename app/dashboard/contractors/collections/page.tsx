@@ -71,12 +71,12 @@ export default async function ContractorCollectionsPage() {
   const { data: deliveries } = riderIds.length > 0
     ? await supabase
         .from('deliveries')
-        .select('id, customer_name, locality, amount, status, payment_method, payment_juice, payment_cash, payment_bank, payment_status, delivery_date, rider_id, payment_proof_url')
+        .select('id, customer_name, locality, amount, status, payment_method, payment_juice, payment_cash, payment_bank, payment_status, delivery_date:active_date, rider_id, payment_proof_url')
         .in('rider_id', riderIds)
-        .gte('delivery_date', sevenDaysAgoStr)
-        .lte('delivery_date', todayStr)
+        .gte('active_date', sevenDaysAgoStr)
+        .lte('active_date', todayStr)
         .eq('status', 'delivered')
-        .order('delivery_date', { ascending: false })
+        .order('active_date', { ascending: false })
     : { data: [] }
 
   const mapped = (deliveries || []).map(d => ({
@@ -105,23 +105,23 @@ export default async function ContractorCollectionsPage() {
   const { data: cashPendingData } = riderIds.length > 0
     ? await adminDb
         .from('deliveries')
-        .select('id, index_no, customer_name, payment_cash, cash_collected, contractor_cash_counted, contractor_cash_denoms, contractor_cash_counted_at, cash_collected_at, delivery_date, rider_id')
+        .select('id, index_no, customer_name, payment_cash, cash_collected, contractor_cash_counted, contractor_cash_denoms, contractor_cash_counted_at, cash_collected_at, delivery_date:active_date, rider_id')
         .in('rider_id', riderIds)
         .gt('payment_cash', '0')
         .eq('cash_collected', false)
-        .gte('delivery_date', startOfMonth.toISOString().split('T')[0])
-        .order('delivery_date', { ascending: false })
+        .gte('active_date', startOfMonth.toISOString().split('T')[0])
+        .order('active_date', { ascending: false })
     : { data: [] }
 
   // Already collected by store
   const { data: cashCollectedData } = riderIds.length > 0
     ? await adminDb
         .from('deliveries')
-        .select('id, index_no, customer_name, payment_cash, cash_collected, contractor_cash_counted, contractor_cash_denoms, contractor_cash_counted_at, cash_collected_at, delivery_date, rider_id')
+        .select('id, index_no, customer_name, payment_cash, cash_collected, contractor_cash_counted, contractor_cash_denoms, contractor_cash_counted_at, cash_collected_at, delivery_date:active_date, rider_id')
         .in('rider_id', riderIds)
         .gt('payment_cash', '0')
         .eq('cash_collected', true)
-        .gte('delivery_date', startOfMonth.toISOString().split('T')[0])
+        .gte('active_date', startOfMonth.toISOString().split('T')[0])
         .order('cash_collected_at', { ascending: false })
     : { data: [] }
 

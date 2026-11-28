@@ -79,7 +79,7 @@ function AgentAttendanceRow({ agent, color, today }: { agent: AgentSummary; colo
         <Stat label="Avg start" value={at.averageStart ?? '-'} hint="Mean first footprint on present days" />
         <Stat label="Avg finish" value={at.averageEnd ?? '-'} hint="Mean last footprint on finished present days" />
         <Stat
-          label="Inbox"
+          label="Lead Desk"
           value={agent.activity.replies ? `${agent.activity.replies} sent` : '-'}
           hint={`${agent.activity.replies} replies · ${agent.activity.opens} leads opened · ${agent.activity.stars} starred · ${agent.activity.orderChanges} order edits`}
         />

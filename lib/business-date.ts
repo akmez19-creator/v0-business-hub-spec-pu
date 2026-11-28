@@ -33,6 +33,12 @@ export function muToday(): string {
 export const MAURITIUS_TZ = 'Indian/Mauritius'
 
 /**
+ * First day the system is used for real (owner, 4 Nov 2026: "everything before was a trial").
+ * Money ledgers and balances start here; earlier rows are test data and must not appear in totals.
+ */
+export const SYSTEM_LIVE_FROM = '2026-11-03'
+
+/**
  * NOW, AS A MAURITIUS WALL CLOCK.
  *
  * `muToday()` fixes the calendar day, but the delivery-date rule also needs the

@@ -1,7 +1,27 @@
 import type { UnifiedThread } from '@/lib/inbox/unified'
 import type { LeadMessage } from '@/lib/inbox/lead-actions'
+import { CALL_AFTER_MS, CALL_WINDOW_MS, callStillOpen } from '@/lib/inbox/call-list'
 
-export type QueueView = 'all' | 'needs-reply-24h' | 'client-silent-24h' | 'needs-action' | 'client-silent' | 'closed' | 'unread' | 'starred'
+export type QueueView = 'all' | 'needs-reply-24h' | 'client-silent-24h' | 'needs-action' | 'client-silent' | 'closed' | 'unread' | 'starred' | 'to-call'
+
+/**
+ * A WhatsApp lead who went quiet 24 h+ ago after our last message: Meta no
+ * longer lets us text them (#131047), so the phone is the only channel left.
+ * Stays on the list for 3 days, minus the calls already logged.
+ */
+export function needsCall(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' | 'updatedAt' | 'call'> & Partial<Pick<UnifiedThread, 'channel' | 'orderConfirmedLast' | 'orderOnFile' | 'adClickOnly'>> & Outcome, now = Date.now()): boolean {
+  if (row.channel !== 'whatsapp' || !isAwaitingCustomer(row)) return false
+  // Already a client: an order is booked on this number (or our last message
+  // confirmed one) - the rider calls, not the team.
+  if (row.orderOnFile || row.orderConfirmedLast) return false
+  // Only Meta's prefilled "Can I get more info on this?" ever came in: a tap
+  // on the ad, often by mistake. Nothing was asked, so nobody rings them.
+  if (row.adClickOnly) return false
+  const at = row.updatedAt ? Date.parse(row.updatedAt) : Number.NaN
+  if (!Number.isFinite(at)) return false
+  const age = now - at
+  return age >= CALL_AFTER_MS && age <= CALL_WINDOW_MS && callStillOpen(row.call, now)
+}
 
 type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark'>
 
@@ -84,7 +104,11 @@ export function latestActivityAt(timestamps: (string | null | undefined)[]): str
 }
 
 /** Views narrow the queue; every view lists the most recent activity first (owner's call, 15 Sep). */
-export function newestConversations<T extends Pick<UnifiedThread, 'key' | 'updatedAt' | 'stage' | 'unreadCount' | 'answeredByPhone' | 'star'> & Partial<Pick<UnifiedThread, 'channel'>> & Outcome>(rows: T[], view: QueueView, now = Date.now()): T[] {
+export function newestConversations<T extends Pick<UnifiedThread, 'key' | 'updatedAt' | 'stage' | 'unreadCount' | 'answeredByPhone' | 'star' | 'call'> & Partial<Pick<UnifiedThread, 'channel'>> & Outcome>(rows: T[], view: QueueView, now = Date.now()): T[] {
+  // To call: the oldest silence first - that lead is closest to falling off the 3-day list.
+  if (view === 'to-call') {
+    return rows.filter((r) => needsCall(r, now)).sort((a, b) => Date.parse(a.updatedAt ?? '') - Date.parse(b.updatedAt ?? ''))
+  }
   // Starred = escalated by a person; newest star first, regardless of chat activity.
   if (view === 'starred') {
     return rows.filter((r) => r.star).sort((a, b) => Date.parse(b.star!.starredAt) - Date.parse(a.star!.starredAt))

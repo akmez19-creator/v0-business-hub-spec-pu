@@ -1,4 +1,5 @@
 import { generateText, Output } from 'ai'
+import { openaiDirect } from '@/lib/ai/openai-direct'
 import { type NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 
@@ -26,7 +27,9 @@ export async function POST(request: NextRequest) {
 
     // Use AI to extract transaction details from the screenshot
     const { output } = await generateText({
-      model: 'openai/gpt-4o',
+      // Same key the inbox AI runs on (the owner's OpenAI account) - the shared gateway has no credit and
+      // silently failed every read, which is what "could not be read automatically" was.
+      model: openaiDirect('gpt-4o'),
       output: Output.object({ schema: transferSchema }),
       messages: [
         {
@@ -39,18 +42,21 @@ export async function POST(request: NextRequest) {
             },
             {
               type: 'text',
-              text: `Extract the MCB Juice transfer details from this screenshot.
-              
-Look for these specific fields:
-1. Transaction reference - usually starts with "FT" and ends with "\\BNK" (e.g., "FT25342DSH15\\BNK")
-2. Transaction amount - the MUR amount shown (e.g., "MUR -14,174.00" means 14174)
-3. Recipient name - the business name after the pipe symbol (e.g., "HOT SALES MARKETING LTD")
-4. Transaction date - in the format shown (convert to YYYY-MM-DD)
-5. Transaction type - "Outgoing" or "Incoming"
+              text: `This is a payment proof from MCB (Mauritius Commercial Bank): either an MCB Juice app screen, an MCB
+transfer receipt / e-receipt ("Issued on ...", "The Mauritius Commercial Bank Limited"), or a bank statement line.
+Read it carefully, including small print and the top of the document, and extract:
 
-IMPORTANT: 
-- The amount MUST be a positive number. If the screen shows "MUR -14,174.00", return 14174 (not -14174).
-- Remove commas from amounts: "14,174.00" becomes 14174`,
+1. Transaction reference - the bank reference, usually starting with "FT" followed by letters/digits
+   (e.g. "FT25342DSH15\\BNK", "FT26308T7T13"); the "\\BNK" suffix may be absent. Also accept labels like
+   "Reference", "Transaction ref", "Ref No". Return it exactly as printed (uppercase, no spaces).
+2. Transaction amount - the MUR amount transferred (e.g. "MUR -14,174.00" or "Rs 6,296.00" -> 14174 / 6296).
+3. Recipient name - the beneficiary / payee (e.g. "HOT SALES MARKETING LTD").
+4. Transaction date - convert to YYYY-MM-DD ("04 November 2026" -> 2026-11-04).
+5. Transaction type - "Outgoing" or "Incoming" if shown.
+
+IMPORTANT:
+- The amount MUST be a positive number without commas.
+- If a field is genuinely not visible, return null for that field only - never invent a value.`,
             },
           ],
         },
@@ -84,9 +90,10 @@ IMPORTANT:
     })
   } catch (error) {
     console.error('Error extracting transfer details:', error)
+    // Tell the client WHY (model down, no credit, unreadable) so the screen can say so instead of a bare "could not read".
     return NextResponse.json(
-      { error: 'Failed to extract transfer details' },
-      { status: 500 }
+      { success: false, error: (error as Error).message || 'Failed to extract transfer details' },
+      { status: 200 }
     )
   }
 }

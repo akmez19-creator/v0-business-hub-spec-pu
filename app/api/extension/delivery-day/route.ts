@@ -87,7 +87,7 @@ export async function PUT(request: NextRequest) {
       const { data: row } = await auth.supabase.from('extension_settings').select('holidays').eq('id', 1).single()
       const holidays: Array<{ start: string; end: string; label?: string }> = Array.isArray(row?.holidays) ? row.holidays : []
       if (!activePinnedDeliveryDate(pinned, mauritiusNow())) {
-        return NextResponse.json({ success: false, error: 'The delivery date cannot be in the past.' }, { status: 400 })
+        return NextResponse.json({ success: false, error: 'The delivery date must be after today - today\'s sheets are already out.' }, { status: 400 })
       }
       if (!activePinnedDeliveryDate(pinned, mauritiusNow(), holidays)) {
         const hit = holidays.find(h => pinned >= h.start && pinned <= (h.end || h.start))

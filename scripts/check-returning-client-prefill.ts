@@ -11,7 +11,10 @@ const regions = ['Curepipe', 'St Hilaire', 'Rose Hill']
 
 // 1. Locality matched case-insensitively to the ACTIVE list; alt phone normalised to 8 digits.
 const p = prefillFromLastDelivery(last, regions)
-assert.deepEqual(p, { fields: { customerName: 'Dada Sa Tah', contact2: '57112233', region: 'St Hilaire', notes: 'Blue gate, call before' }, localityNotInList: false })
+assert.deepEqual(p, { fields: { customerName: 'Dada Sa Tah', contact1: '', contact2: '57112233', region: 'St Hilaire', notes: 'Blue gate, call before' }, localityNotInList: false })
+// 1b. Matched by name (no number on the thread): the record's number rides along, normalised.
+assert.equal(prefillFromLastDelivery(last, regions, '+230 5820 7097').fields.contact1, '58207097')
+assert.equal(prefillFromLastDelivery(last, regions, '2123456').fields.contact1, '', 'a landline is never the order phone')
 
 // 2. Locality no longer served -> left blank and flagged, never a value the dropdown cannot show.
 const gone = prefillFromLastDelivery({ ...last, locality: 'Ebene' }, regions)

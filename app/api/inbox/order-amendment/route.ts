@@ -21,7 +21,13 @@
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
-import { priceFor, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { MAX_QUICK_ORDER_QTY, priceFor, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { listNamesFor } from '@/lib/list-labels'
+import { resolveRegionAllocation } from '@/lib/allocation/resolve'
+import { AMEND_WINDOW_DAYS, isAmendable } from '@/lib/inbox/ride-with'
+import { mauritiusNow, todayInMauritius } from '@/lib/business-date'
+import { printedOnSheet } from '@/lib/rider-sheet-changes'
+import { isAiAgent } from '@/lib/inbox-ai-agent/identity'
 
 const ORDER_ROLES = ['admin', 'manager', 'marketing_agent', 'marketing_back_office', 'marketing_front_office']
 
@@ -32,10 +38,18 @@ type Body = {
   id?: string
   /** The phone of the thread being answered - proves the order is this customer's. */
   contact1?: string
+  /** The customer's corrected number (Sam Sam, 25 Nov: booked on another Sam Sam's number). */
+  newContact1?: string
   deliveryDate?: string
   qty?: number
   region?: string
   products?: string
+  /** The full new notes text (already merged with what the order carried). */
+  notes?: string
+  productId?: string
+  expectedAmount?: number
+  appendNote?: string
+  source?: 'chat' | 'call' | 'call_location'
 }
 
 export async function POST(request: Request) {
@@ -44,7 +58,7 @@ export async function POST(request: Request) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return NextResponse.json({ success: false, error: 'Not authenticated' }, { status: 401 })
 
-    const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
+    const { data: profile } = await supabase.from('profiles').select('role, approved').eq('id', user.id).single()
     if (!profile || !ORDER_ROLES.includes(profile.role)) {
       return NextResponse.json({ success: false, error: 'Not authorized to change orders' }, { status: 403 })
     }
@@ -57,7 +71,7 @@ export async function POST(request: Request) {
 
     const { data: order } = await admin
       .from('deliveries')
-      .select('id, status, contact_1, contact_2, delivery_date, locality, products, qty, amount, sales_type, parent_delivery_id')
+      .select('id, status, contact_1, contact_2, delivery_date, locality, products, qty, amount, sales_type, parent_delivery_id, notes, stock_out, active_date, rider_id, rescheduled_to, product_id, payment_method, payment_status, updated_at')
       .eq('id', id)
       .maybeSingle()
     if (!order) return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 })
@@ -76,16 +90,69 @@ export async function POST(request: Request) {
         { status: 409 },
       )
     }
+    // Weeks past its day, a pending row is a parcel the rider never marked,
+    // not the order this chat is about. The panel no longer offers it as the
+    // target; a tab opened before that must not rewrite it either.
+    const callLocation = body.source === 'call_location'
+    const forCall = body.source === 'call' || callLocation
+    if (callLocation && (typeof body.region !== 'string' || !body.region.trim() || body.region.length > 160 || body.deliveryDate !== undefined || body.qty !== undefined || body.productId !== undefined || body.appendNote !== undefined)) {
+      return NextResponse.json({ success: false, error: 'Choose only the corrected delivery locality.' }, { status: 400 })
+    }
+    if (forCall && ((!profile.approved && profile.role !== 'admin') || (await isAiAgent(user.id)))) {
+      return NextResponse.json({ success: false, error: 'Only approved staff can change an order from a confirmation call.' }, { status: 403 })
+    }
+    const amendmentDay = forCall ? order.active_date ?? order.delivery_date : order.delivery_date
+    if (!isAmendable({ deliveryDate: amendmentDay }, todayInMauritius())) {
+      const due = (amendmentDay || '').slice(0, 10) || 'an unknown day'
+      return NextResponse.json(
+        { success: false, error: `This order was due on ${due}, more than ${AMEND_WINDOW_DAYS} days ago, so it is not the one this chat is about. Create a new order instead, and mark the old one delivered in Deliveries if it was.` },
+        { status: 409 },
+      )
+    }
 
     const updates: Record<string, unknown> = {}
     /** Date and locality belong to the whole drop, so add-ons follow. */
     const dropUpdates: Record<string, unknown> = {}
     const changed: string[] = []
+    let recordCallPostponement: (() => Promise<void>) | undefined
+
+    // ON THE RIDER'S PAPER OR VAN = THE RIDER'S ORDER FOR THAT DAY. Checked once, used by the date AND the address.
+    const round = String((order as { active_date?: string | null }).active_date ?? '')
+    const riderOnRound = (order as { rider_id?: string | null }).rider_id ?? null
+    const printedAt = riderOnRound && round ? await printedOnSheet(admin, id, round, riderOnRound) : null
+    const committed = Boolean(riderOnRound) && (Boolean((order as { stock_out?: boolean }).stock_out) || Boolean(printedAt))
+    const byAi = committed ? await isAiAgent(user.id) : false
+    const where = printedAt ? 'printed sheet' : 'van'
+
+    if (forCall) {
+      const { data: call, error: callError } = await admin.from('order_confirmation_calls').select('outcome').eq('delivery_id', id).maybeSingle()
+      if (callError) return NextResponse.json({ success: false, error: 'Could not verify the call outcome. Try again.' }, { status: 503 })
+      if (call?.outcome === 'cancelled') return NextResponse.json({ success: false, error: 'The client cancelled on the call. Ask dispatch to review this order.' }, { status: 409 })
+      if (body.products !== undefined || body.notes !== undefined || (!callLocation && body.region !== undefined)) return NextResponse.json({ success: false, error: 'Use the catalogue picker or rider note field.' }, { status: 400 })
+      if ((body.productId !== undefined || body.qty !== undefined) && (
+        typeof body.productId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(body.productId) ||
+        typeof body.qty !== 'number' || !Number.isInteger(body.qty) || body.qty < 1 || body.qty > MAX_QUICK_ORDER_QTY ||
+        typeof body.expectedAmount !== 'number' || !Number.isFinite(body.expectedAmount)
+      )) return NextResponse.json({ success: false, error: 'Choose a catalogue product and a valid quantity.' }, { status: 400 })
+      if (body.productId && (committed || order.stock_out || order.payment_status === 'paid' || order.payment_method === 'already_paid' || (order.sales_type || 'sale') !== 'sale')) {
+        return NextResponse.json({ success: false, error: 'This item or quantity cannot be changed from a call. Ask dispatch to review the printed, loaded, paid or non-sale order.' }, { status: 409 })
+      }
+      if (body.deliveryDate !== undefined && (typeof body.deliveryDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.deliveryDate) || body.deliveryDate < todayInMauritius() || new Date(`${body.deliveryDate}T00:00:00Z`).toJSON()?.slice(0, 10) !== body.deliveryDate)) {
+        return NextResponse.json({ success: false, error: 'Choose a valid upcoming delivery date.' }, { status: 400 })
+      }
+      if (body.deliveryDate && committed && body.deliveryDate < round) return NextResponse.json({ success: false, error: 'The order is on the rider’s round. Choose a later day or contact dispatch.' }, { status: 409 })
+      if (body.productId || body.deliveryDate) {
+        const { data: bonus, error: bonusError } = await admin.from('deliveries').select('id').eq('source_delivery_id', id).eq('sales_type', 'free_item').neq('status', 'cancelled').limit(1)
+        if (bonusError) return NextResponse.json({ success: false, error: 'Could not verify linked stock. Try again.' }, { status: 503 })
+        if (bonus?.length) return NextResponse.json({ success: false, error: 'This order has a linked free item. Ask dispatch to change both lines together.' }, { status: 409 })
+      }
+    }
 
     // --- Delivery date -----------------------------------------------------
     let deliveryDate = order.delivery_date as string | null
-    if (typeof body.deliveryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.deliveryDate) && body.deliveryDate !== (order.delivery_date || '').slice(0, 10)) {
-      const { data: settings } = await admin.from('extension_settings').select('holidays').eq('id', 1).single()
+    if (typeof body.deliveryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.deliveryDate) && body.deliveryDate !== ((forCall ? order.active_date ?? order.delivery_date : order.delivery_date) || '').slice(0, 10)) {
+      const { data: settings, error: calendarError } = await admin.from('extension_settings').select('holidays, cutoff_time, delivery_day_scheme, pinned_delivery_date').eq('id', 1).single()
+      if (forCall && calendarError) return NextResponse.json({ success: false, error: 'Could not verify available delivery days. Try again.' }, { status: 503 })
       const holidays: Array<{ start: string; end: string; label?: string }> = Array.isArray(settings?.holidays) ? settings.holidays : []
       const day = new Date(body.deliveryDate + 'T00:00:00Z')
       const holiday = holidays.find((h) => h.start && body.deliveryDate! >= h.start && body.deliveryDate! <= (h.end || h.start))
@@ -98,67 +165,129 @@ export async function POST(request: Request) {
           { status: 409 },
         )
       }
+      // ON THE RIDER'S PAPER = THE RIDER'S ORDER FOR THAT DAY (owner, 12 Nov: Gaetan Melisse was on Hishaam's sheet
+      // for the 12th; he asked on WhatsApp when the rider would come, the AI read a change of day and re-dated the
+      // order to the 13th: it left the rider's list with no trace and no stock_out tick to trigger the van rule).
+      // 1. The AI never changes the day of such an order: the reply is held for a person (order_amend_failed).
+      // 2. A person's change is a POSTPONEMENT: the rider keeps the order and sees it on his Results as postponed.
+      if (committed && byAi) {
+        return NextResponse.json(
+          { success: false, error: `This order is on the rider's ${where} for ${round}. The AI does not change its day: a person decides with the customer and the rider.` },
+          { status: 409 },
+        )
+      }
       deliveryDate = body.deliveryDate
-      dropUpdates.delivery_date = body.deliveryDate
-      changed.push(`delivery date to ${body.deliveryDate}`)
+      // Same cut-off floor as new bookings and contractor postponements (23:30): never earlier than the first open day.
+      {
+        const { firstDeliveryDate } = await import('@/lib/orders/quick-order')
+        const st = settings
+        const nowMU = mauritiusNow()
+        const floor = firstDeliveryDate(nowMU, String(st?.cutoff_time ?? '20:00'), (st?.delivery_day_scheme as Record<string, string | number | null | undefined>) ?? {}, Array.isArray(st?.holidays) ? st!.holidays : [], typeof st?.pinned_delivery_date === 'string' ? st.pinned_delivery_date : null)
+        if (forCall && deliveryDate < floor) return NextResponse.json({ success: false, error: `The earliest available delivery date is ${floor}. Choose another day before confirming with the customer.` }, { status: 409 })
+        if (deliveryDate && deliveryDate < floor) { changed.push(`(${deliveryDate} is closed after the cut-off - moved to ${floor})`); deliveryDate = floor; body.deliveryDate = floor }
+      }
+      // AN ORDER ALREADY LOADED ON A VAN IS POSTPONED, NOT RE-DATED. Rewriting delivery_date re-routed it and
+      // dropped the rider (Khatyjah Malik, 4 Nov: on Munsah's printed sheet and van, then vanished from his list
+      // when the client asked for the 5th). Keep the rider and the goods; the sheet logic sees a postponement.
+      // Loaded = stock_out ticked, whether or not the van has left yet (Sylvie, Madhs: loaded 5 Nov evening for 6 Nov,
+      // re-dated before the round and lost from the sheet logic). A DB trigger enforces the same rule for every writer.
+      const loadedOnVan = committed && body.deliveryDate > round
+      if (loadedOnVan) {
+        const now = new Date().toISOString()
+        dropUpdates.rescheduled_to = body.deliveryDate
+        dropUpdates.reschedule_requested_to = null
+        dropUpdates.reschedule_reason = `Client asked for ${body.deliveryDate} (changed from the inbox while the order was on the rider's ${printedAt ? 'printed sheet' : 'van'})`
+        dropUpdates.reschedule_by = user.id
+        dropUpdates.reschedule_at = now
+        dropUpdates.reschedule_validated_by = user.id
+        dropUpdates.reschedule_validated_at = now
+        dropUpdates.reschedule_declined_at = null
+        const recordPostponement = async () => {
+          const { data: prior } = await admin.from('delivery_attempts').select('attempt_no').eq('delivery_id', id).order('attempt_no', { ascending: false }).limit(1)
+          await admin.from('delivery_attempts').upsert({ delivery_id: id, attempt_no: (prior?.[0]?.attempt_no ?? 0) + 1, attempt_date: round, status: 'not_attempted', rider_id: riderOnRound, notes: `Client asked for ${body.deliveryDate}` }, { onConflict: 'delivery_id,attempt_no', ignoreDuplicates: forCall })
+        }
+        if (forCall) recordCallPostponement = recordPostponement
+        else await recordPostponement()
+        changed.push(`postponed to ${body.deliveryDate} (stays with the rider, shown as postponed on his round)`)
+      } else if (forCall && order.rescheduled_to) {
+        const now = new Date().toISOString()
+        Object.assign(dropUpdates, { rescheduled_to: body.deliveryDate, reschedule_requested_to: null, reschedule_reason: 'Delivery day changed on confirmation call', reschedule_by: user.id, reschedule_at: now, reschedule_validated_by: user.id, reschedule_validated_at: now, reschedule_declined_at: null })
+        changed.push(`delivery date to ${body.deliveryDate}`)
+      } else {
+        dropUpdates.delivery_date = body.deliveryDate
+        changed.push(`delivery date to ${body.deliveryDate}`)
+      }
     }
 
     // --- Locality ----------------------------------------------------------
-    let locality = (order.locality || '').trim()
+    // ADDRESS CHANGE ON A PRINTED / LOADED ORDER (owner, 15 Nov: Dana Gangoosirdar was on Jeffrey's printed sheet
+    // and van for the 14th; at 10:52 she wrote "my address: ... Wooton", the AI changed the locality and the
+    // re-routing silently moved her to Thierry, who had no parcel). Same rule as the day:
+    // 1. The AI never changes it: the reply is held for a person (order_amend_failed).
+    // 2. A person may change it, but the order STAYS with the rider who has the parcel, with a note on the order.
+    const oldLocality = (order.locality || '').trim()
+    let locality = oldLocality
+    let keepRider = false
+    let addressNote: string | null = null
     if (typeof body.region === 'string' && body.region.trim() && body.region.trim().toLowerCase() !== locality.toLowerCase()) {
-      locality = body.region.trim().split('/')[0].trim()
+      const next = body.region.trim().split('/')[0].trim()
+      if (committed && byAi) {
+        return NextResponse.json(
+          { success: false, error: `This order is on the rider's ${where} for ${round}. The AI does not change its address: a person checks with the rider before moving it.` },
+          { status: 409 },
+        )
+      }
+      locality = next
       dropUpdates.locality = locality
-      changed.push(`locality to ${locality}`)
+      if (committed) {
+        keepRider = true
+        const stampMU = new Date().toLocaleString('en-GB', { timeZone: 'Indian/Mauritius', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+        addressNote = `ADDRESS CHANGED ${stampMU}: was ${oldLocality || '-'}, now ${locality} - kept with the rider (on his ${where} for ${round})`
+        changed.push(`locality to ${locality} (stays with the same rider: already on his ${where} for ${round} - tell him the new address, or move it in Assign day)`)
+      } else {
+        changed.push(`locality to ${locality}`)
+      }
     }
 
     // Routing follows the address AND the day, so re-resolve whenever either
     // moved - otherwise the order keeps the old address's rider.
-    if (dropUpdates.locality !== undefined || dropUpdates.delivery_date !== undefined) {
-      const { data: loc } = await admin
-        .from('localities')
-        .select('route_code, contractor_id, default_rider_id')
-        .ilike('name', locality)
-        .eq('is_active', true)
-        .limit(1)
-        .maybeSingle()
-
-      let riderId = loc?.default_rider_id ?? null
-      if (deliveryDate) {
-        const { data: dayPlan } = await admin
-          .from('day_placements')
-          .select('id')
-          .eq('place_date', deliveryDate)
-          .eq('status', 'validated')
-          .maybeSingle()
-        if (dayPlan) {
-          const { data: entry } = await admin
-            .from('day_placement_entries')
-            .select('rider_id')
-            .eq('day_placement_id', dayPlan.id)
-            .eq('locality', locality.toLowerCase())
-            .maybeSingle()
-          // No entry means that day did not override this locality; the
-          // standing map above is still the answer.
-          if (entry?.rider_id) riderId = entry.rider_id
-        }
-      }
-      dropUpdates.rte = loc?.route_code ?? null
-      dropUpdates.contractor_id = loc?.contractor_id ?? null
-      dropUpdates.rider_id = riderId
-      dropUpdates.assigned_at = loc?.contractor_id ? new Date().toISOString() : null
+    // A postponed loaded order keeps its rider: only a locality change or a true re-date re-resolves routing.
+    // An address change on a printed / loaded order keeps its rider too (keepRider).
+    if (!keepRider && (dropUpdates.locality !== undefined || dropUpdates.delivery_date !== undefined)) {
+      const allocation = await resolveRegionAllocation(admin, locality, deliveryDate || null)
+      dropUpdates.rte = allocation.routeCode
+      dropUpdates.contractor_id = allocation.contractorId
+      dropUpdates.rider_id = allocation.riderId
+      dropUpdates.assigned_at = allocation.contractorId ? new Date().toISOString() : null
     }
 
     // --- Product and quantity (this row only) ------------------------------
     let products = (order.products || '').trim()
     let qty = Number(order.qty ?? 1) || 1
     let repriced = false
-    if (typeof body.products === 'string' && body.products.trim() && body.products.trim().toLowerCase() !== products.toLowerCase()) {
+    if (forCall && body.productId) {
+      const { data: picked, error: productError } = await admin.from('products').select('id, name, price, bundle_prices, is_b1g1, has_variants, sold_out').eq('id', body.productId).eq('is_active', true).maybeSingle()
+      if (productError) return NextResponse.json({ success: false, error: 'Could not check catalogue pricing. Try again.' }, { status: 503 })
+      if (!picked || picked.sold_out) return NextResponse.json({ success: false, error: 'Choose an available product from the catalogue.' }, { status: 409 })
+      const nextQty = body.qty!
+      const amount = priceFor(picked as QuickOrderProduct, nextQty)
+      if (amount <= 0 || Math.abs(amount - body.expectedAmount!) > 0.005) return NextResponse.json({ success: false, error: 'The catalogue price is missing or has changed. Refresh before quoting the order.' }, { status: 409 })
+      const same = order.product_id ? order.product_id === picked.id : products.toLowerCase() === picked.name.trim().toLowerCase()
+      if (!same) {
+        const names = await listNamesFor(admin, [picked.name])
+        Object.assign(updates, { products: picked.name, product_id: picked.id, list_product: names.get(picked.name) ?? picked.name })
+        changed.push(`product to ${picked.name}`)
+      }
+      if (nextQty !== qty) changed.push(`quantity to ${nextQty}`)
+      if (changed.length && (!same || nextQty !== qty)) Object.assign(updates, { qty: nextQty, amount, product_id: picked.id })
+    }
+    if (!forCall && typeof body.products === 'string' && body.products.trim() && body.products.trim().toLowerCase() !== products.toLowerCase()) {
       products = body.products.trim().slice(0, 500)
       updates.products = products
       repriced = true
       changed.push(`product to ${products}`)
     }
-    if (Number.isInteger(body.qty) && (body.qty as number) > 0 && body.qty !== qty) {
+    if (!forCall && Number.isInteger(body.qty) && (body.qty as number) > 0 && body.qty !== qty) {
       qty = body.qty as number
       updates.qty = qty
       repriced = true
@@ -184,13 +313,83 @@ export async function POST(request: Request) {
       updates.amount = priceFor(catalogue as QuickOrderProduct, qty)
     }
 
+    // --- Notes (this row only) ----------------------------------------------
+    // The colour chosen after the confirmation, a rider instruction given later.
+    // The browser sends the merged text; an empty string never wipes notes.
+    if (typeof body.notes === 'string' && body.notes.trim() && body.notes.trim() !== (order.notes || '').trim()) {
+      updates.notes = body.notes.trim().slice(0, 1000)
+      changed.push(`notes to "${body.notes.trim().slice(0, 80)}"`)
+    }
+
+    if (forCall && typeof body.appendNote === 'string' && body.appendNote.trim()) {
+      const note = [(order.notes ?? '').trim(), `CALL: ${body.appendNote.trim().slice(0, 300)}`].filter(Boolean).join(' | ')
+      if (note.length > 1000) return NextResponse.json({ success: false, error: 'The rider note is too long. Shorten it before saving.' }, { status: 400 })
+      updates.notes = note
+      changed.push('rider note added')
+    }
+
+    if (addressNote) {
+      updates.notes = [String(updates.notes ?? order.notes ?? '').trim(), addressNote].filter(Boolean).join(' | ').slice(0, 1000)
+    }
+
+    // --- Contact number (this row and its add-ons) ----------------------------
+    // A corrected number moves no parcel, so it is allowed even on today's round:
+    // the rider's app reads it live and he can finally call. Only a person may do
+    // it - the AI reports the new number and the team confirms who gave it.
+    let newContact: string | null = null
+    if (typeof body.newContact1 === 'string' && body.newContact1.trim()) {
+      const digits = body.newContact1.replace(/\D/g, '').replace(/^230(?=\d{7,8}$)/, '')
+      if (!/^(?:5\d{7}|[2-4]\d{6}|[2-4]\d{7})$/.test(digits)) return NextResponse.json({ success: false, error: 'That is not a Mauritian mobile or fixed line.' }, { status: 400 })
+      if (await isAiAgent(user.id)) return NextResponse.json({ success: false, error: `The customer gave a new number (${digits}). A person must confirm it on the order - the AI does not change contact numbers.` }, { status: 409 })
+      if (digits !== localDigits(order.contact_1)) {
+        newContact = digits
+        updates.contact_1 = digits
+        dropUpdates.contact_1 = digits
+        changed.push(`contact number to ${digits}`)
+      }
+    }
+
     if (!changed.length) return NextResponse.json({ success: true, changed: [], amount: Number(order.amount ?? 0) })
 
     const stamp = { updated_at: new Date().toISOString() }
-    const { error } = await admin.from('deliveries').update({ ...updates, ...dropUpdates, ...stamp }).eq('id', id)
+    const write = admin.from('deliveries').update({ ...updates, ...dropUpdates, ...stamp }).eq('id', id)
+    if (forCall) {
+      write.in('status', ['pending', 'assigned'])
+      if (order.updated_at) write.eq('updated_at', order.updated_at)
+      else write.is('updated_at', null)
+    }
+    const { error, data: saved } = await (forCall ? write.select('id').maybeSingle() : write)
+    if (forCall && !error && !saved) return NextResponse.json({ success: false, error: 'The order changed while it was open. Refresh before saving.' }, { status: 409 })
     if (error) {
       console.log('[v0] order amendment failed:', error.message)
       return NextResponse.json({ success: false, error: 'The order could not be changed, so nothing was sent.' }, { status: 500 })
+    }
+
+    await recordCallPostponement?.()
+
+    // Address and rider changes leave a trace in the order's history (they used to change silently).
+    const trail: Array<{ field: string; old_value: string | null; new_value: string | null }> = []
+    if (updates.products !== undefined) trail.push({ field: 'products', old_value: (order.products as string | null) ?? null, new_value: String(updates.products) })
+    if (updates.qty !== undefined && Number(updates.qty) !== Number(order.qty)) trail.push({ field: 'qty', old_value: String(order.qty ?? ''), new_value: String(updates.qty) })
+    if (forCall && updates.notes !== undefined) trail.push({ field: 'notes', old_value: order.notes ?? null, new_value: String(updates.notes) })
+    if (updates.amount !== undefined && Number(updates.amount) !== Number(order.amount ?? 0)) trail.push({ field: 'amount', old_value: String(order.amount ?? ''), new_value: String(updates.amount) })
+    if (dropUpdates.delivery_date !== undefined) trail.push({ field: 'delivery_date', old_value: (order.delivery_date as string | null) ?? null, new_value: String(dropUpdates.delivery_date) })
+    if (dropUpdates.rescheduled_to !== undefined && String(dropUpdates.rescheduled_to) !== (order.rescheduled_to ?? null)) trail.push({ field: 'rescheduled_to', old_value: (order.rescheduled_to as string | null) ?? null, new_value: String(dropUpdates.rescheduled_to) })
+    if (dropUpdates.locality !== undefined) trail.push({ field: 'locality', old_value: oldLocality || null, new_value: locality })
+    if (newContact) {
+      trail.push({ field: 'contact_1', old_value: (order.contact_1 as string | null) ?? null, new_value: newContact })
+      // The call that found the wrong number is reopened: the team calls the right one now.
+      await admin.from('order_confirmation_calls').update({ outcome: 'callback', retry_at: new Date().toISOString(), result_reason: null, note: `New number ${newContact} given by the customer in the chat (was ${order.contact_1 ?? '-'})` })
+        .eq('delivery_id', id).in('outcome', ['wrong_number', 'no_answer'])
+    }
+    if (dropUpdates.rider_id !== undefined && (dropUpdates.rider_id ?? null) !== riderOnRound) {
+      trail.push({ field: 'rider_id', old_value: riderOnRound, new_value: (dropUpdates.rider_id as string | null) ?? null })
+    }
+    if (trail.length) {
+      const { error: logError } = await admin.from('delivery_change_log').insert(
+        trail.map((t) => ({ delivery_id: id, changed_by: user.id, ...t, reason: forCall ? 'Changed on the confirmation call' : 'Changed from the inbox (customer message)' })),
+      )
+      if (logError) console.log('[v0] amendment not logged:', logError.message)
     }
 
     // Items added to this drop share its day and address.
@@ -205,7 +404,7 @@ export async function POST(request: Request) {
         .neq('id', id)
       if (siblings?.length) {
         const ids = siblings.map((s) => s.id)
-        const { error: sibError } = await admin.from('deliveries').update({ ...dropUpdates, ...stamp }).in('id', ids)
+        const { error: sibError } = await admin.from('deliveries').update({ ...dropUpdates, ...stamp }).in('id', ids).in('status', ['pending', 'assigned'])
         // The order itself is already correct; a failure here is reported, not fatal.
         if (sibError) console.log('[v0] add-ons not moved with the order:', sibError.message)
         else movedAddOns = ids.length

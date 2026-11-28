@@ -1,13 +1,15 @@
 'use server'
 
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { validDeliveryCoordinates } from '@/lib/delivery-address'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { revalidatePath } from 'next/cache'
 import type { DeliveryStatus } from './types'
 import { createRegionResolver } from './region-resolver'
+import { resolveMapsLink } from '@/lib/maps-link'
 import { syncContractorStock, getContractorIdFromDelivery } from '@/lib/stock-actions'
 import { canonicalMethod, splitForMethod } from '@/lib/payment-method'
-import { deliveryEditSelect, deliveryEditGuardFields, readDeliveryEditSnapshot, sameDeliveryEditSnapshot, validateDeliveryEditPatch, type DeliveryEditPatch, type DeliveryEditSnapshot } from './delivery-edit'
+import { deliveryEditSelect, deliveryEditGuardFields, readDeliveryEditSnapshot, sameDeliveryEditSnapshot, validateDeliveryEditPatch, dateMovesAsReschedule, type DeliveryEditPatch, type DeliveryEditSnapshot } from './delivery-edit'
 
 /** Revalidate all delivery-related pages so data stays in sync */
 function revalidateAllDeliveryPaths() {
@@ -191,24 +193,36 @@ export async function updateDeliveryStatus(deliveryId: string, status: DeliveryS
   if (status === 'picked_up') {
     updateData.picked_up_at = new Date().toISOString()
   } else if (status === 'delivered') {
-    updateData.delivered_at = new Date().toISOString()
+  updateData.delivered_at = new Date().toISOString()
   }
-
+  
   if (notes) {
-    updateData.delivery_notes = notes
+  updateData.delivery_notes = notes
   }
 
+  // A cancellation set from the list must say who did it and when, like the agent's own Cancel button does;
+  // otherwise All Deliveries can only show a bare "Cancelled". An existing cancellation record is kept.
+  if (status === 'cancelled') {
+  const { data: prior } = await supabase.from('deliveries').select('cancelled_at').eq('id', deliveryId).maybeSingle()
+  if (!prior?.cancelled_at) {
+  const { data: { user } } = await supabase.auth.getUser()
+  updateData.cancelled_at = new Date().toISOString()
+  updateData.cancelled_by = user?.id ?? null
+  updateData.cancel_reason = notes?.trim() || 'Set to Cancelled from All Deliveries (no reason given)'
+  }
+  }
+  
   const { error } = await supabase
-    .from('deliveries')
-    .update(updateData)
-    .eq('id', deliveryId)
-
+  .from('deliveries')
+  .update(updateData)
+  .eq('id', deliveryId)
+  
   if (error) {
-    return { error: error.message }
+  return { error: error.message }
   }
-
+  
   revalidateAllDeliveryPaths()
-
+  
   // Auto-sync contractor stock on any status change
   try {
     const cId = await getContractorIdFromDelivery(deliveryId)
@@ -717,6 +731,30 @@ export async function updateDeliveryFields(
   if (Object.keys(patch).length === 0) return { success: true, unchanged: true }
   const updateData: Record<string, unknown> = { ...patch, updated_at: new Date().toISOString() }
   if ('locality' in patch) updateData.locality = await normalizeLocality(patch.locality ?? null)
+  // A new day on an order that went out or was moved before is a POSTPONEMENT: the load day stays, rescheduled_to
+  // carries the new day (Christian Lebon, Mon 9 Nov: moved to Monday, no deliveries that day, due Tuesday).
+  if ('delivery_date' in patch && patch.delivery_date && dateMovesAsReschedule(current)) {
+    delete updateData.delivery_date
+    const now = new Date().toISOString()
+    Object.assign(updateData, {
+      rescheduled_to: patch.delivery_date, reschedule_requested_to: null,
+      reschedule_reason: `Moved to ${patch.delivery_date} from Edit delivery`, reschedule_by: user.id, reschedule_at: now,
+      reschedule_validated_by: user.id, reschedule_validated_at: now, reschedule_declined_at: null,
+    })
+  }
+
+  // Routing follows the address and the day. Same rule as the inbox amendment
+  // path; without it an edited order kept the old locality's contractor.
+  const { reroutePatch } = await import('@/lib/allocation/resolve')
+  const rerouted = await reroutePatch(
+    supabase,
+    { status: current.status, locality: current.locality, delivery_date: current.delivery_date, stock_out: current.stock_out },
+    {
+      locality: 'locality' in patch ? (updateData.locality as string | null) : undefined,
+      delivery_date: 'delivery_date' in patch ? (patch.delivery_date ?? null) : undefined,
+    },
+  )
+  if (rerouted) Object.assign(updateData, rerouted)
 
   // Match the complete baseline atomically, including dispatch/reschedule state. Even writers
   // that do not update updated_at cannot race this form and silently lose their changes.
@@ -1201,6 +1239,7 @@ export async function createCredentialsForRider(
 // ── Update Delivery Location (drag pin on map) ──
 export async function updateDeliveryLocation(deliveryId: string, latitude: number, longitude: number, locationSource?: string) {
   'use server'
+  if (!validDeliveryCoordinates(latitude, longitude)) return { error: 'Use a valid location pin.' }
   const supabase = await createClient()
 
   const { error } = await supabase
@@ -1360,24 +1399,28 @@ function createAnonClient() {
   // Determine final coordinates
   let finalLat: number | null = null
   let finalLng: number | null = null
+  let approximate = false
 
   if (rawCoords) {
     finalLat = rawCoords.lat
     finalLng = rawCoords.lng
   } else if (locationUrl?.trim()) {
-    const coords = extractCoordsFromLocationUrl(locationUrl.trim())
-    if (coords) {
+    const coords = await resolveMapsLink(locationUrl.trim())
+    if (!('error' in coords)) {
       finalLat = coords.lat
       finalLng = coords.lng
+      approximate = coords.approximate
     }
   }
 
-  if (finalLat !== null && finalLng !== null) {
+  if (finalLat !== null && finalLng !== null && validDeliveryCoordinates(finalLat, finalLng)) {
     updateData.latitude = finalLat
     updateData.longitude = finalLng
-    updateData.client_lat = finalLat
-    updateData.client_lng = finalLng
-    updateData.location_source = locationSource || 'gps'
+    if (!approximate) {
+      updateData.client_lat = finalLat
+      updateData.client_lng = finalLng
+      updateData.location_source = locationSource || 'gps'
+    }
 
     // Check if location is outside the delivery region (>5km from region center)
     if (regionCenter) {
@@ -1386,12 +1429,17 @@ function createAnonClient() {
     }
   }
 
-  const { error } = await supabase
-    .from('deliveries')
-    .update(updateData)
-    .eq('reply_token', token)
-
-  if (error) return { error: error.message }
+  if (updateData.client_lat !== undefined && typeof token === 'string' && /^[a-z0-9]{8}$/.test(token)) {
+    const { data, error } = await createAdminClient().from('deliveries')
+      .update({ ...updateData, address_pin_recheck: false })
+      .eq('reply_token', token)
+      .gte('reply_token_created_at', new Date(Date.now() - 7 * 86400_000).toISOString())
+      .select('id').maybeSingle()
+    if (error || !data) return { error: 'This link has expired or the pin could not be saved. Ask the delivery team for a fresh link.' }
+    return { success: true, flagged: !!updateData.location_flagged }
+  }
+  const { error } = await supabase.from('deliveries').update(updateData).eq('reply_token', token)
+  if (error) return { error: 'Could not save your response.' }
   return { success: true, flagged: !!updateData.location_flagged }
 }
 
@@ -1443,20 +1491,6 @@ function haversineDistance(lat1: number, lng1: number, lat2: number, lng2: numbe
   const dLng = (lng2 - lng1) * Math.PI / 180
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-}
-
-/** Extract lat/lng from a Google Maps URL */
-function extractCoordsFromLocationUrl(url: string): { lat: number; lng: number } | null {
-  // ?q=LAT,LNG
-  const qMatch = url.match(/[?&]q=(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-  if (qMatch) return { lat: parseFloat(qMatch[1]), lng: parseFloat(qMatch[2]) }
-  // @LAT,LNG
-  const atMatch = url.match(/@(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-  if (atMatch) return { lat: parseFloat(atMatch[1]), lng: parseFloat(atMatch[2]) }
-  // /LAT,LNG
-  const dirMatch = url.match(/\/(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-  if (dirMatch) return { lat: parseFloat(dirMatch[1]), lng: parseFloat(dirMatch[2]) }
-  return null
 }
 
 // ── Save rider remarks (priority, contact_2, short note) ──

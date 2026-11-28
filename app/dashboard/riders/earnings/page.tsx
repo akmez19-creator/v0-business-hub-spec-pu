@@ -1,6 +1,7 @@
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { redirect } from 'next/navigation'
 import { muToday } from '@/lib/business-date'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { RiderMobileLayout } from '@/components/rider/mobile-layout'
 import { RiderEarningsContent } from '@/components/rider/earnings-content'
 import { NON_PAYOUT_FILTER } from '@/lib/types'
@@ -92,6 +93,7 @@ export default async function RiderEarningsPage() {
     .select('customer_name, contact_1, delivery_date')
     .eq('rider_id', rider.id)
     .eq('status', 'delivered')
+    .gte('delivery_date', SYSTEM_LIVE_FROM)
     .not('sales_type', 'in', NON_PAYOUT_FILTER)
     .gte('delivery_date', lastMonthStartStr)
     .lte('delivery_date', lastMonthEndStr)
@@ -112,6 +114,7 @@ export default async function RiderEarningsPage() {
     .select('customer_name, contact_1, delivery_date')
     .eq('rider_id', rider.id)
     .eq('status', 'delivered')
+    .gte('delivery_date', SYSTEM_LIVE_FROM)
     .not('sales_type', 'in', NON_PAYOUT_FILTER)
 
   const lifetimeClients = countUniqueClients(lifetimeRows || [])
@@ -137,6 +140,28 @@ export default async function RiderEarningsPage() {
     .order('requested_at', { ascending: false })
     .limit(10)
 
+  // PER-DAY rider (Kheyur under Hishaam): pay = days x daily rate (+ day adjustments), not deliveries x rate.
+  const isDaily = paymentSettings?.payment_type === 'daily'
+  const dailyRate = Number(paymentSettings?.daily_rate || 0)
+  const { data: dayRows } = isDaily
+    ? await createAdminClient().from('rider_work_days').select('work_date, status, adjustment_amount').eq('rider_id', rider.id).gte('work_date', SYSTEM_LIVE_FROM)
+    : { data: [] as { work_date: string; status: string; adjustment_amount: number | null }[] }
+  const dayMap = new Map<string, { status: string; adj: number }>()
+  for (const d of [...(lifetimeRows || []).map((r) => r.delivery_date)]) if (d && d >= SYSTEM_LIVE_FROM) dayMap.set(String(d).slice(0, 10), { status: 'present', adj: 0 })
+  for (const w of dayRows || []) dayMap.set(String(w.work_date).slice(0, 10), { status: w.status, adj: Number(w.adjustment_amount || 0) })
+  const dayPay = (from?: string, to?: string) => {
+    let days = 0, amount = 0
+    for (const [day, v] of dayMap) {
+      if ((from && day < from) || (to && day > to)) continue
+      const f = v.status === 'present' ? 1 : v.status === 'half_day' ? 0.5 : 0
+      days += f; amount += f * dailyRate + v.adj
+    }
+    return { days, amount }
+  }
+  const money = (clients: number, from?: string, to?: string) => (isDaily ? dayPay(from, to).amount : clients * riderRate)
+  const units = (clients: number, from?: string, to?: string) => (isDaily ? dayPay(from, to).days : clients)
+  const lifetimePay = money(lifetimeClients)
+
   const level = Math.floor(lifetimeClients / 50) + 1
   const xpInCurrentLevel = lifetimeClients % 50
 
@@ -150,19 +175,20 @@ export default async function RiderEarningsPage() {
       <RiderEarningsContent
         paymentSettings={paymentSettings}
         stats={{
-          todayEarnings: todayClients * riderRate,
-          todayDelivered: todayClients,
-          weeklyEarnings: weekClients * riderRate,
-          weekDelivered: weekClients,
-          monthlyEarnings: monthClients * riderRate,
-          monthDelivered: monthClients,
-          lastMonthEarnings: lastMonthClients * riderRate,
-          lastMonthDelivered: lastMonthClients,
-          lifetimeEarnings: lifetimeClients * riderRate,
-          lifetimeDelivered: lifetimeClients,
+          todayEarnings: money(todayClients, today, today),
+          todayDelivered: units(todayClients, today, today),
+          weeklyEarnings: money(weekClients, weekStartStr),
+          weekDelivered: units(weekClients, weekStartStr),
+          monthlyEarnings: money(monthClients, monthStartStr),
+          monthDelivered: units(monthClients, monthStartStr),
+          lastMonthEarnings: money(lastMonthClients, lastMonthStartStr, lastMonthEndStr),
+          lastMonthDelivered: units(lastMonthClients, lastMonthStartStr, lastMonthEndStr),
+          lifetimeEarnings: lifetimePay,
+          lifetimeDelivered: units(lifetimeClients),
           totalPaidOut,
-          balanceOwed: (lifetimeClients * riderRate) - totalPaidOut,
-          riderRate,
+          balanceOwed: lifetimePay - totalPaidOut,
+          riderRate: isDaily ? dailyRate : riderRate,
+          payMode: isDaily ? 'daily' : 'per_delivery',
         }}
         recentPayouts={payouts.slice(0, 10)}
         riderId={rider.id}

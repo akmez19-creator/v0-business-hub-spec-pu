@@ -31,8 +31,12 @@ export function productFromAdName(adName: string | null | undefined): string | n
       .filter(Boolean)
     if (parts.length >= 2) {
       // Drop a short leading brand code (DBM/MBM) and any trailing plain
-      // number, which is just the creative iteration.
-      if (parts.length > 2 && parts[0].length <= 12 && !/\s/.test(parts[0])) parts.shift()
+      // number, which is just the creative iteration. A bare house code
+      // ("MBM - Fit Pro Smartwatch", no iteration suffix) goes too: kept, it
+      // made the product hint "MBM - ..." and nothing in the catalogue starts
+      // with MBM, so the draft asked "which product?" under a smartwatch ad.
+      const isHouseCode = /^[A-Z]{2,4}$/.test(parts[0]) && !/^\d+$/.test(parts[1] ?? '')
+      if ((parts.length > 2 && parts[0].length <= 12 && !/\s/.test(parts[0])) || isHouseCode) parts.shift()
       while (parts.length > 1 && /^\d+$/.test(parts[parts.length - 1])) parts.pop()
       const joined = parts.join(' - ').trim()
       if (joined) return truncate(joined)

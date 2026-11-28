@@ -1,5 +1,6 @@
 'use client'
 
+import { PaymentAdjustmentsNote, type PaymentAdjustment } from '@/components/contractor/payment-adjustments-note'
 import { useState, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { cn } from '@/lib/utils'
@@ -51,9 +52,10 @@ interface Props {
   collectedByStore?: CollectedDelivery[]
   availableDates: string[]
   selectedDate: string
+  adjustments?: PaymentAdjustment[]
 }
 
-export function ContractorJuiceCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate }: Props) {
+export function ContractorJuiceCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate, adjustments = [] }: Props) {
   const router = useRouter()
   const supabase = createClient()
   const [currentDate, setCurrentDate] = useState(selectedDate)
@@ -172,6 +174,8 @@ export function ContractorJuiceCollectionPage({ contractorId, deliveries, collec
         </button>
       </div>
 
+      <PaymentAdjustmentsNote items={adjustments} date={selectedDate} kind="juice" />
+
       {/* Summary Cards */}
       <div className="grid grid-cols-2 gap-3">
         <Card className={totalUncounted > 0 ? "border-violet-500/30" : "border-muted"}>
@@ -261,10 +265,10 @@ export function ContractorJuiceCollectionPage({ contractorId, deliveries, collec
                   </>
                 ) : (
                   <>
-                    <div className="w-6 h-6 rounded-full bg-red-500/20 flex items-center justify-center animate-pulse">
-                      <ShieldAlert className="w-4 h-4 text-red-500" />
+                    <div className="w-6 h-6 rounded-full bg-amber-500/20 flex items-center justify-center">
+                      <ShieldAlert className="w-4 h-4 text-amber-500" />
                     </div>
-                    <p className="text-xs font-semibold text-red-500">Amount Mismatch</p>
+                    <p className="text-xs font-semibold text-amber-500">Difference - check the transfers</p>
                   </>
                 )}
               </div>
@@ -424,9 +428,12 @@ function JuiceCountingSheet({
     transactionDate: string | null
   } | null>(null)
   const [manualReference, setManualReference] = useState('')
+  const [manualAmount, setManualAmount] = useState('')
+  const [readError, setReadError] = useState('')
   const [saving, setSaving] = useState(false)
 
-  const extractedAmount = extractedData?.amount || 0
+  // The amount read from the screenshot can be corrected, or typed when the reader fails.
+  const extractedAmount = manualAmount !== '' ? Number(manualAmount) || 0 : extractedData?.amount || 0
   const diff = extractedAmount - totalExpected
   const transactionRef = extractedData?.transactionReference || manualReference
 
@@ -438,6 +445,7 @@ function JuiceCountingSheet({
     setScreenshot(file)
     setScreenshotPreview(URL.createObjectURL(file))
     setExtractedData(null)
+    setReadError('')
 
     // Auto-extract transaction details
     setExtracting(true)
@@ -453,9 +461,19 @@ function JuiceCountingSheet({
       const result = await response.json()
       if (result.success && result.data) {
         setExtractedData(result.data)
+        // ALL GOOD = reference read AND amount equals the expected total: validate without another tap.
+        const amt = result.data.amount == null ? null : Math.abs(Number(result.data.amount))
+        if (result.data.transactionReference && amt !== null && amt === totalExpected) {
+          setExtracting(false)
+          await saveTransfer(file, result.data.transactionReference, amt, true)
+          return
+        }
+      } else if (result.error) {
+        setReadError(String(result.error))
       }
     } catch (error) {
       console.error('Error extracting transfer details:', error)
+      setReadError('Reader unavailable')
     } finally {
       setExtracting(false)
     }
@@ -472,24 +490,18 @@ function JuiceCountingSheet({
   }
 
   const handleSave = async () => {
-    console.log('[v0] handleSave called', { screenshot: !!screenshot, transactionRef, diff, extractedAmount })
-    if (!screenshot || !transactionRef) {
-      console.log('[v0] Missing screenshot or transactionRef')
-      return
-    }
-    
-    // Prevent collection if amounts don't match
-    if (diff !== 0) {
-      alert('Cannot verify: Amount mismatch. The transfer amount must match the expected amount.')
-      return
-    }
+    if (!screenshot) return
+    // A mismatch is allowed but must be deliberate - it is flagged to the admin on Payment Confirmation.
+    if (diff !== 0 && !window.confirm(`Transfer ${fmtRs(extractedAmount)} differs from the expected ${fmtRs(totalExpected)} by ${fmtRs(Math.abs(diff))}. Save anyway? The difference will be flagged for the admin.`)) return
+    await saveTransfer(screenshot, transactionRef, extractedAmount, false)
+  }
 
+  // One writer for both paths: the automatic validation right after reading, and the manual Save button.
+  const saveTransfer = async (file: File, ref: string, amount: number, automatic: boolean) => {
     setSaving(true)
     try {
-      // Upload screenshot to blob storage
-      console.log('[v0] Uploading screenshot...')
       const formData = new FormData()
-      formData.append('file', screenshot)
+      formData.append('file', file)
       
       const uploadRes = await fetch('/api/upload', {
         method: 'POST',
@@ -498,18 +510,15 @@ function JuiceCountingSheet({
       
       if (!uploadRes.ok) {
         const errorText = await uploadRes.text()
-        console.error('[v0] Upload failed:', uploadRes.status, errorText)
         alert('Failed to upload screenshot: ' + errorText)
         setSaving(false)
         return
       }
       
       const uploadJson = await uploadRes.json()
-      console.log('[v0] Upload response:', uploadJson)
       const screenshotUrl = uploadJson.url || uploadJson.pathname
 
       if (!screenshotUrl) {
-        console.error('[v0] No URL returned from upload')
         alert('Failed to upload screenshot')
         setSaving(false)
         return
@@ -517,18 +526,18 @@ function JuiceCountingSheet({
 
       const ids = deliveries.map(d => d.id)
       const now = new Date().toISOString()
-      console.log('[v0] Updating deliveries:', ids)
 
       // Update all deliveries with juice transfer details
       for (let i = 0; i < ids.length; i++) {
         const { error } = await supabase
           .from('deliveries')
           .update({
-            contractor_juice_counted: i === 0 ? extractedAmount : 0,
+            contractor_juice_counted: i === 0 ? amount : 0,
             contractor_juice_counted_at: now,
             juice_transfer_screenshot: i === 0 ? screenshotUrl : null,
-            juice_transfer_reference: i === 0 ? transactionRef : null,
-            juice_transfer_amount: i === 0 ? extractedAmount : null,
+            juice_transfer_reference: i === 0 ? (ref || 'n/a') : null,
+            juice_transfer_amount: i === 0 ? amount : null,
+            juice_auto_validated: i === 0 ? automatic : null,
             juice_transferred_at: now,
           })
           .eq('id', ids[i])
@@ -538,10 +547,8 @@ function JuiceCountingSheet({
         }
       }
 
-      console.log('[v0] All updates complete, calling onSuccess')
       onSuccess()
     } catch (error) {
-      console.error('[v0] Error saving juice verification:', error)
       alert('Error saving: ' + (error as Error).message)
     } finally {
       setSaving(false)
@@ -580,7 +587,6 @@ function JuiceCountingSheet({
           ref={fileInputRef}
           type="file"
           accept="image/*"
-          capture="environment"
           onChange={handleFileSelect}
           className="hidden"
         />
@@ -624,8 +630,11 @@ function JuiceCountingSheet({
       )}
 
       {/* Extracted Data Display */}
-      {extractedData && !extracting && (
+      {screenshot && !extracting && (
         <div className="space-y-3 mb-4">
+          {!extractedData && (
+            <p className="text-[11px] text-amber-400">The screenshot could not be read automatically{readError ? ` (${readError})` : ''} - enter the reference and amount below.</p>
+          )}
           {/* Transaction Reference */}
           <Card className={cn(
             "border-2",
@@ -661,9 +670,14 @@ function JuiceCountingSheet({
               <div className="grid grid-cols-2 gap-4 mb-3">
                 <div>
                   <p className="text-[10px] text-muted-foreground uppercase mb-1">Transfer Amount</p>
-                  <p className={cn("text-xl font-bold", diff === 0 ? "text-emerald-500" : "text-red-500")}>
-                    {fmtRs(extractedAmount)}
-                  </p>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    aria-label="Transfer amount"
+                    value={manualAmount !== '' ? manualAmount : extractedAmount || ''}
+                    onChange={(e) => setManualAmount(e.target.value)}
+                    className={cn("w-full bg-transparent text-xl font-bold border-b border-dashed focus:outline-none", diff === 0 ? "text-emerald-500 border-emerald-500/40" : "text-red-500 border-red-500/40")}
+                  />
                 </div>
                 <div>
                   <p className="text-[10px] text-muted-foreground uppercase mb-1">Expected</p>
@@ -688,7 +702,7 @@ function JuiceCountingSheet({
           </Card>
 
           {/* Other Details */}
-          {extractedData.recipientName && (
+          {extractedData?.recipientName && (
             <Card className="border-muted">
               <CardContent className="py-2 px-4">
                 <p className="text-[10px] text-muted-foreground">Recipient</p>
@@ -728,12 +742,14 @@ function JuiceCountingSheet({
       <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-background via-background to-transparent">
         <button
           onClick={handleSave}
-          disabled={saving || !transactionRef || diff !== 0}
+          disabled={saving || !screenshot || extracting}
           className={cn(
             "w-full py-4 rounded-2xl font-bold text-lg shadow-lg transition-all",
-            diff === 0 && transactionRef
-              ? "bg-gradient-to-r from-emerald-500 to-emerald-600 text-white active:scale-[0.98]"
-              : "bg-muted text-muted-foreground cursor-not-allowed"
+            !screenshot || extracting
+              ? "bg-muted text-muted-foreground cursor-not-allowed"
+              : diff === 0
+                ? "bg-gradient-to-r from-emerald-500 to-emerald-600 text-white active:scale-[0.98]"
+                : "bg-gradient-to-r from-amber-500 to-amber-600 text-white active:scale-[0.98]"
           )}
         >
           {saving ? (
@@ -742,10 +758,8 @@ function JuiceCountingSheet({
             'Upload Screenshot First'
           ) : extracting ? (
             'Extracting...'
-          ) : !transactionRef ? (
-            'Enter Transaction Reference'
           ) : diff !== 0 ? (
-            `Amount Mismatch (${diff > 0 ? '+' : ''}${fmtRs(diff)})`
+            `Save with difference (${diff > 0 ? '+' : ''}${fmtRs(diff)})`
           ) : (
             `Confirm Transfer ${fmtRs(extractedAmount)}`
           )}

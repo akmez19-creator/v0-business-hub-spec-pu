@@ -27,7 +27,9 @@ function upcoming(): string[] {
   for (let i = 0; i < 14; i++) {
     const d = new Date(base)
     d.setDate(base.getDate() + i)
-    out.push(d.toISOString().slice(0, 10))
+    // Local calendar date, never toISOString(): between midnight and 04:00 in Mauritius the UTC date is still
+    // yesterday, so the strip would have started a day early.
+    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)
   }
   return out
 }

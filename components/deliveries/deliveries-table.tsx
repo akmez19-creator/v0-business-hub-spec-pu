@@ -1,12 +1,16 @@
 'use client'
 
 import { Fragment, useRef, useState } from 'react'
+import Link from 'next/link'
 import { useRouter, useSearchParams, usePathname } from 'next/navigation'
 import { assignDelivery, deleteDelivery, updateDeliveryStatus, bulkAssignDeliveries, bulkUpdateDeliveryDate, markRiderPaid, updateDeliveryPrice, updateDeliveryFields, getDeliveryForEdit } from '@/lib/delivery-actions'
-import { canCorrectDeliveryDate, deliveryDirtyPatch, deliveryEditForm, type DeliveryEditSnapshot } from '@/lib/delivery-edit'
+import { canCorrectDeliveryDate, dateMovesAsReschedule, deliveryDirtyPatch, deliveryEditForm, type DeliveryEditSnapshot } from '@/lib/delivery-edit'
 import type { Delivery, Profile, Rider, DeliveryStatus, SalesType } from '@/lib/types'
+import { DeliveryAddress } from '@/components/deliveries/delivery-address'
+import { DeliveryAddressDialog } from '@/components/deliveries/delivery-address-dialog'
 import { STATUS_LABELS, SALES_TYPE_LABELS, SALES_TYPE_COLORS } from '@/lib/types'
-import { isPendingReattempt, staysOnVan } from '@/lib/reschedule-stock'
+import { isRescheduled, showPendingReattempt, staysOnVan } from '@/lib/reschedule-stock'
+import { CancelTrailNote } from '@/components/deliveries/cancel-trail-note'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -46,11 +50,16 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
-import { MoreHorizontal, Trash2, UserPlus, CheckCircle, Clock, Package, Banknote, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Edit } from 'lucide-react'
+import { MoreHorizontal, Trash2, UserPlus, CheckCircle, Clock, Package, Banknote, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Edit, MessageCircle } from 'lucide-react'
+
+function clientMessagesHref(delivery: Pick<Delivery, 'id'>): string {
+  return `/dashboard/inbox?delivery=${encodeURIComponent(delivery.id)}`
+}
 import { DeliveryDateCell } from '@/components/deliveries/delivery-date-cell'
 
 interface Props {
   deliveries: Delivery[]
+  cancelledOnCallIds: string[]
   riders: Rider[]
   contractors: Profile[]
   currentPage: number
@@ -60,7 +69,8 @@ interface Props {
   allowedPageSizes: number[]
 }
 
-export function DeliveriesTable({ deliveries, riders, contractors, currentPage, totalPages, totalCount, pageSize, allowedPageSizes }: Props) {
+export function DeliveriesTable({ deliveries, cancelledOnCallIds, riders, contractors, currentPage, totalPages, totalCount, pageSize, allowedPageSizes }: Props) {
+  const callCancellations = new Set(cancelledOnCallIds)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [assignDialogOpen, setAssignDialogOpen] = useState(false)
   const [selectedRider, setSelectedRider] = useState<string>('')
@@ -73,6 +83,7 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
   const [editPriceDelivery, setEditPriceDelivery] = useState<Delivery | null>(null)
   const [editPriceValue, setEditPriceValue] = useState('')
   const [editDelivery, setEditDelivery] = useState<Delivery | null>(null)
+  const [addressOrder, setAddressOrder] = useState<Delivery | null>(null)
   const [editForm, setEditForm] = useState({
     delivery_date: '',
     contact_1: '',
@@ -475,6 +486,7 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
               <TableHead className="min-w-[140px] max-w-[200px]">Customer</TableHead>
               <TableHead className="w-[90px]">Contact</TableHead>
               <TableHead className="min-w-[110px] max-w-[160px]">Region</TableHead>
+              <TableHead className="min-w-40">Address / landmark</TableHead>
               <TableHead className="w-[42px] text-center">Qty</TableHead>
               <TableHead className="min-w-[130px] max-w-[180px]">Products</TableHead>
               <TableHead className="w-[85px] text-right">Amount</TableHead>
@@ -491,27 +503,15 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
           <TableBody>
             {deliveries.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={20} className="text-center py-8 text-muted-foreground">
+                <TableCell colSpan={21} className="text-center py-8 text-muted-foreground">
                   No deliveries found
                 </TableCell>
               </TableRow>
             ) : (
               deliveries.map((delivery) => (
                 <Fragment key={delivery.id}>
-                {/* THE ATTEMPT THAT FAILED, PRESERVED AS ITS OWN ROW.
-                    One `status` column cannot describe two days, which is why
-                    CMS kept resurfacing on the new date. So a rescheduled order
-                    now shows TWO lines sharing one Order ID: this one records
-                    what happened on the original day and keeps its CMS, and the
-                    live row below carries the new date.
-                    It is deliberately read-only - no checkbox, no status
-                    dropdown, no actions - because `deliveries` is still ONE row
-                    underneath. It is the unit of money and of the client's order
-                    count, so a real second row would double the amount, double
-                    the rating through `deliveries_rating_sync`, and trip the
-                    duplicate-order detector. The durable per-attempt history
-                    lives in the `delivery_attempts` table. */}
-                {isPendingReattempt(delivery) && (
+                {/* The postponement is history. The current result does not describe the original attempt. */}
+                {isRescheduled(delivery) && delivery.reschedule_reason && (
                   <TableRow className="bg-muted/10 text-muted-foreground border-l-2 border-l-muted">
                     <TableCell />
                     <TableCell className="font-mono text-[11px] whitespace-nowrap">{delivery.order_code || '-'}</TableCell>
@@ -529,29 +529,33 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
                       </span>
                     </TableCell>
                     <TableCell colSpan={11} className="text-xs italic">
-                      Attempt 1 - not delivered on this day
-                      {delivery.reschedule_reason ? `: ${delivery.reschedule_reason}` : ''}
+                      Previous postponement: {delivery.reschedule_reason}
                     </TableCell>
                     <TableCell className="text-xs whitespace-nowrap">
                       {riders.find(r => r.id === delivery.rider_id)?.name || '-'}
                     </TableCell>
                     <TableCell>
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-500/15 text-red-400">
-                        {STATUS_LABELS[delivery.status] || delivery.status}
-                      </span>
+                      <span className="text-[10px] font-medium text-muted-foreground">History</span>
                     </TableCell>
                     <TableCell />
                     <TableCell />
                   </TableRow>
                 )}
-                <TableRow className="odd:bg-muted/30 hover:bg-muted/50">
+                <TableRow className={cn('odd:bg-muted/30 hover:bg-muted/50', delivery.status === 'cancelled' && 'opacity-70')}>
                   <TableCell>
                     <Checkbox
                       checked={selectedIds.includes(delivery.id)}
                       onCheckedChange={(checked) => handleSelectOne(delivery.id, !!checked)}
                     />
                   </TableCell>
-                  <TableCell className="font-mono text-[11px] whitespace-nowrap">{delivery.order_code || '-'}</TableCell>
+                  <TableCell className="font-mono text-[11px] whitespace-nowrap">
+                    <span className={cn(delivery.status === 'cancelled' && 'line-through')}>{delivery.order_code || '-'}</span>
+                    {delivery.replaces && (
+                      <span className="block text-[10px] font-sans text-primary" title={`Entered again after ${delivery.replaces} was cancelled`}>
+                        replaces {delivery.replaces}
+                      </span>
+                    )}
+                  </TableCell>
                   <TableCell className="font-mono text-xs">{delivery.rte || '-'}</TableCell>
                   <TableCell className="text-xs whitespace-nowrap">
                     <div>
@@ -579,11 +583,27 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
                   </TableCell>
                   <TableCell className="text-xs whitespace-nowrap">
                     <div>
-                      <p>{delivery.contact_1 || '-'}</p>
+                      {delivery.contact_1 || delivery.contact_2 || delivery.customer_name ? (
+                        <Link
+                          href={clientMessagesHref(delivery)}
+                          prefetch={false}
+                          title="View client messages"
+                          className="group inline-flex items-center gap-1 rounded hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {delivery.contact_1 || '-'}
+                          <MessageCircle className="h-3 w-3 text-muted-foreground opacity-60 group-hover:opacity-100" aria-hidden="true" />
+                        </Link>
+                      ) : (
+                        <p>-</p>
+                      )}
                       {delivery.contact_2 && <p className="text-muted-foreground">{delivery.contact_2}</p>}
                     </div>
                   </TableCell>
                   <TableCell className="max-w-[160px] truncate text-xs" title={delivery.locality || ''}>{delivery.locality || '-'}</TableCell>
+                  <TableCell className="min-w-40 max-w-64 whitespace-normal">
+                    <DeliveryAddress order={delivery} />
+                    <button type="button" onClick={() => setAddressOrder(delivery)} className="rounded text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Address details for ${delivery.customer_name}`}>Address details</button>
+                  </TableCell>
                   <TableCell className="text-center font-medium">{delivery.qty || 1}</TableCell>
                   <TableCell className="max-w-[180px] truncate text-xs" title={delivery.products || ''}>
                     {delivery.products || '-'}
@@ -640,25 +660,15 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
                         disabled={loading === delivery.id}
                       >
                         <SelectTrigger className="w-[110px] h-8 text-xs">
-                          {/* SHOW "Rescheduled", NOT THE STALE CMS.
-                              `status` records how the LAST attempt ended, and on
-                              a rescheduled row that attempt is over - so the
-                              cell was describing a day that has passed while the
-                              order is live again for the new date.
-                              Only the LABEL is overridden. `value` is still the
-                              real stored status, so opening the dropdown shows
-                              the true current value and picking an option writes
-                              exactly what it says: this cannot write one thing
-                              while showing another. The stored 'cms' also has to
-                              survive untouched because `incomingToStore()` only
-                              returns the original day's stock while status is
-                              EXACTLY 'cms'. */}
-                          {isPendingReattempt(delivery)
-                            ? <span className="text-primary">Rescheduled</span>
-                            : <SelectValue />}
+                          {/* Keep the stored result for returns accounting; only show a retry when it is still pending. */}
+                          {delivery.status === 'cancelled'
+                            ? <span className="font-medium text-destructive">Cancelled</span>
+                            : showPendingReattempt(delivery, callCancellations.has(delivery.id))
+                              ? <span className="text-primary">Rescheduled</span>
+                              : <SelectValue />}
                         </SelectTrigger>
                         <SelectContent>
-                          {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                          {Object.entries(STATUS_LABELS).filter(([value]) => value !== 'cancelled' || delivery.status === 'cancelled').map(([value, label]) => (
                             <SelectItem key={value} value={value}>{label}</SelectItem>
                           ))}
                         </SelectContent>
@@ -667,7 +677,7 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
                       {/* WHERE THE GOODS ARE - the thing that decides whether
                           anyone has to hand stock out again, and which no other
                           column in this table states. */}
-                      {isPendingReattempt(delivery) && (
+                      {showPendingReattempt(delivery, callCancellations.has(delivery.id)) && (
                         <span
                           className={cn(
                             'px-1.5 py-0.5 rounded text-[9px] font-semibold leading-none whitespace-nowrap',
@@ -684,6 +694,17 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
                           {staysOnVan(delivery) ? 'with rider' : 'issue from store'}
                         </span>
                       )}
+
+                      {/* HOW IT GOT CANCELLED: who, how long after entering it, why,
+                          and which order took its place. A bare "Cancelled" hid that
+                          an agent had simply corrected her own entry. */}
+                      {callCancellations.has(delivery.id) && (
+                        <div className="flex max-w-44 flex-col gap-0.5">
+                          <Badge variant="outline" className="border-destructive/40 text-destructive">Client cancelled on call</Badge>
+                          <p className="text-[10px] leading-tight text-muted-foreground">Order not closed as cancelled. Dispatch: verify before sending.</p>
+                        </div>
+                      )}
+                      {delivery.status === 'cancelled' && delivery.cancel_trail && <CancelTrailNote trail={delivery.cancel_trail} />}
                     </div>
                   </TableCell>
                   <TableCell className="text-xs">
@@ -694,13 +715,19 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
                   <TableCell>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" disabled={loading === delivery.id} className="h-8 w-8">
-                          <MoreHorizontal className="w-4 h-4" />
+                        <Button variant="ghost" size="icon" disabled={loading === delivery.id} className="h-8 w-8" aria-label={`Actions for ${delivery.order_code || delivery.customer_name || 'delivery'}`}>
+                          <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuLabel>Actions</DropdownMenuLabel>
                         <DropdownMenuSeparator />
+                        <DropdownMenuItem asChild>
+                          <Link href={clientMessagesHref(delivery)} prefetch={false}>
+                            <MessageCircle className="w-4 h-4 mr-2" aria-hidden="true" />
+                            View client messages
+                          </Link>
+                        </DropdownMenuItem>
                         <DropdownMenuItem onClick={() => openEdit(delivery)}>
                           <Edit className="w-4 h-4 mr-2" />
                           Edit Delivery
@@ -853,6 +880,8 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
         </DialogContent>
       </Dialog>
 
+      {addressOrder && <DeliveryAddressDialog key={addressOrder.id} order={addressOrder} onClose={() => setAddressOrder(null)} />}
+
       {/* Edit Delivery Dialog */}
       <Dialog open={!!editDelivery} onOpenChange={(open) => !open && closeEdit()}>
         <DialogContent className="max-w-lg">
@@ -882,7 +911,12 @@ export function DeliveriesTable({ deliveries, riders, contractors, currentPage, 
                     re-dates the van stock and returns that hang off it. */}
                 {editSnapshot && !canCorrectDeliveryDate(editSnapshot) && (
                     <p id="edit-date-resched" className="text-xs text-amber-600">
-                      This order has dispatch or reschedule activity. Use the existing reschedule workflow to move its delivery.
+                      Only a pending or assigned order can have its day moved.
+                    </p>
+                  )}
+                {editSnapshot && canCorrectDeliveryDate(editSnapshot) && dateMovesAsReschedule(editSnapshot) && (
+                    <p className="text-xs text-muted-foreground">
+                      This order already went out or was moved: a new day is recorded as a postponement (the goods stay with the rider or are re-issued).
                     </p>
                   )}
               </div>

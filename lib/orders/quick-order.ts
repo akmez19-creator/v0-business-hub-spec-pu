@@ -10,6 +10,8 @@
  * happened to be working.
  */
 
+export const MAX_QUICK_ORDER_QTY = 50
+
 export type QuickOrderProduct = {
   id: string
   name: string
@@ -350,14 +352,32 @@ export function nextWorkingDay(from: string, holidays: Holiday[]): string {
   return ymd(addWorkingDays(new Date(y, m - 1, d), 1, holidays))
 }
 
-/** First date strictly after `from` landing on `target` weekday. */
+/**
+ * First date strictly after `from` landing on `target` weekday. When that day
+ * is closed (holiday), the vans run on the next working day after it - NOT a
+ * week later. On Sat 31 Oct 2026 the "Saturday -> Monday" scheme hit the
+ * 2 Nov holiday and jumped to Monday 9 Nov; 44 customers were promised it.
+ */
 function nextDateForWeekday(from: Date, target: number, holidays: Holiday[]): Date {
   const d = new Date(from.getFullYear(), from.getMonth(), from.getDate())
-  for (let i = 0; i < 21; i++) {
+  for (let i = 0; i < 7; i++) {
     d.setDate(d.getDate() + 1)
-    if (d.getDay() === target && !isNonWorkingDay(d, holidays)) return d
+    if (d.getDay() === target) return isNonWorkingDay(d, holidays) ? addWorkingDays(d, 1, holidays) : d
   }
   return addWorkingDays(from, 1, holidays)
+}
+
+/** Weekday (0-6) the admin mapped today's orders to, or null when today has no mapping. */
+function schemeTargetFor(now: Date, scheme: Record<string, string | number | null | undefined>): number | null {
+  const target = scheme?.[String(now.getDay())]
+  if (target === undefined || target === null || target === '') return null
+  const t = Number.parseInt(String(target), 10)
+  return t >= 0 && t <= 6 ? t : null
+}
+
+function isAfterCutoff(now: Date, cutoff: string): boolean {
+  const [ch, cm] = (cutoff || '20:00').split(':').map(Number)
+  return now.getHours() > ch || (now.getHours() === ch && now.getMinutes() >= cm)
 }
 
 export type DeliveryDate = {
@@ -374,7 +394,9 @@ export type DeliveryDate = {
  *
  * Two independent rules, and the scheme wins:
  *  - if the admin mapped today's weekday to a target weekday, deliver on the
- *    next occurrence of that weekday and ignore the cut-off entirely; else
+ *    next occurrence of that weekday (or the working day after it when it is a
+ *    holiday) and ignore the cut-off entirely - a Saturday evening order still
+ *    makes the Monday run; else
  *  - next working day, or the one after when we are past the cut-off.
  */
 export function computeDefaultDeliveryDate(
@@ -383,16 +405,10 @@ export function computeDefaultDeliveryDate(
   scheme: Record<string, string | number | null | undefined>,
   holidays: Holiday[],
 ): DeliveryDate {
-  const target = scheme?.[String(now.getDay())]
-  if (target !== undefined && target !== null && target !== '') {
-    const t = Number.parseInt(String(target), 10)
-    if (t >= 0 && t <= 6) {
-      return { date: ymd(nextDateForWeekday(now, t, holidays)), afterCutoff: false, fromScheme: true }
-    }
-  }
+  const t = schemeTargetFor(now, scheme)
+  if (t !== null) return { date: ymd(nextDateForWeekday(now, t, holidays)), afterCutoff: false, fromScheme: true }
 
-  const [ch, cm] = (cutoff || '20:00').split(':').map(Number)
-  const afterCutoff = now.getHours() > ch || (now.getHours() === ch && now.getMinutes() >= cm)
+  const afterCutoff = isAfterCutoff(now, cutoff)
   return {
     date: ymd(addWorkingDays(now, afterCutoff ? 2 : 1, holidays)),
     afterCutoff,
@@ -409,10 +425,35 @@ export function activePinnedDeliveryDate(pinned: string | null | undefined, now:
   if (!pinned) return null
   // Postgres `date` can arrive as an ISO timestamp; keep the calendar day only.
   const day = pinned.slice(0, 10)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < ymd(now)) return null
+  // A pin on TODAY has expired: today's sheets are printed and the vans are out. 11 Nov: the pin still read 11 Nov that
+  // morning, so seven orders booked from 07:36 were dated the same day and came back "not on delivery list".
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day <= ymd(now)) return null
   const [y, m, d] = day.split('-').map(Number)
   // A pin on a Sunday or a holiday is never offered - the vans do not run.
   return isNonWorkingDay(new Date(y, m - 1, d), holidays) ? null : day
+}
+
+/**
+ * The first day an order placed now will be delivered: the pin when there is
+ * one, else the scheme/cut-off rule. The pin names the NEXT run, so an order
+ * past the cut-off has missed it and slips to the working day after - unless
+ * the pin is already further out than the next run (stock arriving later),
+ * in which case nothing is missed and the pin stands. Days with a scheme
+ * mapping have no cut-off (see computeDefaultDeliveryDate), so neither does
+ * the pin on those days.
+ */
+export function firstDeliveryDate(
+  now: Date,
+  cutoff: string,
+  scheme: Record<string, string | number | null | undefined>,
+  holidays: Holiday[],
+  pinned?: string | null,
+): string {
+  const pin = activePinnedDeliveryDate(pinned, now, holidays)
+  if (!pin) return computeDefaultDeliveryDate(now, cutoff, scheme, holidays).date
+  if (schemeTargetFor(now, scheme) !== null || !isAfterCutoff(now, cutoff)) return pin
+  const nextRun = ymd(addWorkingDays(now, 1, holidays))
+  return pin <= nextRun ? nextWorkingDay(pin, holidays) : pin
 }
 
 /**
@@ -429,8 +470,7 @@ export function upcomingDeliveryDates(
   count = 4,
   pinned?: string | null,
 ): string[] {
-  const pin = activePinnedDeliveryDate(pinned, now, holidays)
-  const first = pin ?? computeDefaultDeliveryDate(now, cutoff, scheme, holidays).date
+  const first = firstDeliveryDate(now, cutoff, scheme, holidays, pinned)
   const out = [first]
   let cursor = first
   while (out.length < count) {
@@ -455,7 +495,39 @@ export function deliveryDayLabel(ymdDate: string, locale = 'en-GB'): string {
  * spaces, dashes or a +230 prefix. Returns the normalised 8 digits.
  */
 export function extractPhone(text: string): string | null {
-  if (!text) return null
+  return extractPhones(text)[0] ?? null
+}
+
+/**
+ * Every distinct mobile in the text, in order of appearance. A thread often
+ * carries more than one: "59528577/ 57547825" then "mo mal met number ... la
+ * 59428577" (Mamzelle Da, 11 Oct) - the order lived under the corrected third
+ * number while the first one read as her phone.
+ */
+export function extractPhones(text: string): string[] {
+  if (!text) return []
+  const found: string[] = []
+  for (const digits of allMobiles(text)) {
+    if (!isOurBusinessLine(digits) && !found.includes(digits)) found.push(digits)
+  }
+  return found
+}
+
+/**
+ * Our own WhatsApp business lines (Destockage By Moris, Made By Moris). They
+ * sit in every WhatsApp thread header and the AI quotes them ("Our contact
+ * number is +23052500684"), so a transcript scan used to read OUR number as
+ * the customer's: Sunita (AK-1006169, 23 Sep) was booked on 52500684 and the
+ * rider had nobody to call. A customer can never be reached on these.
+ */
+export const OUR_BUSINESS_LINES = ['52500684', '59406784'] as const
+
+export function isOurBusinessLine(raw: string): boolean {
+  const digits = localContactDigits(raw) ?? raw.replace(/\D/g, '')
+  return (OUR_BUSINESS_LINES as readonly string[]).includes(digits)
+}
+
+function allMobiles(text: string): string[] {
   // Links carry long digit ids (Meta's "Learn More" notice ends in .../564030381383143,
   // which used to read as 5640 3038): drop them before looking for a number.
   const withoutLinks = text.replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ')
@@ -464,13 +536,52 @@ export function extractPhone(text: string): string | null {
   // A candidate is a run of exactly 8 digits (optionally split 4/4, optionally
   // prefixed +230). Digits glued on either side mean it is part of a longer id.
   const re = /(?:\+?230[\s.\-]*)?(5\d{3})[\s.\-]*(\d{4})(?![\d])/g
+  const found: string[] = []
   for (const match of cleaned.matchAll(re)) {
     const start = match.index ?? 0
     const before = cleaned[start - 1]
     if (before && /\d/.test(before)) continue
     const digits = match[1] + match[2]
     // "2305xxxxxxx" written without a separator: the group itself is a valid mobile.
-    if (/^5\d{7}$/.test(digits)) return digits
+    if (/^5\d{7}$/.test(digits) && !found.includes(digits)) found.push(digits)
   }
-  return null
+  return found
+}
+
+/** A Mauritian fixed line: 7 digits starting 2 / 4 / 6 (the island's exchanges) or 8 (Rodrigues). */
+export const isLandline = (digits: string): boolean => /^[2468]\d{6}$/.test(digits)
+
+/**
+ * The digits of a number the rider can be given - a local mobile or a fixed
+ * line, with a +230 prefix removed - or null when the text is neither.
+ */
+export function localContactDigits(raw: string): string | null {
+  let digits = raw.replace(/\D/g, '')
+  if ((digits.length === 10 || digits.length === 11) && digits.startsWith('230')) digits = digits.slice(3)
+  return /^5\d{7}$/.test(digits) || isLandline(digits) ? digits : null
+}
+
+/**
+ * Every distinct fixed line (landline) in the text, in order of appearance.
+ *
+ * "6868850 Floreal" (Geraldine Loumeau Raffray, 12 Oct) was answered "Contact
+ * number please" twice: only mobiles were read, yet the team books orders on
+ * fixed lines - 46 of 9,532 orders in 90 days carry one as the main contact.
+ * A landline is 7 digits written "686 8850", "686-8850" or glued, optionally
+ * after +230. The shape is short enough to appear by accident, so the run has
+ * to stand on its own: not right after "Rs" (a price), not the tail of a
+ * longer number ("5 8017304" is a mobile with a stray space, "+230 5903 7804"
+ * starts with 230) and not followed by more digits ("2613560 59495601" keeps
+ * only the mobile - the landline beside it is a second number at most).
+ */
+export function extractLandlines(text: string): string[] {
+  if (!text) return []
+  const withoutLinks = text.replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ')
+  const re = /(?<!\d[\s.\-]?)(?<!\brs\.?\s{0,2})(?:\+?230[\s.\-]?)?([2468]\d{2})[\s.\-]?(\d{4})(?![\s.\-]?\d)/gi
+  const found: string[] = []
+  for (const match of withoutLinks.matchAll(re)) {
+    const digits = match[1] + match[2]
+    if (!found.includes(digits)) found.push(digits)
+  }
+  return found
 }

@@ -1,3 +1,4 @@
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
@@ -48,13 +49,11 @@ export default async function ContractorEarningsPage() {
   // Get all riders under this contractor
   const { data: allRiders } = await supabase
     .from('riders')
-    .select('id, name, is_active')
+    .select('id, name, is_active, profile_id')
     .eq('contractor_id', contractor.id)
 
   const allRiderIds = (allRiders || []).map(r => r.id)
-  const contractorAsRider = allRiders?.find(r =>
-    r.name?.toLowerCase() === contractor.name?.toLowerCase()
-  ) || null
+  const contractorAsRider = allRiders?.find(r => (r as { profile_id?: string | null }).profile_id && (r as { profile_id?: string | null }).profile_id === contractor.profile_id) || null
 
   // Payment settings for all riders
   const { data: allPaymentSettings } = await supabase
@@ -95,7 +94,8 @@ export default async function ContractorEarningsPage() {
 
   // Past month
   const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1)
-  const lastMonthStartStr = lastMonthStart.toISOString().split('T')[0]
+  // System live from SYSTEM_LIVE_FROM: a "last month" that predates it is trial data and is not owed.
+  const lastMonthStartStr = [lastMonthStart.toISOString().split('T')[0], SYSTEM_LIVE_FROM].sort()[1]
   const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0)
   const lastMonthEndStr = lastMonthEnd.toISOString().split('T')[0]
 

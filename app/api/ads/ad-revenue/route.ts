@@ -34,11 +34,14 @@ export async function GET(request: Request) {
     const url = new URL(request.url)
     const raw = url.searchParams.get('entryDate')
     const entryDate = raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null
+    // Optional `entryTo` makes it an inclusive range (TV wall week / month).
+    const rawTo = url.searchParams.get('entryTo')
+    const entryTo = entryDate && rawTo && /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : null
 
     const adminDb = createAdminClient()
     const [perAd, leftover] = await Promise.all([
-      adminDb.rpc('get_ad_revenue_stats', { p_entry_date: entryDate }),
-      adminDb.rpc('get_ad_revenue_unattributed', { p_entry_date: entryDate }),
+      adminDb.rpc('get_ad_revenue_stats', { p_entry_date: entryDate, p_entry_to: entryTo }),
+      adminDb.rpc('get_ad_revenue_unattributed', { p_entry_date: entryDate, p_entry_to: entryTo }),
     ])
 
     if (perAd.error) {

@@ -8,6 +8,7 @@
  */
 
 import type { UnifiedThread } from './unified'
+import type { ReplyAudit } from './reply-audit'
 import { whatsappIdentity, whatsappReplyUnavailable, whatsappTranscriptKey } from './whatsapp-identity'
 
 /** A transcript line, after the per-channel shapes have been flattened. */
@@ -21,10 +22,16 @@ export type LeadMessage = {
   attachments: { type: string; url: string | null; title?: string | null }[]
   /**
    * Meta delivered no content for this message (error 131060 "This message is
-   * unavailable": a reaction, a deleted or view-once message). Nobody can read it,
-   * so it is reviewable, not "missing text".
+   * unavailable", or a view-once message). Nobody can read it, so it is
+   * reviewable, not "missing text".
    */
   unavailable?: boolean
+  /** The customer deleted this message. Distinct from never having had content. */
+  deleted?: boolean
+  /** The customer corrected an earlier message; `text` holds the corrected words. */
+  edited?: boolean
+  /** The customer reacted to an earlier message with this emoji, rather than writing. */
+  reaction?: string | null
 }
 
 /**
@@ -64,6 +71,8 @@ type RawWhatsApp = {
   mediaMime: string | null
   mediaUrl?: string | null
   createdAt: string
+  editedBody?: string | null
+  reactionEmoji?: string | null
 }
 
 /** Flatten whichever payload the channel returned into LeadMessage[]. */
@@ -74,9 +83,15 @@ export function normaliseMessages(
   const rows = payload?.messages ?? []
 
   if (thread.channel === 'whatsapp') {
-    return (rows as RawWhatsApp[]).map((m) => ({
+    return (rows as RawWhatsApp[]).map((m) => {
+      // An edit IS the message: the words the customer settled on. They arrive
+      // with an empty body, so without this the correction is silently dropped.
+      const edited = m.type === 'edit' && Boolean((m.editedBody ?? '').trim())
+      const reaction = m.type === 'reaction' ? (m.reactionEmoji ?? '') : null
+      const text = (m.body ?? '').trim() ? (m.body as string) : edited ? (m.editedBody as string) : ''
+      return {
       id: m.id,
-      text: m.body ?? '',
+      text,
       createdAt: m.createdAt,
       fromBusiness: m.direction === 'out',
       // WhatsApp media is a private id, not a URL: it needs the auth-gated
@@ -88,8 +103,18 @@ export function normaliseMessages(
             // A photo/video WE sent by link: our own public file, no proxy needed.
             ? [{ type: m.mediaMime ?? m.type, url: m.mediaUrl }]
             : [],
-      unavailable: m.type !== 'text' && !(m.body ?? '').trim() && !m.mediaId && !m.mediaUrl,
-    }))
+      edited,
+      reaction,
+      deleted: m.type === 'revoke',
+      // Only genuinely contentless rows remain unreadable. A reaction now shows
+      // its emoji and an edit shows its words, so neither belongs here.
+      // A removed reaction carries an empty emoji, which is a fact we can state
+      // rather than an absence of content - so the whole type is excluded here.
+      unavailable:
+        m.type !== 'text' && !text.trim() && !m.mediaId && !m.mediaUrl &&
+        m.type !== 'revoke' && m.type !== 'reaction',
+      }
+    })
   }
 
   return (rows as RawMessenger[]).map((m) => ({
@@ -110,6 +135,7 @@ export function normaliseMessages(
 export type AssistTurn = {
   from: 'customer' | 'business'
   text: string
+  createdAt?: string
   /** Messenger message id; lets the server refresh an expired media link. */
   id?: string
   /** Customer photos/videos/shares for the server to read before drafting. */
@@ -124,12 +150,15 @@ export function toTurns(
     return thread.snippet ? [{ from: 'customer', text: thread.snippet }] : []
   }
   return messages
-    .filter((m) => m.text.trim() || (!m.fromBusiness && m.attachments.length))
+    .filter((m) => m.text.trim() || (m.reaction ?? '').trim() || (!m.fromBusiness && m.attachments.length))
     .map((m) => ({
       from: m.fromBusiness ? 'business' : 'customer',
-      text: m.text,
-      id: m.id,
-      ...(!m.fromBusiness && m.attachments.length ? { attachments: m.attachments } : {}),
+      // A bare reaction has no text, but it is the customer answering. Describing
+      // it keeps the model from treating an acknowledged message as unanswered.
+      text: m.text.trim() ? m.text : `(reacted ${m.reaction} to the previous message)`,
+    id: m.id,
+    ...(m.createdAt ? { createdAt: m.createdAt } : {}),
+    ...(!m.fromBusiness && m.attachments.length ? { attachments: m.attachments } : {}),
     }))
 }
 
@@ -148,7 +177,11 @@ export type SendResult = {
  */
 export type LeadAttachment = { url: string; kind: 'image' | 'video'; mime: string }
 
-export async function sendLeadReply(thread: UnifiedThread, text: string, media: LeadAttachment | null = null): Promise<SendResult> {
+/**
+ * `audit` describes what the agent did against the AI draft (lib/inbox/reply-audit);
+ * the server stores it next to the send so the admin can review the gap.
+ */
+export async function sendLeadReply(thread: UnifiedThread, text: string, media: LeadAttachment | null = null, audit: ReplyAudit | null = null): Promise<SendResult> {
   const body = text.trim()
   if (!body && !media) return { success: false, error: 'Message is empty' }
   if (media && thread.channel === 'comment') return { success: false, error: 'Photos and videos cannot be sent in a comment reply.' }
@@ -160,7 +193,7 @@ export async function sendLeadReply(thread: UnifiedThread, text: string, media: 
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, audit: audit ?? undefined }),
     })
     return (await res.json()) as SendResult
   }

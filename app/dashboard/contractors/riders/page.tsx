@@ -1,3 +1,4 @@
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
@@ -59,9 +60,9 @@ export default async function ContractorRidersPage() {
   const riderIds = riders.map(r => r.id)
   
   // Check if contractor also acts as rider
-  const contractorAsRider = riders.find(r => 
-    r.name?.toLowerCase() === contractor.name?.toLowerCase()
-  ) || null
+  // "You (as rider)" = the rider row LINKED to the contractor's own login - never by name. Hishaam's van is driven
+  // by Kheyur under the rider name HISHAAM; a name match showed Kheyur as "You" (4 Nov).
+  const contractorAsRider = riders.find(r => r.profile_id && r.profile_id === contractor.profile_id) || null
 
   // Get deliveries for all riders (last 30 days)
   const thirtyDaysAgo = new Date()
@@ -96,6 +97,9 @@ export default async function ContractorRidersPage() {
       .select('rider_id, customer_name, contact_1, delivery_date')
       .in('rider_id', riderIds)
       .eq('status', 'delivered')
+      // System live from SYSTEM_LIVE_FROM (owner, 4 Nov): trial rounds before it are not owed, so "Last" and
+      // "Owed" start there too.
+      .gte('delivery_date', SYSTEM_LIVE_FROM)
       .not('sales_type', 'in', NON_PAYOUT_FILTER)
     lifetimeDeliveries = data || []
   }
@@ -113,6 +117,28 @@ export default async function ContractorRidersPage() {
     riderPayouts = data || []
   }
 
+  // Days worked by PER-DAY riders (Kheyur under Hishaam): marked days + any day he had orders or results.
+  let workDays: { rider_id: string; work_date: string; status?: string; adjustment_amount?: number | null; adjustment_note?: string | null }[] = []
+  if (riderIds.length > 0) {
+    const { data } = await createAdminClient().from('rider_work_days').select('rider_id, work_date, status, adjustment_amount, adjustment_note').in('rider_id', riderIds).gte('work_date', SYSTEM_LIVE_FROM)
+    workDays = (data || []) as { rider_id: string; work_date: string; status?: string; adjustment_amount?: number | null; adjustment_note?: string | null }[]
+  }
+  // Per day: present = full rate, half_day = half, absent = 0; a day with orders/results but no record = present.
+  // Each day may carry an adjustment (+ bonus / - deduction) entered by the contractor.
+  const dayPay = (riderId: string, rate: number, from?: string, to?: string) => {
+    const byDay = new Map<string, { status: string; adj: number }>()
+    for (const d of lifetimeDeliveries) if (d.rider_id === riderId && d.delivery_date) byDay.set(String(d.delivery_date).slice(0, 10), { status: 'present', adj: 0 })
+    for (const w of workDays) if (w.rider_id === riderId) byDay.set(String(w.work_date).slice(0, 10), { status: w.status ?? 'present', adj: Number(w.adjustment_amount ?? 0) })
+    let days = 0, amount = 0
+    for (const [day, v] of byDay) {
+      if ((from && day < from) || (to && day > to)) continue
+      const factor = v.status === 'present' ? 1 : v.status === 'half_day' ? 0.5 : 0
+      if (factor > 0) days += factor
+      amount += factor * rate + v.adj
+    }
+    return { days, amount }
+  }
+
   // Calculate rider stats
   const riderStats = riders.map(rider => {
     const riderDeliveries = allDeliveries.filter(d => d.rider_id === rider.id)
@@ -125,6 +151,8 @@ export default async function ContractorRidersPage() {
 
     const paymentSetting = paymentSettings?.find(p => p.rider_id === rider.id)
     const perDeliveryRate = Number(paymentSetting?.per_delivery_rate || 90)
+    const isDaily = paymentSetting?.payment_type === 'daily'
+    const dailyRate = Number(paymentSetting?.daily_rate || 0)
 
     // Compute unique deliveries and earnings (lifetime, this month, last month)
     const rLifetime = lifetimeDeliveries.filter(d => d.rider_id === rider.id)
@@ -133,21 +161,27 @@ export default async function ContractorRidersPage() {
       seen.add(`${(d.customer_name || '').trim().toLowerCase()}|${(d.contact_1 || '').trim()}|${d.delivery_date}`)
     }
     const lifetimeUniqueDelivered = seen.size
-    const lifetimeEarnings = lifetimeUniqueDelivered * perDeliveryRate
+    const lifetimePay = dayPay(rider.id, dailyRate)
+    const lifetimeDays = lifetimePay.days
+    const lifetimeEarnings = isDaily ? lifetimePay.amount : lifetimeUniqueDelivered * perDeliveryRate
 
     // This month
     const thisMonthRows = rLifetime.filter(d => d.delivery_date >= thisMonthStart)
     const thisMonthSeen = new Set<string>()
     for (const d of thisMonthRows) thisMonthSeen.add(`${(d.customer_name || '').trim().toLowerCase()}|${(d.contact_1 || '').trim()}|${d.delivery_date}`)
     const thisMonthDelivered = thisMonthSeen.size
-    const thisMonthEarnings = thisMonthDelivered * perDeliveryRate
+    const thisMonthPay = dayPay(rider.id, dailyRate, thisMonthStart)
+    const thisMonthDays = thisMonthPay.days
+    const thisMonthEarnings = isDaily ? thisMonthPay.amount : thisMonthDelivered * perDeliveryRate
 
     // Last month
     const lastMonthRows = rLifetime.filter(d => d.delivery_date >= lastMonthStart && d.delivery_date <= lastMonthEnd)
     const lastMonthSeen = new Set<string>()
     for (const d of lastMonthRows) lastMonthSeen.add(`${(d.customer_name || '').trim().toLowerCase()}|${(d.contact_1 || '').trim()}|${d.delivery_date}`)
     const lastMonthDelivered = lastMonthSeen.size
-    const lastMonthEarnings = lastMonthDelivered * perDeliveryRate
+    const lastMonthPay = dayPay(rider.id, dailyRate, lastMonthStart, lastMonthEnd)
+    const lastMonthDays = lastMonthPay.days
+    const lastMonthEarnings = isDaily ? lastMonthPay.amount : lastMonthDelivered * perDeliveryRate
 
     // Payouts received
     const rPayouts = riderPayouts.filter(p => p.recipient_id === rider.id)
@@ -162,7 +196,12 @@ export default async function ContractorRidersPage() {
       rate,
       rating,
       paymentType: paymentSetting?.payment_type || 'per_delivery',
-      dailyRate: paymentSetting?.daily_rate || 0,
+      dailyRate,
+      lifetimeDays,
+      thisMonthDays,
+      lastMonthDays,
+      workDays: workDays.filter((w) => w.rider_id === rider.id).map((w) => ({ date: String(w.work_date).slice(0, 10), status: w.status ?? 'present', adjustment: Number(w.adjustment_amount ?? 0), note: w.adjustment_note ?? null })),
+      deliveryDays: [...new Set(lifetimeDeliveries.filter((d) => d.rider_id === rider.id && d.delivery_date).map((d) => String(d.delivery_date).slice(0, 10)))],
       perDeliveryRate,
       walletBalance: lifetimeEarnings - totalPaidOut,
       lifetimeEarnings,

@@ -1,6 +1,7 @@
 'use server'
 
 import { createClient } from '@/lib/supabase/server'
+import { ensureContractorForUser } from '@/lib/contractors/ensure-contractor'
 import { revalidatePath } from 'next/cache'
 import type { UserRole } from './types'
 
@@ -214,7 +215,19 @@ export async function updateUserRole(userId: string, role: UserRole) {
   if (!isAdmin) return { error: authError }
 
   const supabase = await createClient()
-  
+
+  // A contractor login must own its contractor record before the role flips,
+  // otherwise the dashboard falls back to profiles.contractor_id - the former
+  // employer - and allocation cannot see the new contractor at all.
+  let contractor: Awaited<ReturnType<typeof ensureContractorForUser>> | null = null
+  if (role === 'contractor') {
+    try {
+      contractor = await ensureContractorForUser(supabase, userId)
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : 'Could not set up the contractor record' }
+    }
+  }
+
   const { error } = await supabase
     .from('profiles')
     .update({ role, updated_at: new Date().toISOString() })
@@ -225,7 +238,9 @@ export async function updateUserRole(userId: string, role: UserRole) {
   }
 
   revalidatePath('/dashboard/admin/users')
-  return { success: true }
+  revalidatePath('/dashboard/admin/team')
+  revalidatePath('/dashboard/admin/allocation')
+  return { success: true, contractor }
 }
 
 export async function deleteUser(userId: string) {

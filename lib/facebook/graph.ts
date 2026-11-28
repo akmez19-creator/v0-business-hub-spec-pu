@@ -11,7 +11,11 @@
 //    usage crosses 90%, reads are served from stale cache (when available)
 //    instead of making new calls, reserving the remaining budget for writes.
 
-const GRAPH = 'https://graph.facebook.com/v21.0'
+// 4. One cooldown shared by every server instance (./rate-pause). When Meta
+//    refuses the whole app (#4 / #17), nothing here calls it again until the
+//    pause ends: a request made while blocked still counts against the hour.
+
+import { isAppWideLimit, metaPausedUntil, noteMetaRateLimit, pauseLabel } from './rate-pause'
 
 type CacheEntry = { body: unknown; at: number }
 const readCache = new Map<string, CacheEntry>()
@@ -22,14 +26,17 @@ let appUsagePct = 0
 let appUsageAt = 0
 const USAGE_STALE_MS = 5 * 60 * 1000
 
-const RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80004, 80003, 80002, 80001, 80000])
+const RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80006, 80004, 80003, 80002, 80001, 80000])
 
 export class FbGraphError extends Error {
   code: number | undefined
   subcode: number | undefined
   fbtraceId: string | undefined
   isRateLimit: boolean
-  constructor(message: string, code?: number, details: { subcode?: unknown; fbtraceId?: unknown } = {}) {
+  isTransient: boolean
+  /** When the shared cooldown ends (epoch ms). Set when the app is paused, so the UI can say when to retry. */
+  retryAt: number | undefined
+  constructor(message: string, code?: number, details: { subcode?: unknown; fbtraceId?: unknown; transient?: unknown } = {}) {
     super(message)
     this.code = code
     this.subcode = typeof details.subcode === 'number' && Number.isSafeInteger(details.subcode) && details.subcode >= 0
@@ -37,6 +44,7 @@ export class FbGraphError extends Error {
     this.fbtraceId = typeof details.fbtraceId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(details.fbtraceId)
       ? details.fbtraceId : undefined
     this.isRateLimit = code !== undefined && RATE_LIMIT_CODES.has(code)
+    this.isTransient = details.transient === true
   }
 }
 
@@ -75,17 +83,27 @@ function setCache(key: string, body: unknown) {
   readCache.set(key, { body, at: Date.now() })
 }
 
+function pausedError(until: number): FbGraphError {
+  const error = new FbGraphError(
+    `Meta is temporarily limiting this app, so nothing was sent to Meta. It resumes automatically around ${pauseLabel(until)}.`, 4)
+  error.retryAt = until
+  return error
+}
+
 async function rawFetch(url: string, init?: RequestInit): Promise<{ res: Response; json: Record<string, unknown> }> {
+  const pausedUntil = await metaPausedUntil()
+  if (pausedUntil) throw pausedError(pausedUntil)
   const res = await fetch(url, init)
   trackUsage(res)
   const json = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  if (isAppWideLimit((json.error as { code?: unknown } | undefined)?.code)) await noteMetaRateLimit()
   return { res, json }
 }
 
 function errorFrom(json: Record<string, unknown>): FbGraphError {
-  const err = (json?.error ?? {}) as { message?: string; code?: number; error_subcode?: unknown; fbtrace_id?: unknown }
+  const err = (json?.error ?? {}) as { message?: string; code?: number; error_subcode?: unknown; fbtrace_id?: unknown; is_transient?: unknown }
   return new FbGraphError(err.message || 'Facebook API error', err.code,
-    { subcode: err.error_subcode, fbtraceId: err.fbtrace_id })
+    { subcode: err.error_subcode, fbtraceId: err.fbtrace_id, transient: err.is_transient })
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -95,6 +113,8 @@ export interface FbGetOptions {
   cacheTtl?: number
   /** Serve stale cache instead of calling when app usage >= 90%. Default true. */
   staleWhenLimited?: boolean
+  /** Give up after this long. Default: no limit. */
+  timeoutMs?: number
 }
 
 /**
@@ -102,7 +122,7 @@ export interface FbGetOptions {
  * Throws FbGraphError on failure with no cache to fall back on.
  */
 export async function fbGet<T = Record<string, unknown>>(url: string, opts: FbGetOptions = {}): Promise<T> {
-  const { cacheTtl = 5 * 60 * 1000, staleWhenLimited = true } = opts
+  const { cacheTtl = 5 * 60 * 1000, staleWhenLimited = true, timeoutMs } = opts
   const key = cacheKeyFor(url)
   const hit = cacheTtl > 0 ? readCache.get(key) : undefined
 
@@ -112,7 +132,15 @@ export async function fbGet<T = Record<string, unknown>>(url: string, opts: FbGe
   // Quota nearly exhausted: prefer ANY cached copy over burning a call
   if (hit && staleWhenLimited && underPressure()) return hit.body as T
 
-  const { res, json } = await rawFetch(url)
+  let fetched: Awaited<ReturnType<typeof rawFetch>>
+  try {
+    fetched = await rawFetch(url, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined)
+  } catch (e) {
+    // Paused or unreachable: an old copy beats nothing.
+    if (hit) return hit.body as T
+    throw e
+  }
+  const { res, json } = fetched
   if (!res.ok || json.error) {
     const err = errorFrom(json)
     // Rate limited (or any failure) with an old copy available: serve stale
@@ -181,6 +209,11 @@ export async function fbWrite<T = Record<string, unknown>>(url: string, opts: Fb
     })
     if (res.ok && !json.error) return json as T
     lastErr = errorFrom(json)
+    // The whole app is refused: a retry only adds to the count Meta is waiting to see fall.
+    if (isAppWideLimit(lastErr.code)) {
+      lastErr.retryAt = (await metaPausedUntil()) ?? undefined
+      throw lastErr
+    }
     // Only throttling errors are worth retrying; real errors fail fast
     if (!lastErr.isRateLimit || attempt === retries) throw lastErr
     await sleep(waits[Math.min(attempt, waits.length - 1)])

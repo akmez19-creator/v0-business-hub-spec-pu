@@ -1,3 +1,4 @@
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { createClient } from '@/lib/supabase/server'
 import { muToday } from '@/lib/business-date'
 import { NextResponse } from 'next/server'
@@ -61,6 +62,8 @@ export async function GET() {
     .select('customer_name, contact_1, delivery_date, rider_id')
     .in('rider_id', riderIds)
     .eq('status', 'delivered')
+    // System live from SYSTEM_LIVE_FROM (owner, 4 Nov): trial rounds before it are not owed.
+    .gte('delivery_date', SYSTEM_LIVE_FROM)
     .not('sales_type', 'in', NON_PAYOUT_FILTER)
 
   const seen = new Set<string>()

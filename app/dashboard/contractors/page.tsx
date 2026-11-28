@@ -1,3 +1,4 @@
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { redirect } from 'next/navigation'
 import { muToday } from '@/lib/business-date'
 import { createClient } from '@/lib/supabase/server'
@@ -61,13 +62,12 @@ export default async function ContractorDashboardPage() {
   // All riders under this contractor - same client for everything
   const { data: allRiders } = await supabase
     .from('riders')
-    .select('id, name, is_active')
+    .select('id, name, is_active, profile_id')
     .eq('contractor_id', contractor.id)
 
   const allRiderIds = allRiders?.map(r => r.id) || []
-  const contractorAsRider = allRiders?.find(r =>
-    r.name?.toLowerCase() === contractor.name?.toLowerCase()
-  ) || null
+  // "You" = the rider row linked to the contractor's own login, never a name match (Kheyur drives as HISHAAM).
+  const contractorAsRider = allRiders?.find(r => r.profile_id && r.profile_id === contractor.profile_id) || null
   const teamRiders = allRiders?.filter(r =>
     contractorAsRider ? r.id !== contractorAsRider.id : true
   ) || []
@@ -171,6 +171,8 @@ export default async function ContractorDashboardPage() {
       .select('customer_name, contact_1, delivery_date, rider_id')
       .in('rider_id', allRiderIds)
       .eq('status', 'delivered')
+      // Owner, 4 Nov: the system is live from SYSTEM_LIVE_FROM - earlier rounds were a trial and are not owed.
+      .gte('delivery_date', SYSTEM_LIVE_FROM)
       .not('sales_type', 'in', NON_PAYOUT_FILTER)
     lifetimeRows = data || []
   }
@@ -183,6 +185,7 @@ export default async function ContractorDashboardPage() {
     .eq('recipient_id', contractor.id)
     .eq('recipient_type', 'contractor')
     .eq('transaction_type', 'payout')
+    .gte('created_at', `${SYSTEM_LIVE_FROM}T00:00:00+04:00`)
     .order('created_at', { ascending: false })
 
   const payouts = contractorPayouts || []

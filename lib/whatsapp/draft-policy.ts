@@ -1,3 +1,5 @@
+import { ENQUIRY_GAP } from '@/lib/inbox/thread-subject'
+
 /** A manual draft may use readable stored context; this never authorizes a send. */
 export const WHATSAPP_DRAFT_MAX_MESSAGES = 100
 export const WHATSAPP_DRAFT_MAX_CHARACTERS = 30_000
@@ -7,6 +9,14 @@ export type DraftMessage = {
   type: unknown
   body: unknown
   media_id?: unknown
+}
+
+export function freshReadableWhatsAppText<T extends DraftMessage & { at: number }>(chronological: readonly T[]): T | null {
+  const latest = chronological.at(-1)
+  const previous = chronological.at(-2)
+  if (!latest || !previous || latest.direction !== 'in' || latest.type !== 'text' || latest.media_id) return null
+  if (!Number.isFinite(latest.at) || !Number.isFinite(previous.at) || latest.at - previous.at < ENQUIRY_GAP) return null
+  return typeof latest.body === 'string' && latest.body.trim() && latest.body.length <= 250 ? latest : null
 }
 
 export class WhatsAppDraftBlocked extends Error {
@@ -44,21 +54,29 @@ export type DraftTranscriptOptions = {
 }
 
 export function buildWhatsAppDraftTranscript(rows: readonly DraftMessage[], options: DraftTranscriptOptions = {}): string {
+  return buildWhatsAppDraftHistory(rows, options).transcript
+}
+
+export function buildWhatsAppDraftHistory(rows: readonly (DraftMessage & { at?: number })[], options: DraftTranscriptOptions = {}) {
   if (!rows.length) throw new WhatsAppDraftBlocked('EMPTY_CONTEXT', 'No conversation to read yet.')
   const reviewed = options.attachmentsReviewed === true
   if (rows.length > WHATSAPP_DRAFT_MAX_MESSAGES && !reviewed) {
     throw new WhatsAppDraftBlocked('CONTEXT_TOO_LONG', 'This conversation needs a full human review before an AI draft. No messages were omitted.')
   }
-  if (reviewed) {
-    const kept = fitMostRecent(rows)
-    return kept.length < rows.length ? [TRUNCATED_MARKER, ...renderTurns(kept, true)].join('\n') : renderTurns(kept, true).join('\n')
-  }
-  return renderTurns(rows, false).join('\n')
+  const kept = reviewed ? fitMostRecent(rows) : rows
+  const lines = renderTurns(kept, reviewed)
+  const transcript = (kept.length < rows.length ? [TRUNCATED_MARKER, ...lines] : lines).join('\n')
+  const turns = lines.map((line, i) => ({
+    from: kept[i].direction === 'out' ? 'business' as const : 'customer' as const,
+    text: line.slice(line.indexOf(': ') + 2),
+    at: kept[i].at,
+  }))
+  return { transcript, turns }
 }
 
 /** Newest turns that fit both the message and character windows (rows are oldest first). */
-function fitMostRecent(rows: readonly DraftMessage[]): DraftMessage[] {
-  const kept: DraftMessage[] = []
+function fitMostRecent<T extends DraftMessage>(rows: readonly T[]): T[] {
+  const kept: T[] = []
   let characters = 0
   for (let i = rows.length - 1; i >= 0 && kept.length < WHATSAPP_DRAFT_MAX_MESSAGES; i--) {
     const length = typeof rows[i].body === 'string' ? (rows[i].body as string).length : 0

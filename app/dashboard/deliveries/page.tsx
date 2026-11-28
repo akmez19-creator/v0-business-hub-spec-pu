@@ -1,6 +1,9 @@
 import { redirect } from 'next/navigation'
+import Link from 'next/link'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { DeliveryDashboard } from '@/components/deliveries/delivery-dashboard'
+import { Button } from '@/components/ui/button'
+import { CANCELLATION_REVIEW_PATH } from '@/lib/cancellation-review'
 
 export default async function DeliveriesDashboardPage() {
   const supabase = await createClient()
@@ -166,11 +169,12 @@ export default async function DeliveriesDashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-foreground">Delivery Dashboard</h2>
-        <p className="text-muted-foreground">
-          Overview of delivery performance and analytics
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-bold text-foreground">Delivery Dashboard</h2>
+          <p className="text-muted-foreground">Overview of delivery performance and analytics</p>
+        </div>
+        <Button variant="outline" size="sm" asChild><Link href={CANCELLATION_REVIEW_PATH} prefetch={false}>Cancellation Review</Link></Button>
       </div>
       
       <DeliveryDashboard

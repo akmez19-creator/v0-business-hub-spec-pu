@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState } from 'react'
+import React, { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import { createRiderAsContractor, createCredentialsForRider, toggleRiderActive, updateRiderJuicePolicy } from '@/lib/delivery-actions'
+import { setRiderWorkDay, type WorkDayStatus } from '@/lib/rider-work-day-actions'
 import { updateRiderNicData } from '@/lib/admin-actions'
 import { setRiderRate, recordRiderPayout } from '@/lib/payment-actions'
 import { NicScanner, type NicData } from '@/components/nic-scanner'
@@ -62,6 +63,11 @@ interface RiderStats {
   rating: number
   paymentType: string
   dailyRate: number
+  lifetimeDays?: number
+  thisMonthDays?: number
+  lastMonthDays?: number
+  workDays?: { date: string; status: string; adjustment: number; note: string | null }[]
+  deliveryDays?: string[]
   perDeliveryRate: number
   walletBalance: number
   lifetimeEarnings: number
@@ -386,7 +392,7 @@ function RiderCard({ rider, isHighlighted = false }: { rider: RiderStats; isHigh
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-              <h3 className="font-semibold truncate">{rider.name}</h3>
+              <h3 className="font-semibold truncate">{rider.name}{(rider as { first_name?: string | null }).first_name && (rider as { first_name?: string | null }).first_name!.toLowerCase() !== rider.name.toLowerCase() ? <span className="ml-1 text-xs font-normal text-muted-foreground">({(rider as { first_name?: string | null }).first_name})</span> : null}</h3>
               {rider.profile_id ? (
                 <Badge className="bg-primary/10 text-primary text-[9px] gap-0.5">
                   <LinkIcon className="w-2.5 h-2.5" /> Linked
@@ -553,7 +559,8 @@ function JuicePolicyRow({ rider }: { rider: RiderStats }) {
 
 function RiderPaymentSection({ rider }: { rider: RiderStats }) {
   const [expanded, setExpanded] = useState(false)
-  const [rate, setRate] = useState(String(rider.perDeliveryRate || ''))
+  const [rate, setRate] = useState(String((rider.paymentType === 'daily' ? rider.dailyRate : rider.perDeliveryRate) || ''))
+  const [payMode, setPayMode] = useState<'per_delivery' | 'daily'>(rider.paymentType === 'daily' ? 'daily' : 'per_delivery')
   const [payAmount, setPayAmount] = useState('')
   const [payDesc, setPayDesc] = useState('')
   const [loading, setLoading] = useState(false)
@@ -566,7 +573,7 @@ function RiderPaymentSection({ rider }: { rider: RiderStats }) {
     const rateNum = Number(rate)
     if (!rateNum || rateNum <= 0) { setError('Enter a valid rate'); return }
     setLoading(true); setError(null)
-    const result = await setRiderRate(rider.id, rateNum)
+    const result = await setRiderRate(rider.id, rateNum, payMode)
     setLoading(false)
     if (result.error) { setError(result.error) }
     else { setRateSaved(true); setTimeout(() => { setRateSaved(false); router.refresh() }, 1000) }
@@ -589,7 +596,7 @@ function RiderPaymentSection({ rider }: { rider: RiderStats }) {
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-1">
             <Coins className="w-3 h-3 text-primary" />
-            <span className="text-[11px] font-medium">Rs {rider.perDeliveryRate}/del</span>
+            <span className="text-[11px] font-medium">{rider.paymentType === 'daily' ? `Rs ${rider.dailyRate}/day` : `Rs ${rider.perDeliveryRate}/del`}</span>
           </div>
           <div className="flex items-center gap-1">
             <span className="text-[10px] text-muted-foreground">Last: <span className="font-medium text-foreground">Rs {(rider.lastMonthEarnings || 0).toLocaleString()}</span></span>
@@ -612,7 +619,13 @@ function RiderPaymentSection({ rider }: { rider: RiderStats }) {
           {/* Rate edit */}
           <div className="flex items-end gap-2">
             <div className="flex-1">
-              <label className="text-[10px] text-muted-foreground mb-0.5 block">Rate/Delivery (Rs)</label>
+              <label className="text-[10px] text-muted-foreground mb-0.5 flex items-center gap-2">
+                <span>{payMode === 'daily' ? 'Rate/Day (Rs)' : 'Rate/Delivery (Rs)'}</span>
+                <select value={payMode} onChange={(e) => setPayMode(e.target.value as 'per_delivery' | 'daily')} className="h-5 rounded border border-border bg-background px-1 text-[10px]" aria-label="Pay type">
+                  <option value="per_delivery">per delivery</option>
+                  <option value="daily">per day</option>
+                </select>
+              </label>
               <input
                 type="number"
                 value={rate}
@@ -632,6 +645,8 @@ function RiderPaymentSection({ rider }: { rider: RiderStats }) {
               {rateSaved ? 'Saved' : 'Set'}
             </button>
           </div>
+
+          {rider.paymentType === 'daily' && <DayLog rider={rider} />}
 
           {/* Pay rider */}
           <div className="p-2.5 rounded-xl bg-muted/20 border border-border/30 space-y-2">
@@ -773,6 +788,53 @@ function CreateLoginSection({ riderId, riderName }: { riderId: string; riderName
           </div>
         </form>
       )}
+    </div>
+  )
+}
+
+
+/** Per-day rider: the contractor marks each day (present / half / absent) and can add a bonus or deduction for it. */
+function DayLog({ rider }: { rider: RiderStats }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Indian/Mauritius' })
+  const recorded = new Map((rider.workDays ?? []).map((w) => [w.date, w]))
+  const days = [...new Set([...(rider.workDays ?? []).map((w) => w.date), ...(rider.deliveryDays ?? []), today])].sort().reverse().slice(0, 14)
+  const [date, setDate] = useState(today)
+  const cur = recorded.get(date)
+  const [status, setStatus] = useState<WorkDayStatus>((cur?.status as WorkDayStatus) ?? ((rider.deliveryDays ?? []).includes(date) ? 'present' : 'present'))
+  const [adj, setAdj] = useState(String(cur?.adjustment ?? ''))
+  const [note, setNote] = useState(cur?.note ?? '')
+  const [msg, setMsg] = useState('')
+  const pick = (d: string) => { setDate(d); const w = recorded.get(d); setStatus((w?.status as WorkDayStatus) ?? 'present'); setAdj(String(w?.adjustment ?? '')); setNote(w?.note ?? ''); setMsg('') }
+  const save = () => start(async () => {
+    const r = await setRiderWorkDay({ riderId: rider.id, date, status, adjustment: Number(adj) || 0, note })
+    setMsg(r.error ? r.error : 'Saved'); if (!r.error) router.refresh()
+  })
+  const label = (d: string) => { const w = recorded.get(d); const st = w?.status ?? ((rider.deliveryDays ?? []).includes(d) ? 'present' : '-'); return st === 'present' ? 'P' : st === 'half_day' ? '½' : st === 'absent' ? 'A' : '·' }
+  return (
+    <div className="p-2.5 rounded-xl bg-muted/20 border border-border/30 space-y-2">
+      <p className="text-[10px] text-muted-foreground font-medium">Days · Rs {rider.dailyRate}/day · {rider.thisMonthDays ?? 0} day{(rider.thisMonthDays ?? 0) === 1 ? '' : 's'} this month</p>
+      <div className="flex flex-wrap gap-1">
+        {days.map((d) => (
+          <button key={d} type="button" onClick={() => pick(d)} className={cn('h-7 px-2 rounded-md border text-[10px] font-medium', d === date ? 'border-primary bg-primary/15 text-primary' : 'border-border bg-background text-muted-foreground')} title={d}>
+            {d.slice(8)}/{d.slice(5, 7)} <span className="opacity-70">{label(d)}</span>{recorded.get(d)?.adjustment ? <span className="ml-0.5 text-amber-500">±</span> : null}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-3 gap-1.5">
+        <select value={status} onChange={(e) => setStatus(e.target.value as WorkDayStatus)} className="h-8 rounded-lg border border-border bg-background px-2 text-xs" aria-label="Day status">
+          <option value="present">Present (Rs {rider.dailyRate})</option>
+          <option value="half_day">Half day (Rs {rider.dailyRate / 2})</option>
+          <option value="absent">Absent (Rs 0)</option>
+        </select>
+        <input type="number" value={adj} onChange={(e) => setAdj(e.target.value)} placeholder="+ bonus / − deduction" className="h-8 rounded-lg border border-border bg-background px-2 text-xs" aria-label="Adjustment for the day" />
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reason" className="h-8 rounded-lg border border-border bg-background px-2 text-xs" aria-label="Reason" />
+      </div>
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] text-muted-foreground">{date}: Rs {((status === 'present' ? 1 : status === 'half_day' ? 0.5 : 0) * rider.dailyRate + (Number(adj) || 0)).toLocaleString()} {msg && <span className={msg === 'Saved' ? 'text-emerald-500' : 'text-destructive'}>· {msg}</span>}</span>
+        <button type="button" onClick={save} disabled={busy} className="h-7 px-3 rounded-lg bg-primary text-primary-foreground text-[11px] font-semibold">{busy ? 'Saving…' : 'Save day'}</button>
+      </div>
     </div>
   )
 }

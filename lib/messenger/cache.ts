@@ -2,6 +2,9 @@ import 'server-only'
 import { createAdminClient } from '@/lib/supabase/server'
 import { MESSAGING_WINDOW_MS, type InboxConversation, type InboxMessage } from '@/lib/facebook/messages'
 import { connectInboxDatabase } from './pg'
+import { getAdClickHistory } from './ad-refs'
+import { productFromAdName } from '@/lib/facebook/ad-product-name'
+import type { ThreadAdClick } from '@/lib/inbox/unified'
 
 /**
  * Cache-backed reads for the Messenger inbox.
@@ -31,6 +34,7 @@ type ConversationRow = {
   last_message_at: string | null
   last_snippet: string | null
   last_from_customer: boolean
+  last_outbound_text?: string | null
   message_count: number
   unread_count: number
   ad_id: string | null
@@ -63,12 +67,13 @@ function toConversation(row: ConversationRow): InboxConversation {
     campaignId: row.campaign_id,
     campaignName: row.campaign_name,
     lastFromCustomer: row.last_from_customer,
+    lastOutboundText: row.last_outbound_text ?? null,
     doneAt: row.done_at ?? null,
   }
 }
 
 const COLUMNS =
-  'psid,conversation_id,page_id,page_name,customer_name,last_message_at,last_snippet,last_from_customer,message_count,unread_count,ad_id,ad_name,product,product_id,campaign_id,campaign_name,done_at'
+  'psid,conversation_id,page_id,page_name,customer_name,last_message_at,last_snippet,last_from_customer,last_outbound_text,message_count,unread_count,ad_id,ad_name,product,product_id,campaign_id,campaign_name,done_at'
 
 /** How far back a customer-waiting thread stays in the list regardless of the recency cap. */
 export const WAITING_WINDOW_DAYS = 7
@@ -157,9 +162,50 @@ export async function listCachedConversations(options: {
   ]
   const byThread = new Map<string, ConversationRow>()
   for (const row of rows) byThread.set(`${row.page_id}:${row.psid}`, row)
-  return [...byThread.values()]
+  const ordered = [...byThread.values()]
     .sort((a, b) => (Date.parse(b.last_message_at ?? '') || 0) - (Date.parse(a.last_message_at ?? '') || 0))
-    .map(toConversation)
+  const history = await adClickHistory(ordered)
+  return ordered.map((row) => {
+    const clicks = history.get(row.psid) ?? []
+    const latest = clicks[0]
+    return {
+      ...toConversation(row),
+      adClickedAt: latest?.adId === row.ad_id ? latest.clickedAt : null,
+      adHistory: clicks,
+    }
+  })
+}
+
+/**
+ * Every ad each of these customers clicked, newest first, with the product it
+ * sold - from the same ad->product cache the conversation rows use. Fails
+ * soft: the thread list renders without history rather than not at all.
+ */
+async function adClickHistory(rows: ConversationRow[]): Promise<Map<string, ThreadAdClick[]>> {
+  const psids = rows.filter((r) => r.ad_id).map((r) => r.psid)
+  if (!psids.length) return new Map()
+  try {
+    const clicks = await getAdClickHistory('messenger', psids)
+    const adIds = [...new Set([...clicks.values()].flat().map((c) => c.adId))]
+    const products = new Map<string, { product: string | null; productId: string | null }>()
+    for (const r of rows) if (r.ad_id && !products.has(r.ad_id)) products.set(r.ad_id, { product: r.product, productId: r.product_id })
+    const missing = adIds.filter((id) => !products.has(id))
+    if (missing.length) {
+      const { data } = await createAdminClient().from('page_post_ads').select('ad_id,product,product_id').in('ad_id', missing)
+      for (const row of data ?? []) if (!products.has(row.ad_id as string)) products.set(row.ad_id as string, { product: (row.product as string | null) ?? null, productId: (row.product_id as string | null) ?? null })
+    }
+    const out = new Map<string, ThreadAdClick[]>()
+    for (const [psid, list] of clicks) {
+      out.set(psid, list.map((c) => ({
+        ...c,
+        product: products.get(c.adId)?.product ?? productFromAdName(c.adName),
+        productId: products.get(c.adId)?.productId ?? null,
+      })))
+    }
+    return out
+  } catch {
+    return new Map()
+  }
 }
 
 /** Per-page counts for the channel rail, computed from the cache. */
@@ -205,6 +251,34 @@ export async function cachedPageStats(): Promise<
     if ((data?.length ?? 0) < 1000) break
   }
   return [...byPage.values()].sort((a,b) => a.id.localeCompare(b.id))
+}
+
+export async function findCachedCustomerConversations(
+  target: { pageId: string; psid: string } | { name: string },
+): Promise<InboxConversation[]> {
+  if ('psid' in target) {
+    const { data, error } = await createAdminClient().from('messenger_conversations').select(COLUMNS)
+      .eq('page_id', target.pageId).eq('psid', target.psid).maybeSingle()
+    if (error) throw new Error('Could not look up the linked Messenger conversation')
+    return data ? [toConversation(data as ConversationRow)] : []
+  }
+
+  const db = await connectInboxDatabase()
+  try {
+    const { rows } = await db.query<ConversationRow>(
+      `SELECT ${COLUMNS} FROM public.messenger_conversations
+       WHERE lower(btrim(customer_name)) = lower($1)
+       ORDER BY last_message_at DESC NULLS LAST, page_id, psid LIMIT 20`,
+      [target.name],
+    )
+    return rows.map((row) => toConversation({
+      ...row,
+      last_message_at: row.last_message_at ? new Date(row.last_message_at).toISOString() : null,
+      done_at: row.done_at ? new Date(row.done_at).toISOString() : null,
+    }))
+  } finally {
+    await db.end().catch(() => {})
+  }
 }
 
 /** Resolve either id form back to the (page_id, psid) the messages table uses. */

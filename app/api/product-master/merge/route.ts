@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { openaiDirect } from '@/lib/ai/openai-direct'
 import { generateText } from 'ai'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 
@@ -90,7 +91,7 @@ export async function POST(request: Request) {
       const nameList = names.map((n, i) => `${i}: ${n.name}`).join('\n')
 
       const { text } = await generateText({
-        model: 'openai/gpt-5.4-mini',
+        model: openaiDirect('gpt-5.4-mini'),
         system:
           'You match messy product names from purchase orders and delivery records to a canonical product catalog. ' +
           'Names may differ by: variant suffixes ("- B1G1", "- Medium", "x2"), word order, abbreviations, plural forms, ' +

@@ -20,7 +20,8 @@
  * way, and their behaviour must not change.
  */
 
-import { returnMergeKey, pickDisplayLabel } from '@/lib/returns-merge'
+import { returnMergeKey, pickDisplayLabel } from './returns-merge'
+import { todayInMauritius } from './business-date'
 
 /** `reissue` came back to the store. `from_van` never left the rider. */
 export type RescheduleStockMode = 'reissue' | 'from_van'
@@ -32,6 +33,7 @@ export interface RescheduleStockRow {
   reschedule_stock_mode?: string | null
   stock_out?: boolean | null
   stock_out_at?: string | null
+  replacement_from_van?: boolean | null
   /** Set once a storekeeper confirmed AT THE SHELF that goods never returned. */
   van_confirmed_by?: string | null
   /** TRUE once a storekeeper counted these goods back IN at the shelf. */
@@ -128,6 +130,11 @@ export function staysOnVan(row: RescheduleStockRow): boolean {
  */
 const SPENT_ATTEMPT = new Set(['cms', 'nwd'])
 
+export function hasStoreIssueTick(row: RescheduleStockRow): boolean {
+  // Auto-keep also sets stock_out; it reserves carried stock rather than handing out a unit from the store.
+  return row.stock_out === true && !row.replacement_from_van && row.reschedule_stock_mode !== 'from_van'
+}
+
 /**
  * Is this order waiting to be attempted again?
  *
@@ -142,6 +149,18 @@ const SPENT_ATTEMPT = new Set(['cms', 'nwd'])
  */
 export function isPendingReattempt(row: RescheduleStockRow): boolean {
   return isRescheduled(row) && SPENT_ATTEMPT.has((row.status || '').toLowerCase())
+}
+
+export function showPendingReattempt(row: RescheduleStockRow & {
+  reschedule_at?: string | null
+  status_updated_at?: string | null
+}, cancelledOnCall: boolean): boolean {
+  const retryDay = row.rescheduled_to?.slice(0, 10)
+  if (!retryDay || cancelledOnCall || !isPendingReattempt(row)) return false
+  const resultAt = Date.parse(row.status_updated_at ?? '')
+  const movedAt = Date.parse(row.reschedule_at ?? '')
+  // A result from before the booked retry day can still belong to the previous round.
+  return !(resultAt > movedAt && todayInMauritius(new Date(resultAt)) >= retryDay)
 }
 
 /**
@@ -169,14 +188,21 @@ export function needsReissue(row: RescheduleStockRow): boolean {
  * morning belongs to the previous UTC day - which is why this treats "same
  * string or later" as fresh rather than doing arithmetic on it.
  */
-export function hasStaleStockOut(row: RescheduleStockRow, activeDate: string): boolean {
+export function hasStaleStockOut(row: RescheduleStockRow & { reschedule_at?: string | null }, activeDate: string): boolean {
   if (!row.stock_out) return false
   if (!isRescheduled(row)) return false
-  const at = (row.stock_out_at || '').slice(0, 10)
+  const at = row.stock_out_at || ''
   // No timestamp at all: the flag predates dated tracking, so it cannot be
   // trusted to describe today.
   if (!at) return true
-  return at < activeDate
+  // A tick is stale only if it predates the POSTPONEMENT itself - it then describes the earlier load. A tick (or a
+  // van keep) made after the order was moved onto `activeDate` is this load's tick, even when the storekeeper did it
+  // the evening before (the round is prepared the night before; comparing with midnight of the delivery day showed
+  // every evening tick as "not done" the next morning - 6 Nov).
+  if (row.reschedule_at) return new Date(at).getTime() < new Date(row.reschedule_at).getTime()
+  // No postponement timestamp: accept a tick from the day before (evening prep), older is stale.
+  const dayBefore = new Date(new Date(`${activeDate}T00:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10)
+  return at.slice(0, 10) < dayBefore
 }
 
 /**

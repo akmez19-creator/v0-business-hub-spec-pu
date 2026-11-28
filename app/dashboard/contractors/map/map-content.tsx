@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 
 import { DeliveryMap, type DeliveryPin, type RegionCluster, type DeliveryRegionGroup } from '@/components/delivery-map/delivery-map'
 import { getRegionCoords } from '@/lib/mauritius-regions'
+import { hasUsableDeliveryPin, verifiedAddress } from '@/lib/delivery-address'
 import { MapPin, Users, ChevronDown } from 'lucide-react'
 
 const MAPS_URL_REGEX = new RegExp(
@@ -129,7 +130,7 @@ export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, use
     const activeDeliveries = filteredDeliveries.filter(d => d.status !== 'cms')
     const clientMap: Record<string, typeof filteredDeliveries> = {}
     for (const d of activeDeliveries) {
-      const clientKey = `${(d.customer_name || '').trim().toLowerCase()}|${(d.contact_1 || '').trim()}|${(d.locality || '').trim().toLowerCase()}`
+      const clientKey = JSON.stringify([(d.customer_name || '').trim().toLowerCase(), (d.contact_1 || '').trim(), (d.locality || '').trim().toLowerCase(), d.rider_id, verifiedAddress(d)?.detail.toLowerCase() ?? '', Boolean(d.address_pin_recheck)])
       if (!clientMap[clientKey]) clientMap[clientKey] = []
       clientMap[clientKey].push(d)
     }
@@ -150,14 +151,14 @@ export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, use
 
       // 1) Check for REAL client-provided location (client_lat/client_lng set by GPS, rider pin, or pasted link)
       for (const d of items) {
-        if (d.client_lat && d.client_lng) {
+        if (hasUsableDeliveryPin(d)) {
           lat = d.client_lat; lng = d.client_lng
           source = d.location_source === 'shared' ? 'response' : 'gps'
           break
         }
       }
       // 2) Check client_response for maps links
-      if (!lat) {
+      if (lat === null && !first.address_pin_recheck) {
         for (const d of items) {
           if (d.client_response) {
             for (const link of extractMapsLinks(d.client_response)) {
@@ -169,7 +170,7 @@ export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, use
         }
       }
       // 3) Check delivery_notes for maps links
-      if (!lat) {
+      if (lat === null && !first.address_pin_recheck) {
         for (const d of items) {
           if (d.delivery_notes) {
             for (const link of extractMapsLinks(d.delivery_notes)) {
@@ -181,7 +182,7 @@ export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, use
         }
       }
       // 4) Fallback: use geocoded latitude/longitude from data import (NOT real location)
-      if (!lat) {
+      if (lat === null && !first.address_pin_recheck) {
         for (const d of items) {
           if (d.latitude && d.longitude) {
             lat = d.latitude; lng = d.longitude; source = 'geocoded'; break
@@ -206,6 +207,8 @@ export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, use
         customerName: first.customer_name || 'Unknown',
         contact1: first.contact_1,
         locality: first.locality,
+        addressDetail: verifiedAddress(first)?.detail ?? null,
+        pinRecheck: Boolean(first.address_pin_recheck),
         products: products || null,
         qty: totalQty,
         amount: totalAmount,
@@ -215,8 +218,8 @@ export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, use
         source,
         riderId: first.rider_id || null,
         riderName: first.rider_id ? riderMap[first.rider_id] || null : null,
-        deliveryNotes: items.map(d => d.delivery_notes).filter(Boolean).join('\n') || null,
-        clientResponse: items.map(d => d.client_response).filter(Boolean).join('\n') || null,
+        deliveryNotes: items.map(d => first.address_pin_recheck ? d.delivery_notes?.replace(MAPS_URL_REGEX, '') : d.delivery_notes).filter(Boolean).join('\n') || null,
+        clientResponse: items.map(d => first.address_pin_recheck ? d.client_response?.replace(MAPS_URL_REGEX, '') : d.client_response).filter(Boolean).join('\n') || null,
         locationFlagged: items.some(d => d.location_flagged),
         isModified: items.some(d => d.is_modified),
         modificationCount: items.reduce((sum, d) => sum + (d.modification_count || 0), 0),

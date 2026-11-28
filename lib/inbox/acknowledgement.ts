@@ -5,7 +5,11 @@
  *
  * Kept deliberately narrow: a short message made ONLY of acknowledgement words
  * or emoji. "Ok but when?" or "Thanks, and the price?" still need a reply.
+ *
+ * And only after a reply that did not ask anything: see answersOurQuestion.
  */
+
+import { isOrderConfirmationMessage } from './assist-prompt'
 
 const ACK_WORDS = new Set([
   'ok', 'okay', 'oki', 'okk', 'okey', 'k', 'kk', 'okie', 'oke',
@@ -39,4 +43,26 @@ export function isClosingAcknowledgement(text: string | null | undefined): boole
   if (words.length === 0) return true
   if (words.length > 8) return false
   return words.every((w) => ACK_WORDS.has(w))
+}
+
+/**
+ * Our last message asked something, so a short "Yes" / "Ok" / 👍 after it is
+ * the ANSWER, not a goodbye. Ganand Bhiwa (11 Oct): "St saint julien d
+ * hotman?" - "Yes" - and the thread left Needs reply with the order never
+ * taken. Measured over 7 days: 21 of 246 closing acknowledgements followed a
+ * question of ours ("Where to deliver?" - 👍, "Monday okay?" - "Thank u").
+ *
+ * An order confirmation is not a question even when it ends on one (the
+ * colour asked after the template): "Thanks" after it is the close the team
+ * expects. Unknown previous message (older rows) keeps the old behaviour.
+ */
+export function answersOurQuestion(ourLastText: string | null | undefined): boolean {
+  const text = (ourLastText ?? '').trim()
+  if (!text || !text.includes('?')) return false
+  return !isOrderConfirmationMessage(text)
+}
+
+/** The customer's last message closes the exchange: an acknowledgement that answers nothing we asked. */
+export function closesThread(customerText: string | null | undefined, ourLastText: string | null | undefined): boolean {
+  return isClosingAcknowledgement(customerText) && !answersOurQuestion(ourLastText)
 }

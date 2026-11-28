@@ -30,8 +30,11 @@ import {
   Map,
   RotateCcw,
   Smartphone,
+  ClipboardCheck,
+  Grid3x3,
 } from 'lucide-react'
 import { signOut } from '@/lib/auth-actions'
+import { SwitchAccountButton } from '@/components/dashboard/switch-account'
 import { NotificationBell } from '@/components/ui/notification-panel'
 
 const fetcher = (url: string) => fetch(url).then(r => r.json())
@@ -172,7 +175,7 @@ export function ContractorMobileLayout({
                     "1 riders" - and 15 of the 18 contractors are one man. He
                     is not managing a team of one; he is out doing it himself. */}
                 <span>
-                  {liveRiderCount <= 1 ? 'On the road yourself' : `${liveRiderCount} riders`}
+                  {liveRiderCount <= 1 ? (isAlsoRider ? 'On the road yourself' : '1 rider') : `${liveRiderCount} riders`}
                 </span>
                 <span className="text-border">|</span>
                 <Zap className="w-3 h-3 text-primary" />
@@ -237,6 +240,7 @@ export function ContractorMobileLayout({
                     <Settings className="w-5 h-5 text-muted-foreground" />
                     <span className="text-sm">Profile Settings</span>
                   </Link>
+                  <SwitchAccountButton scope={profile.email} />
                   <form action={signOut} className="w-full">
                     <button
                       type="submit"
@@ -375,10 +379,10 @@ const getNavItems = (_isAlsoRider: boolean, hasPartners: boolean, ordersEnabled:
     ...(hasPartners ? [{ href: '/dashboard/contractors/partner-deliveries', label: 'Partner', icon: FileSpreadsheet }] : []),
     { href: '/dashboard/contractors/stock', label: 'Stock', icon: Package },
     ...(ordersEnabled ? [{ href: '/dashboard/contractors/deliveries', label: 'Orders', icon: Truck }] : []),
+    { href: '/dashboard/contractors/close-round', label: 'Results', icon: ClipboardCheck },
     { href: '/dashboard/contractors/map', label: 'Map', icon: Map },
     { href: '/dashboard/contractors/cash-collection', label: 'Cash', icon: Banknote },
     { href: '/dashboard/contractors/juice-collection', label: 'Juice', icon: Smartphone },
-    { href: '/dashboard/contractors/returns', label: 'Rtrn', icon: RotateCcw },
     { href: '/dashboard/contractors/earnings', label: 'Earnings', icon: Wallet },
     { href: '/dashboard/contractors/accounting', label: 'Accounting', icon: FileText },
     { href: 'more', label: 'More', icon: User },

@@ -75,9 +75,9 @@ export function overlayGreenContacts(canonical: WaContact[], provider: GreenCont
     rows.set(identity, existing ? { ...existing, green } : {
       waId: row.waId, phoneNumberId: row.phoneNumberId, profileName: row.profileName?.trim() || null, businessName: row.businessName,
       pageId: row.pageId, displayPhone: '+' + row.businessPhone, canSend: false, outsideWindow: true,
-      unreadStateKnown: false, unreadCount: 0, lastInboundAt: null, lastMessageAt: null, lastSnippet: null,
+      unreadStateKnown: false, unreadCount: 0, lastInboundAt: null, lastMessageAt: null, lastSnippet: null, lastOutboundText: null,
       lastFromCustomer: false, messageCount: 0, firstAdId: null, firstAdName: null, firstAdHeadline: null,
-      firstAdSourceUrl: null, firstAdAt: null, product: null, productId: null, green,
+      firstAdSourceUrl: null, firstAdAt: null, latestAdId: null, latestAdName: null, latestAdAt: null, adHistory: [], product: null, productId: null, green,
     })
   }
   const activity = (row: ContactWithGreen) => Math.max(time(row.lastMessageAt), time(row.green?.activityAt))

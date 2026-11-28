@@ -1,5 +1,6 @@
 'use client'
 
+import { PaymentAdjustmentsNote, type PaymentAdjustment } from '@/components/contractor/payment-adjustments-note'
 import { useState, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { cn } from '@/lib/utils'
@@ -81,9 +82,10 @@ interface Props {
   collectedByStore?: CollectedDelivery[]
   availableDates: string[]
   selectedDate: string
+  adjustments?: PaymentAdjustment[]
 }
 
-export function ContractorCashCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate }: Props) {
+export function ContractorCashCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate, adjustments = [] }: Props) {
   const router = useRouter()
   const supabase = createClient()
   const [currentDate, setCurrentDate] = useState(selectedDate)
@@ -205,6 +207,8 @@ export function ContractorCashCollectionPage({ contractorId, deliveries, collect
           <ChevronRight className="w-5 h-5" />
         </button>
       </div>
+
+      <PaymentAdjustmentsNote items={adjustments} date={selectedDate} kind="cash" />
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 gap-3">

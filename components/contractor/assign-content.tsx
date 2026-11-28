@@ -36,6 +36,7 @@ import {
   FileSpreadsheet,
 } from 'lucide-react'
 import { StockOverview } from './stock-overview'
+import { compareRte } from '@/lib/allocation/rte'
 import { assignDelivery, bulkAssignDeliveries, saveRiderRegionDefaults, autoAssignByDefaults, syncDefaultsToAll, clearAllRiderRegionDefaults } from '@/lib/delivery-actions'
   import { assignPartnerDelivery, autoAssignPartnerByDefaults, syncPartnerDefaults, savePartnerRiderDefaults, clearAllPartnerDefaults } from '@/lib/partner-actions'
 
@@ -51,6 +52,7 @@ interface Delivery {
   contact_1?: string | null
   contact_2?: string | null
   locality?: string | null
+  rte?: string | null
   status: string
   delivery_date?: string | null
   rider_id?: string | null
@@ -96,6 +98,11 @@ interface AssignContentProps {
   partnerDeliveries: PartnerDelivery[]
   partnerRegionDefaults: RegionDefault[]
   partnerAllRegions: string[]
+}
+
+/** Lowest RTE stop number among a region's orders - the point where the rider enters that region. */
+function stopCodeOf(rows: Delivery[]): string | null {
+  return rows.map((d) => d.rte).filter((c): c is string => Boolean(c)).sort(compareRte)[0] ?? null
 }
 
 // ── Constants ──
@@ -483,7 +490,7 @@ export function AssignContent({ deliveries, riders, contractorId, riderIds, avai
     return result
   }, [deliveries, filterRider, searchQuery])
 
-  // Group by locality
+  // Group by locality, in the order the rider drives the route (RTE stop number).
   const regionGroups = useMemo(() => {
     const groups: Record<string, Delivery[]> = {}
     for (const d of filtered) {
@@ -494,7 +501,7 @@ export function AssignContent({ deliveries, riders, contractorId, riderIds, avai
     return Object.entries(groups).sort((a, b) => {
       if (a[0] === 'Unassigned') return 1
       if (b[0] === 'Unassigned') return -1
-      return a[0].localeCompare(b[0])
+      return compareRte(stopCodeOf(a[1]), stopCodeOf(b[1])) || a[0].localeCompare(b[0])
     })
   }, [filtered])
 
@@ -1122,7 +1129,14 @@ export function AssignContent({ deliveries, riders, contractorId, riderIds, avai
   <RegionAvatar region={region} size="md" />
 
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold truncate">{region}</p>
+                    <p className="text-sm font-semibold truncate">
+                      {stopCodeOf(regionDeliveries) && (
+                        <span className="mr-1.5 font-mono text-[10px] font-normal text-muted-foreground" title="Stop number">
+                          {stopCodeOf(regionDeliveries)}
+                        </span>
+                      )}
+                      {region}
+                    </p>
                     <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
                       <span>{regionDeliveries.length} deliveries</span>
                       {regionUnassigned > 0 && (

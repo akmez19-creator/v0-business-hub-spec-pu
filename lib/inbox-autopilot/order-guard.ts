@@ -10,15 +10,24 @@ export type OrderGuardDb = { query(sql: string, values?: unknown[]): Promise<{ r
 const digits = (v: unknown) => typeof v === 'string' ? v.replace(/\D/g, '') : ''
 /** Mauritian mobiles are 8 digits starting with 5; the last 7 survive every prefix convention seen in the data. */
 export const phoneKey = (v: unknown): string | null => { const d = digits(v); return d.length >= 7 ? d.slice(-7) : null }
-export const CONFIRMED_ORDER = /\b(?:order (?:is )?(?:confirmed|placed|delivered)|commande (?:est )?confirmee|komann (?:finn )?konfirme|delivery completed|livraison effectuee)\b/i
+/**
+ * Our own confirmation wording. The booking template says "Order Confirmation /
+ * Your order has been confirmed!" - the 22 Oct Sophie Bouche thread was nudged
+ * twice after a booked order because only "order is confirmed" was recognised.
+ */
+export const CONFIRMED_ORDER = /\b(?:order (?:is |has been |was )?(?:confirmed|placed|delivered)|order confirmation|commande (?:est |a ete )?confirmee|confirmation de commande|komann (?:finn )?konfirme|delivery completed|livraison effectuee)\b/i
 const normal = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 
-/** Phone numbers a customer typed into the thread - the only identity Messenger has. */
+/**
+ * Phone numbers a customer typed into the thread - the only identity Messenger has.
+ * Mobiles are 8 digits starting with 5; landlines are 7 digits (Sophie gave
+ * `4654580` and the order was booked on it), so any 7-8 digit run counts.
+ */
 export function phonesInThread(messages: readonly LadderMessage[]): string[] {
   const keys = new Set<string>()
   for (const m of messages) {
     if (m.direction !== 'in' || !m.text) continue
-    for (const match of m.text.matchAll(/(?:\+?230[\s.-]?)?5(?:[\s.-]?\d){7}\b/g)) { const key = phoneKey(match[0]); if (key) keys.add(key) }
+    for (const match of m.text.matchAll(/(?<!\d)(?:\+?230[\s.-]?)?\d(?:[\s.-]?\d){6,7}(?!\d)/g)) { const key = phoneKey(match[0]); if (key) keys.add(key) }
   }
   return [...keys]
 }

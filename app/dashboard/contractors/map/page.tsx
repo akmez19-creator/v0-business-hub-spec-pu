@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { muToday } from '@/lib/business-date'
+import { filterRiderRound, findRiderMapDate } from '@/lib/rider-round-roster'
 import { createClient } from '@/lib/supabase/server'
 import { MapPageContent } from './map-content'
 
@@ -47,7 +48,7 @@ export default async function ContractorMapPage() {
   // Get riders under this contractor
   const { data: allRiders } = await supabase
     .from('riders')
-    .select('id, name, juice_policy')
+    .select('id, name, juice_policy, profile_id')
     .eq('contractor_id', contractor.id)
     .order('name')
 
@@ -57,60 +58,18 @@ export default async function ContractorMapPage() {
   const riderJuicePolicies: Record<string, string> = Object.fromEntries(riders.map(r => [r.id, (r as any).juice_policy || 'rider']))
 
   // Find the rider that matches the contractor (contractor is also a rider)
-  const contractorAsRider = riders.find(r =>
-    r.name?.toLowerCase() === contractor.name?.toLowerCase()
-  )
+  const contractorAsRider = riders.find(r => (r as { profile_id?: string | null }).profile_id && (r as { profile_id?: string | null }).profile_id === contractor.profile_id)
 
-  // Get today's date
-  const today = muToday()
-
-  // Fetch deliveries for today (or latest available date)
-  let deliveries: any[] = []
-  if (riderIds.length > 0) {
-    // Try today first
-    const { data: todayData } = await supabase
-      .from('deliveries')
-      .select('id, customer_name, contact_1, contact_2, locality, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, sales_type, return_product, is_modified, modification_count, delivered_at, pending_modification_id, rider_priority, rider_remarks')
-      .in('rider_id', riderIds)
-      // Due-day basis - a rescheduled stop must appear on the map for the day
-      // it is actually being driven.
-      .eq('active_date', today)
-      .order('delivery_sequence', { ascending: true })
-
-    if (todayData && todayData.length > 0) {
-      deliveries = todayData
-    } else {
-      // Fall back to latest date with deliveries
-      const { data: latestData } = await supabase
-        .from('deliveries')
-      .select('id, customer_name, contact_1, contact_2, locality, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, sales_type, return_product, is_modified, modification_count, delivered_at, pending_modification_id, rider_priority, rider_remarks')
-      .in('rider_id', riderIds)
-      // Ordered and grouped on the same column as the primary query, or the
-      // "latest day" could be chosen by one date and filtered by the other.
-      .order('active_date', { ascending: false })
-        .limit(200)
-
-      const latestDate = latestData?.[0]?.active_date
-      if (latestDate) {
-        deliveries = latestData!.filter(d => d.active_date === latestDate)
-      }
-    }
-  }
-
-  // Also fetch unassigned deliveries for this contractor
-  const { data: unassignedData } = await supabase
-    .from('deliveries')
-    .select('id, customer_name, contact_1, contact_2, locality, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, sales_type, return_product, is_modified, modification_count, delivered_at, pending_modification_id, rider_priority, rider_remarks')
-    .eq('contractor_id', contractor.id)
-    .is('rider_id', null)
-    .eq('active_date', deliveries[0]?.active_date || today)
-
-  if (unassignedData) {
-    const existingIds = new Set(deliveries.map(d => d.id))
-    for (const d of unassignedData) {
-      if (!existingIds.has(d.id)) deliveries.push(d)
-    }
-  }
+  const roundDate = await findRiderMapDate(supabase, riderIds, muToday())
+  const dayOrders = () => supabase.from('deliveries')
+    .select('id, customer_name, contact_1, contact_2, locality, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, address_pin_recheck, delivery_verified_addresses(detail, locality, verified_at), sales_type, return_product, is_modified, modification_count, delivered_at, pending_modification_id, rider_priority, rider_remarks')
+    .eq('active_date', roundDate)
+  const [assigned, unassigned] = await Promise.all([
+    riderIds.length ? dayOrders().in('rider_id', riderIds).order('delivery_sequence') : Promise.resolve({ data: [], error: null }),
+    dayOrders().eq('contractor_id', contractor.id).is('rider_id', null),
+  ])
+  if (assigned.error || unassigned.error) throw new Error('Could not load your delivery map.')
+  const deliveries = await filterRiderRound([...(assigned.data ?? []), ...(unassigned.data ?? [])], roundDate)
 
   // Fetch warehouse from company_settings
   const { data: companySettings, error: csError } = await supabase
@@ -123,7 +82,7 @@ export default async function ContractorMapPage() {
     <MapPageContent
       deliveries={deliveries}
       riderMap={riderMap}
-      deliveryDate={deliveries[0]?.delivery_date || today}
+      deliveryDate={roundDate}
       apiKey={process.env.MAPBOX_TOKEN || ''}
       userName={contractor.name || profile.name || contractor.company_name || 'Driver'}
       userPhoto={contractor.photo_url || profile.avatar_url || null}

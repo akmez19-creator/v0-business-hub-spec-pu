@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getCapabilities } from '@/lib/facebook/capabilities'
+import { isRateLimit } from '@/lib/facebook/rate-limit-response'
 
 /**
  * What each inbox channel can actually do right now.
@@ -44,6 +45,9 @@ export async function GET() {
       ...(caps.error ? { error: caps.error } : {}),
     })
   } catch (e) {
+    // A throttle says nothing about permissions. Answering 500 made every open tab retry, and each retry was
+    // one more request to an app Meta was already refusing (15 Nov). "Unknown for now" is the honest answer.
+    if (isRateLimit(e)) return NextResponse.json({ success: true, rateLimited: true })
     const message = e instanceof Error ? e.message : 'Failed to read capabilities'
     console.log('[v0] capabilities failed:', message)
     return NextResponse.json({ success: false, error: message }, { status: 500 })

@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
+import { upcomingDeliveryDates, type Holiday } from '@/lib/orders/quick-order'
+import { mauritiusNow } from '@/lib/business-date'
 
 // Riders + the regions already allocated to them, used by the Ads Manager TV
 // mode display. The source of truth for region allocation is the `localities`
@@ -35,6 +37,27 @@ export async function GET(request: Request) {
     if (validRequested) {
       batchDate = validRequested
     } else {
+      // Same day the AI agent and Quick Order book new orders on (pin, else
+      // cut-off / weekday scheme, skipping Sundays and closures).
+      const { data: settings } = await admin
+        .from('extension_settings')
+        .select('cutoff_time, delivery_day_scheme, holidays, pinned_delivery_date')
+        .eq('id', 1)
+        .maybeSingle()
+      if (settings) {
+        const holidays: Holiday[] = Array.isArray(settings.holidays) ? settings.holidays : []
+        const pinned = typeof settings.pinned_delivery_date === 'string' ? settings.pinned_delivery_date.slice(0, 10) : null
+        batchDate = upcomingDeliveryDates(
+          mauritiusNow(),
+          settings.cutoff_time || '20:00',
+          (settings.delivery_day_scheme as Record<string, string>) || {},
+          holidays,
+          1,
+          pinned,
+        )[0]
+      }
+    }
+    if (!batchDate) {
       // Deliveries are scheduled AHEAD (entered today for the next working
       // day), so "today's clients" = the ACTIVE delivery batch: the nearest
       // delivery_date >= today that has rows; if none upcoming, the most

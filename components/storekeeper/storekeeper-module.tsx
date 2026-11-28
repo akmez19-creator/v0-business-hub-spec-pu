@@ -187,10 +187,10 @@ export function StorekeeperModule({ userId, contractorCashTotals, cmsItems, gran
         )}>
           <div className="flex items-center gap-2 mb-2">
             <RotateCcw className={cn("w-5 h-5", pendingTotals.pendingReturns > 0 ? "text-violet-400" : "text-emerald-400")} />
-            <span className="text-xs text-muted-foreground uppercase tracking-wider">Pending Returns</span>
+            <span className="text-xs text-muted-foreground uppercase tracking-wider">Back tonight</span>
           </div>
           <div className={cn("text-2xl font-bold", pendingTotals.pendingReturns > 0 ? "text-violet-400" : "text-emerald-400")}>
-            {pendingTotals.pendingReturns} items
+            {pendingTotals.pendingReturns} units
           </div>
           <div className="text-xs text-muted-foreground mt-1">
             {contractorsWithReturns.length} contractor{contractorsWithReturns.length !== 1 ? 's' : ''} pending
@@ -207,7 +207,11 @@ export function StorekeeperModule({ userId, contractorCashTotals, cmsItems, gran
         </div>
       )}
 
-      {/* Merged Contractors List */}
+      {/* Merged Contractors List - each card opens the contractor's EVENING FLOW */}
+      <div className="glass-card rounded-xl p-3 text-xs text-muted-foreground">
+        <p className="font-semibold text-foreground">Rider at the office - tap a contractor</p>
+        <p className="mt-1">1 Results of his last round (open orders first) → 2 Settle van, client items (exchange / trade-in / refund) first - this starts his next round → 3 Cash to collect → 4 Juice: verify the transfer, or ask for the screenshot before he leaves → 5 Load the next round.</p>
+      </div>
       {mergedContractors.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center gap-2 px-1">
@@ -216,7 +220,7 @@ export function StorekeeperModule({ userId, contractorCashTotals, cmsItems, gran
           </div>
           <div className="space-y-2">
             {mergedContractors.map(c => (
-              <div key={c.id} className="glass-card rounded-xl p-3">
+              <Link key={c.id} href={`/dashboard/storekeeper/evening/${c.id}`} className="block glass-card rounded-xl p-3 active:scale-[0.99] transition-all">
                 <div className="flex items-center gap-3">
                   {c.photoUrl ? (
                     <Image src={c.photoUrl} alt={c.name} width={40} height={40} className="w-10 h-10 rounded-xl object-cover shrink-0" />
@@ -229,24 +233,23 @@ export function StorekeeperModule({ userId, contractorCashTotals, cmsItems, gran
                     <div className="font-bold text-sm truncate">{c.name}</div>
                     <div className="flex items-center gap-3 mt-1.5">
                       {c.pendingCash > 0 && (
-                        <Link href={`/dashboard/storekeeper/cash-collection?contractor=${c.id}`}
-                          className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-400 text-xs font-bold active:scale-95 transition-all">
+                        <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-400 text-xs font-bold">
                           <Banknote className="w-3.5 h-3.5 shrink-0" />
                           <span>{showCash ? fmtRs(c.pendingCash) : fmtRsHidden()}</span>
-                        </Link>
+                        </span>
                       )}
                       {c.pendingReturns > 0 && (
-                        <Link href={`/dashboard/storekeeper/stock-in?contractor=${c.id}`}
-                          className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/20 text-violet-400 text-xs font-bold active:scale-95 transition-all">
+                        <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/20 text-violet-400 text-xs font-bold">
                           <Package className="w-3.5 h-3.5 shrink-0" />
-                          <span>{c.pendingReturns} returns</span>
-                        </Link>
+                          <span>{c.pendingReturns} back tonight</span>
+                        </span>
                       )}
+                      <span className="text-[11px] text-primary">Round flow</span>
                     </div>
                   </div>
                   <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
                 </div>
-              </div>
+              </Link>
             ))}
           </div>
         </div>

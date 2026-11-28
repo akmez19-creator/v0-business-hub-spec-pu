@@ -28,11 +28,11 @@ export default async function JuiceCollectionRoute({ searchParams }: { searchPar
   // payment_method = 'juice' indicates Juice payment, amount holds the value
   const { data: deliveriesData } = await adminDb
     .from('deliveries')
-    .select('id, index_no, customer_name, amount, delivery_date, rider_id, contractor_id, juice_collected, contractor_juice_counted, contractor_juice_counted_at, juice_transfer_screenshot, juice_transfer_reference, juice_transfer_amount, juice_transferred_at')
+    .select('id, index_no, customer_name, amount, payment_juice, delivery_date:active_date, rider_id, contractor_id, juice_collected, contractor_juice_counted, contractor_juice_counted_at, juice_transfer_screenshot, juice_transfer_reference, juice_transfer_amount, juice_transferred_at')
     .eq('status', 'delivered')
     .eq('juice_collected', false)
-    .eq('payment_method', 'juice')
-    .order('delivery_date', { ascending: false })
+    .gt('payment_juice', 0)
+    .order('active_date', { ascending: false })
 
   // Get available dates with pending juice
   const availableDates = [...new Set((deliveriesData || []).map(d => d.delivery_date).filter(Boolean))].sort((a, b) => b.localeCompare(a))
@@ -46,7 +46,7 @@ export default async function JuiceCollectionRoute({ searchParams }: { searchPar
     id: d.id,
     index_no: d.index_no,
     customer_name: d.customer_name,
-    payment_juice: Number(d.amount || 0), // Map amount to payment_juice for component
+    payment_juice: Number(d.payment_juice || 0), // the JUICE part only - a split payment (cash + juice) must not count its cash here
     delivery_date: d.delivery_date,
     rider_id: d.rider_id,
     rider_name: riderMap.get(d.rider_id) || 'Unknown',

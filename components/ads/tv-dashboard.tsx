@@ -1,12 +1,15 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CalendarDays, DollarSign, TrendingUp, Megaphone, X, RefreshCw, AlertCircle, Users, Bike, Gauge, History, Facebook, Cat } from 'lucide-react'
+import { CalendarDays, DollarSign, TrendingUp, Megaphone, X, RefreshCw, AlertCircle, Users, Bike, Gauge, History, Facebook, Cat, Loader2 } from 'lucide-react'
 import { RECOMMENDATION_STYLES, VERDICT_STYLES, type Recommendation } from '@/lib/ads-recommendations'
 import { groupLocalitiesByZone } from '@/lib/ads-region-zones'
 import { costPerResultRs, RESULT_LABEL, type ResultKind } from '@/lib/ads-conversions'
 import { TvRulesCat } from '@/components/ads/tv-rules-cat'
+import { TvPeriodPicker } from '@/components/ads/tv-period-picker'
+import { TvPurchaseTests } from '@/components/ads/tv-purchase-tests'
 import { ProductThumb } from '@/components/ui/product-thumb'
+import { type TvPeriod, periodLabel, periodPhrase } from '@/lib/ads/tv-period'
 
 // Minimal structural shape of a campaign needed for the TV view.
 export interface TvCampaign {
@@ -23,6 +26,48 @@ export interface TvCampaign {
   // stores, so they are the join key for revenue attribution.
   ads?: { id: string; postId: string | null }[]
   adIds?: string[] // legacy shape, still present on stale cache entries
+  // Budget + schedule straight from Facebook (USD minor units, ISO dates).
+  // The wall reads these to say when a campaign ENDS and to extend it.
+  lifetime_budget?: string | null
+  daily_budget?: string | null
+  budget_remaining?: string | null
+  stop_time?: string | null
+  // Facebook's last learning restart on this campaign (ISO). null = none recorded.
+  last_sig_edit?: string | null
+}
+
+// Facebook leaves learning for ~24 h after a significant edit. The wall says
+// "settled Nd" once that window has passed, "edited Nh ago" while it has not.
+export function settleChip(lastSigEdit: string | null | undefined, now = Date.now()): { label: string; settled: boolean } | null {
+  if (!lastSigEdit) return null
+  const ms = now - new Date(lastSigEdit).getTime()
+  if (!Number.isFinite(ms) || ms < 0) return null
+  if (ms < 24 * 3_600_000) return { label: `edited ${Math.max(1, Math.round(ms / 3_600_000))}h ago`, settled: false }
+  return { label: `settled ${Math.floor(ms / 86_400_000)}d`, settled: true }
+}
+
+// Whole days left until a campaign's end date, counting today while it is
+// still running (same rule as the budget route). null = no end date.
+export function daysUntilEnd(stopTime: string | null | undefined, now = Date.now()): number | null {
+  if (!stopTime) return null
+  const end = new Date(stopTime).getTime()
+  if (Number.isNaN(end)) return null
+  return Math.max(0, Math.ceil((end - now) / 86_400_000))
+}
+
+// Extension preview, the same arithmetic the server applies: the remaining
+// budget spread over the days left is the campaign's daily pace, and every
+// extra day adds one more day at that pace. A campaign already past its end
+// has no pace left, so it falls back to its lifetime average. USD minor units.
+export const MIN_EXTEND_DAYS = 4
+export function extensionPreview(c: TvCampaign, extraDays: number, now = Date.now()) {
+  const lifetime = Number.parseInt(c.lifetime_budget || '0', 10) || 0
+  const remaining = Number.parseInt(c.budget_remaining || '0', 10) || 0
+  const left = daysUntilEnd(c.stop_time, now)
+  if (lifetime <= 0 || left === null) return null
+  const pace = left > 0 && remaining > 0 ? remaining / left : lifetime / Math.max(1, left)
+  const added = Math.round(pace * extraDays)
+  return { lifetime, remaining, left, pace, added, next: lifetime + added }
 }
 
 // Money booked against one ad id (order value - nothing here is paid yet)
@@ -43,6 +88,9 @@ export interface TvGroup {
   isUnlinked: boolean
   clients: number
   cac: number | null // Rs per client (null when not computable)
+  // Repeat buyers this product's ad brought who bought OTHER wall products
+  // in the period: counted on those products, shown here as the ad's extra
+  crossSell?: { clientCount: number; orderCount: number; amountRs: number } | null
   // Conversions across every campaign of this product
   totalResults?: number
   costPerResult?: number | null // Rs per message/lead (null = no results yet)
@@ -118,6 +166,9 @@ interface TvDashboardProps {
   attributionGaps?: { product: string; total: number; attributed: number; missing: number }[]
   attributionTotals?: { total: number; attributed: number; missing: number; coverage: number } | null
   showTodayOnly: boolean
+  // The window every number on the wall is scoped to (spend AND clients)
+  period: TvPeriod
+  onPeriodChange: (period: TvPeriod) => void
   countdown: number
   lastRefresh: Date
   formatSpend: (amount: string) => string
@@ -142,11 +193,11 @@ function zoneFor(cac: number | null): Zone {
 }
 
 // Tailwind class bundles per zone (tint, text, dot).
-const ZONE_STYLES: Record<Zone, { bg: string; text: string; dot: string }> = {
-  green: { bg: 'bg-emerald-500/10', text: 'text-emerald-500', dot: 'bg-emerald-500' },
-  yellow: { bg: 'bg-amber-500/10', text: 'text-amber-500', dot: 'bg-amber-500' },
-  red: { bg: 'bg-red-500/10', text: 'text-red-500', dot: 'bg-red-500' },
-  none: { bg: 'bg-muted', text: 'text-muted-foreground', dot: 'bg-gray-500' },
+const ZONE_STYLES: Record<Zone, { bg: string; text: string; dot: string; edge: string }> = {
+  green: { bg: 'bg-emerald-500/10', text: 'text-emerald-500', dot: 'bg-emerald-500', edge: 'border-l-emerald-500' },
+  yellow: { bg: 'bg-amber-500/10', text: 'text-amber-500', dot: 'bg-amber-500', edge: 'border-l-amber-500' },
+  red: { bg: 'bg-red-500/10', text: 'text-red-500', dot: 'bg-red-500', edge: 'border-l-red-500' },
+  none: { bg: 'bg-muted', text: 'text-muted-foreground', dot: 'bg-gray-500', edge: 'border-l-muted-foreground/40' },
 }
 
 const formatRs = (rs: number) => `Rs ${rs.toLocaleString('en-US', { maximumFractionDigits: 0 })}`
@@ -238,15 +289,18 @@ function campaignRevenue(
 
 // Shared dense grid template used by both the header and every row.
 // Columns: rank, product, spend, clients, cost/client, revenue booked, action.
+// The zone colour lives on the row's left border, not in a cell, so every
+// rem saved here goes to the product name - the one column that truncates.
 const ROW_GRID =
-  'grid grid-cols-[1.5rem_minmax(0,1fr)_3.4rem_1.8rem_3rem_3.6rem_1.2rem] items-center gap-1'
+  'grid grid-cols-[1.4rem_minmax(0,1fr)_3.2rem_2rem_2.8rem_2.9rem_1.1rem] items-center gap-1.5'
 
 // Row density presets. The number of rows per column decides the density so
-// the whole league fits on the TV screen with NO scrolling.
+// the whole league fits on the TV screen with NO scrolling. Names run one
+// step smaller than the figures: a readable name beats a truncated big one.
 const DENSITY = {
-  normal: { row: 'px-2 py-1.5', name: 'text-base', num: 'text-base', cac: 'text-lg', bar: 'h-5' },
-  compact: { row: 'px-2 py-1', name: 'text-sm', num: 'text-sm', cac: 'text-base', bar: 'h-4' },
-  tight: { row: 'px-2 py-0.5', name: 'text-xs', num: 'text-xs', cac: 'text-sm', bar: 'h-3.5' },
+  normal: { row: 'pl-1.5 pr-2 py-1.5', name: 'text-sm', num: 'text-base', cac: 'text-lg' },
+  compact: { row: 'pl-1.5 pr-2 py-1', name: 'text-[13px]', num: 'text-sm', cac: 'text-base' },
+  tight: { row: 'pl-1.5 pr-2 py-0.5', name: 'text-xs', num: 'text-xs', cac: 'text-sm' },
 } as const
 
 export function TvDashboard({
@@ -268,6 +322,8 @@ export function TvDashboard({
   attributionGaps = [],
   attributionTotals = null,
   showTodayOnly,
+  period,
+  onPeriodChange,
   countdown,
   lastRefresh,
   formatSpend,
@@ -312,6 +368,13 @@ export function TvDashboard({
   // (campaign id -> new status) + which id is mid-flight
   const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({})
   const [togglingId, setTogglingId] = useState<string | null>(null)
+  // Facebook's activity log (15 Oct) showed two campaigns paused from the wall
+  // and re-activated 4 s and 23 s later, also from the wall: the button turned
+  // green the instant the pause was accepted and a second tap switched it back
+  // on with no question asked. After a confirmed flip the button stays locked
+  // for a few seconds so a double tap cannot undo it.
+  const TOGGLE_COOLDOWN_MS = 8_000
+  const [toggleLockedUntil, setToggleLockedUntil] = useState<Record<string, number>>({})
 
   const toggleCampaign = async (campaignId: string, currentStatus: string) => {
     const next = currentStatus === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'
@@ -325,6 +388,11 @@ export function TvDashboard({
       const json = await res.json()
       if (res.ok && json.success) {
         setStatusOverrides((m) => ({ ...m, [campaignId]: next }))
+        const until = Date.now() + TOGGLE_COOLDOWN_MS
+        setToggleLockedUntil((m) => ({ ...m, [campaignId]: until }))
+        window.setTimeout(() => {
+          setToggleLockedUntil((m) => (m[campaignId] === until ? Object.fromEntries(Object.entries(m).filter(([k]) => k !== campaignId)) : m))
+        }, TOGGLE_COOLDOWN_MS)
       } else {
         alert(json.error || 'Facebook rejected the change')
       }
@@ -346,15 +414,73 @@ export function TvDashboard({
   const [boostingKey, setBoostingKey] = useState<string | null>(null)
   const [boostedNotes, setBoostedNotes] = useState<Record<string, string>>({})
 
-  const boostBudget = async (campaignId: string, percent: 20 | 50 | -10 | 'optimum' | 'optimum2') => {
+  // Maximum cost per client. Reads the campaign's current cap and its 3-day
+  // cost per conversation from Facebook first, so the number typed is anchored
+  // to what the auction costs today, then sets (or removes, with 0) the cap.
+  const [cappingId, setCappingId] = useState<string | null>(null)
+  const [capNotes, setCapNotes] = useState<Record<string, string>>({})
+  const capCampaign = async (campaignId: string, name: string) => {
+    setCappingId(campaignId)
+    try {
+      const readRes = await fetch(`/api/facebook-ads/cost-cap?campaignId=${encodeURIComponent(campaignId)}`)
+      const current = await readRes.json()
+      if (!readRes.ok) {
+        alert(current.error || 'Could not read the campaign from Facebook')
+        return
+      }
+      const costLine =
+        current.costPerConversation3d !== null
+          ? `Last 3 days: $${current.spend3d.toFixed(0)} for ${current.conversations3d} conversations = $${current.costPerConversation3d.toFixed(2)} per client.`
+          : 'No conversations in the last 3 days.'
+      const capLine = current.capped ? `Current cap: $${current.cap.toFixed(2)} per client.` : 'No cap today (Facebook spends the budget at any price).'
+      const answer = window.prompt(
+        `Maximum cost per client for "${name}"\n\n${costLine}\n${capLine}\n\nType the maximum $ Facebook may pay on average per client (e.g. 1.00). Type 0 to remove the cap.`,
+        current.capped ? current.cap.toFixed(2) : current.costPerConversation3d !== null ? current.costPerConversation3d.toFixed(2) : '',
+      )
+      if (answer === null) return
+      const dollars = Number.parseFloat(answer.replace(',', '.'))
+      if (!Number.isFinite(dollars) || dollars < 0) {
+        alert('Please type an amount like 1.00, or 0 to remove the cap')
+        return
+      }
+      const capCents = Math.round(dollars * 100)
+      const res = await fetch('/api/facebook-ads/cost-cap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ campaignId, capCents }),
+      })
+      const json = await res.json()
+      if (res.ok && json.success) {
+        setCapNotes((m) => ({ ...m, [campaignId]: capCents === 0 ? 'cap removed' : `cap $${(capCents / 100).toFixed(2)}/client` }))
+      } else {
+        alert(json.error || 'Facebook rejected the cap')
+      }
+    } catch {
+      alert('Network error - could not reach Facebook')
+    } finally {
+      setCappingId(null)
+    }
+  }
+
+  const boostBudget = async (campaignId: string, percent: 20 | 50 | -10 | 'optimum' | 'optimum2', force = false): Promise<void> => {
     setBoostingKey(`${campaignId}:${percent}`)
     try {
       const res = await fetch('/api/facebook-ads/budget', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ campaignId, percent }),
+        body: JSON.stringify({ campaignId, percent, force }),
       })
       const json = await res.json()
+      if (res.status === 409 && json.code === 'still_learning' && !force) {
+        // The server refused because Facebook is still re-learning this
+        // campaign after the last change. The owner may insist, knowingly.
+        const settles = json.settlesAt ? new Date(json.settlesAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'later'
+        const insist = window.confirm(
+          `${json.error}\n\nFacebook settles at ${settles}. Change it anyway and restart learning again?`,
+        )
+        if (insist) return boostBudget(campaignId, percent, true)
+        return
+      }
       if (res.ok && json.success) {
         const label =
           percent === 'optimum'
@@ -364,9 +490,16 @@ export function TvDashboard({
               : percent === -10
                 ? 'STAB \u221210%'
                 : `+${percent}%`
+        // The total is what Facebook stores; the pace is what the owner feels.
+        // On a lifetime budget a cut is spread over the remaining days, so the
+        // note says what each day loses - otherwise a -10% looks like it did nothing.
+        const pace =
+          typeof json.paceBefore === 'number' && typeof json.paceAfter === 'number'
+            ? ` \u00b7 $${json.paceBefore}\u2192$${json.paceAfter}/day${json.daysLeft ? ` for ${json.daysLeft}d` : ''}`
+            : ''
         setBoostedNotes((m) => ({
           ...m,
-          [campaignId]: `${label} \u2192 Rs ${json.next.toLocaleString()}`,
+          [campaignId]: `${label} \u2192 $${json.next.toLocaleString()} total${pace}`,
         }))
       } else {
         alert(json.error || 'Facebook rejected the budget change')
@@ -375,6 +508,174 @@ export function TvDashboard({
       alert('Network error - could not reach Facebook')
     } finally {
       setBoostingKey(null)
+    }
+  }
+
+  // EXTEND: push the end date out by N days (min 4) and grow the lifetime
+  // budget by the same number of days at the campaign's current daily pace
+  // (remaining / days left), so the extra days are funded, not diluted.
+  // Facebook only accepts a later end date once the budget covers it, which
+  // is why the server raises the budget first and moves the date second.
+  // Confirmed new end dates (campaign id -> ISO) so an extended campaign drops
+  // out of the red zone at once instead of waiting for the next cache pull.
+  const [stopTimeOverrides, setStopTimeOverrides] = useState<Record<string, string>>({})
+  const stopTimeOf = (c: TvCampaign) => stopTimeOverrides[c.id] ?? c.stop_time
+  const withLiveStop = (c: TvCampaign): TvCampaign =>
+    stopTimeOverrides[c.id] ? { ...c, stop_time: stopTimeOverrides[c.id] } : c
+
+  // One extension request = exactly what the row's +4D sends. On failure the
+  // server says whether the budget already went up (then the only safe retry
+  // is `dateOnly` - a second plain attempt would fund the days twice) and
+  // whether Facebook merely throttled us (then waiting is enough).
+  type ExtendFailure = { error: string; budgetRaised: boolean; rateLimited: boolean }
+  const requestExtend = async (
+    c: TvCampaign,
+    extraDays: number,
+    dateOnly = false,
+  ): Promise<ExtendFailure | null> => {
+    try {
+      const res = await fetch('/api/facebook-ads/budget', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ campaignId: c.id, extendDays: extraDays, dateOnly }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        return {
+          error: json.error || 'Facebook rejected the budget change',
+          budgetRaised: json.budgetRaised === true || dateOnly,
+          rateLimited: json.rateLimited === true,
+        }
+      }
+      const ends = json.newStopTime
+        ? new Date(json.newStopTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+        : null
+      setBoostedNotes((m) => ({
+        ...m,
+        [c.id]: `+${extraDays}d \u2192 Rs ${json.next.toLocaleString()}${ends ? ` \u00b7 ends ${ends}` : ''}`,
+      }))
+      if (json.newStopTime) setStopTimeOverrides((m) => ({ ...m, [c.id]: json.newStopTime }))
+      return null
+    } catch {
+      return { error: 'Network error - could not reach Facebook', budgetRaised: false, rateLimited: false }
+    }
+  }
+
+  // Extend with the throttle in mind: a throttled or half-done attempt is
+  // retried (date only once the budget is up) after a pause, up to 3 times.
+  const extendWithRetry = async (c: TvCampaign, extraDays: number): Promise<string | null> => {
+    let dateOnly = false
+    let failure: ExtendFailure | null = null
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 20_000 * attempt))
+      failure = await requestExtend(c, extraDays, dateOnly)
+      if (!failure) return null
+      if (failure.budgetRaised) dateOnly = true
+      if (!failure.rateLimited && !failure.budgetRaised) break
+    }
+    return failure ? failure.error : null
+  }
+
+  const extendCampaign = async (c0: TvCampaign) => {
+    const c = withLiveStop(c0)
+    const left = daysUntilEnd(c.stop_time)
+    const answer = window.prompt(
+      `Extend "${c.name}" by how many days? (minimum ${MIN_EXTEND_DAYS})` +
+        (left !== null ? `\nCurrently ends in ${left} day${left !== 1 ? 's' : ''}.` : ''),
+      String(MIN_EXTEND_DAYS),
+    )
+    if (answer === null) return
+    const extraDays = Number.parseInt(answer.trim(), 10)
+    if (!Number.isFinite(extraDays) || extraDays < MIN_EXTEND_DAYS) {
+      alert(`Enter at least ${MIN_EXTEND_DAYS} days`)
+      return
+    }
+    const preview = extensionPreview(c, extraDays)
+    const toRs = (minor: number) => formatRs((minor / 100) * USD_TO_RS)
+    const summary = preview
+      ? `Remaining ${toRs(preview.remaining)} over ${preview.left} day${preview.left !== 1 ? 's' : ''} = ${toRs(preview.pace)}/day.\n` +
+        `+${extraDays} days adds ${toRs(preview.added)} \u2192 new budget ${toRs(preview.next)}.`
+      : `Budget grows at the campaign's daily pace for ${extraDays} more days.`
+    if (!window.confirm(`Extend "${c.name}" by ${extraDays} days?\n\n${summary}`)) return
+
+    setBoostingKey(`${c.id}:extend`)
+    const error = await extendWithRetry(c, extraDays)
+    setBoostingKey(null)
+    if (error) alert(error)
+  }
+
+  // EXTEND ALL ENDING: every running lifetime campaign on the wall with 2 days
+  // or less left, in one go - the owner extends in batches to one date, so
+  // 45 campaigns ending the same night is the normal case, not the exception.
+  // Same route, one campaign at a time (budget first, then the ad sets), so
+  // a refusal on one never blocks the others; failures are listed at the end.
+  const endingCampaigns = groups.flatMap((g) =>
+    g.campaigns.filter((c) => {
+      const status = statusOverrides[c.id] ?? c.status
+      if (status !== 'ACTIVE') return false
+      if ((Number.parseInt(c.lifetime_budget || '0', 10) || 0) <= 0) return false
+      const left = daysUntilEnd(stopTimeOf(c))
+      return left !== null && left <= 2
+    }),
+  )
+  const [bulkExtend, setBulkExtend] = useState<{ done: number; total: number } | null>(null)
+
+  const extendAllEnding = async () => {
+    const targets = endingCampaigns.map(withLiveStop)
+    if (targets.length === 0) return
+    const answer = window.prompt(
+      `Extend ALL ${targets.length} ending campaign${targets.length !== 1 ? 's' : ''} on the wall by how many days? (minimum ${MIN_EXTEND_DAYS})`,
+      String(MIN_EXTEND_DAYS),
+    )
+    if (answer === null) return
+    const extraDays = Number.parseInt(answer.trim(), 10)
+    if (!Number.isFinite(extraDays) || extraDays < MIN_EXTEND_DAYS) {
+      alert(`Enter at least ${MIN_EXTEND_DAYS} days`)
+      return
+    }
+    const toRs = (minor: number) => formatRs((minor / 100) * USD_TO_RS)
+    let added = 0
+    let priced = 0
+    for (const c of targets) {
+      const p = extensionPreview(c, extraDays)
+      if (p) {
+        added += p.added
+        priced += 1
+      }
+    }
+    const lines = targets
+      .slice(0, 12)
+      .map((c) => `\u2022 ${c.name}`)
+      .join('\n')
+    const more = targets.length > 12 ? `\n\u2026 and ${targets.length - 12} more` : ''
+    if (
+      !window.confirm(
+        `Extend ${targets.length} campaign${targets.length !== 1 ? 's' : ''} by ${extraDays} days?\n\n` +
+          `Each keeps its own daily pace. Budgets grow by about ${toRs(added)} in total` +
+          (priced < targets.length ? ` (${targets.length - priced} without a pace estimate)` : '') +
+          `.\n\n${lines}${more}`,
+      )
+    )
+      return
+
+    setBulkExtend({ done: 0, total: targets.length })
+    const failures: string[] = []
+    for (let i = 0; i < targets.length; i += 1) {
+      const c = targets[i]
+      // Breathing room between campaigns: 33 back-to-back on 15 Oct tripped
+      // Facebook's write throttle after the very first one
+      if (i > 0) await new Promise((r) => setTimeout(r, 4_000))
+      setBoostingKey(`${c.id}:extend`)
+      const error = await extendWithRetry(c, extraDays)
+      if (error) failures.push(`${c.name}: ${error}`)
+      setBulkExtend({ done: i + 1, total: targets.length })
+    }
+    setBoostingKey(null)
+    setBulkExtend(null)
+    if (failures.length > 0) {
+      alert(
+        `${targets.length - failures.length}/${targets.length} extended.\n\nNot extended:\n${failures.join('\n')}`,
+      )
     }
   }
 
@@ -524,32 +825,64 @@ export function TvDashboard({
     return { hoursAgo, turnOff: g.cac > STALL_TURN_OFF_CAC }
   }
 
+  // ENDING ZONE: a product whose RUNNING campaign ends within 2 days. This is
+  // the one state the wall must never let slip - an ad that stops overnight
+  // is a product silently off tomorrow. Paused campaigns do not count (they
+  // are not "current"), and a campaign already extended drops out as soon as
+  // the cache carries its new date. Returns the fewest days left.
+  const endingSoon = (g: TvGroup): number | null => {
+    let worst: number | null = null
+    for (const c of g.campaigns) {
+      const status = statusOverrides[c.id] ?? c.status
+      if (status !== 'ACTIVE') continue
+      const left = daysUntilEnd(stopTimeOf(c))
+      if (left === null || left > 2) continue
+      worst = worst === null ? left : Math.min(worst, left)
+    }
+    return worst
+  }
+
   const renderRow = (g: TvGroup, rank: number, striped: boolean) => {
     const zone = zoneFor(g.cac)
     const zs = ZONE_STYLES[zone]
     const off = isGroupOff(g)
     const expanded = expandedProduct === g.key
     const groupEdits = expanded ? editsForGroup(g) : []
+    const ending = endingSoon(g)
+    // Ending rows stay red and still pulse, but as a wash with a red edge
+    // rather than a boxed ring: five of them stacked used to read as one
+    // solid alarm block and hid the figures inside.
+    const rowBg = ending !== null
+      ? 'bg-red-600/15 border-l-red-500 animate-pulse-slow hover:bg-red-600/25'
+      : `${striped ? 'bg-card/40' : ''} ${expanded ? 'bg-blue-500/10' : 'hover:bg-muted/40'}`
     return (
       <div key={g.key}>
       <div
         onClick={() => setExpandedProduct(expanded ? null : g.key)}
-        className={`${ROW_GRID} cursor-pointer border-b border-border/50 ${density.row} ${striped ? 'bg-card/40' : ''} ${off ? 'opacity-60' : ''} ${expanded ? 'bg-blue-500/10' : 'hover:bg-muted/40'}`}
+        className={`${ROW_GRID} cursor-pointer border-b border-l-[3px] border-border/50 ${ending !== null ? '' : zs.edge} ${density.row} ${off ? 'opacity-60' : ''} ${rowBg}`}
       >
-        {/* Global rank + zone-colored accent bar */}
-        <div className="flex items-center gap-1.5">
-          <span className={`${density.bar} w-1 rounded-full ${zs.dot}`} />
-          <span className={`${density.num} font-bold tabular-nums text-muted-foreground`}>{rank}</span>
-        </div>
+        {/* Global rank; the zone colour is the row's left edge */}
+        <span className={`${density.num} font-bold tabular-nums text-muted-foreground/80`}>{rank}</span>
 
         {/* Product photo + name + OFF badge when all its campaigns are
             switched off. Click the row to expand campaigns + edit history. */}
-        <span className={`flex min-w-0 items-center gap-1.5 ${density.name} font-semibold`} title={`${g.productName} \u00b7 ${g.campaigns.length} campaign${g.campaigns.length !== 1 ? 's' : ''} \u00b7 click for details`}>
+        <span className={`flex min-w-0 items-center gap-1.5 overflow-hidden ${density.name} font-semibold`} title={`${g.productName} \u00b7 ${g.campaigns.length} campaign${g.campaigns.length !== 1 ? 's' : ''} \u00b7 click for details`}>
           {/* ProductThumb, not a bare <img>: 519 of the 839 product photos are
               hosted on 1688's CDN, which answers 403 to a browser loading them
               from our page, so hotlinking them showed a blank box for most of
               this list. It routes those through the authenticated proxy and
               keeps the first-letter chip as the fallback. */}
+          {/* First in the cell on purpose: the name cell is ~35 px on a
+              3-column wall, so whatever comes first is what survives. Two
+              characters; the red row fill already carries the alarm. */}
+          {ending !== null && (
+            <span
+              className={`shrink-0 rounded bg-red-600 ${isTight ? 'px-1 text-[9px]' : 'px-1.5 text-[10px]'} py-0 font-black uppercase tracking-wide text-white shadow-[0_0_10px_rgba(220,38,38,0.8)]`}
+              title={`A running campaign of this product ends ${ending === 0 ? 'today' : ending === 1 ? 'tomorrow' : `in ${ending} days`} - extend it (open the row, +4D) or let it stop on purpose`}
+            >
+              {ending === 0 ? '0D' : `${ending}D`}
+            </span>
+          )}
           {!g.isUnlinked && (
             <ProductThumb
               src={g.productImage}
@@ -582,8 +915,20 @@ export function TvDashboard({
           {(g.totalSpend * USD_TO_RS).toLocaleString('en-US', { maximumFractionDigits: 0 })}
         </span>
 
-        {/* Clients */}
-        <span className={`text-right ${density.num} font-bold tabular-nums`}>{g.clients.toLocaleString()}</span>
+        {/* Clients recorded under this product. The small "↩ n" is repeat
+            buyers the ad brought who bought another product - they count on
+            that product's row, not here. */}
+        <span className={`flex flex-col items-end leading-none ${density.num} font-bold tabular-nums`}>
+          <span>{g.clients.toLocaleString()}</span>
+          {g.crossSell && g.crossSell.clientCount > 0 && (
+            <span
+              className="mt-0.5 text-[10px] font-semibold tabular-nums text-sky-400"
+              title={`${g.crossSell.clientCount} repeat buyer${g.crossSell.clientCount !== 1 ? 's' : ''} from this ad bought other products \u00b7 ${g.crossSell.orderCount} order${g.crossSell.orderCount !== 1 ? 's' : ''} \u00b7 ${formatRs(g.crossSell.amountRs)} (counted on those products)`}
+            >
+              {'\u21a9'} {g.crossSell.clientCount}
+            </span>
+          )}
+        </span>
 
         {/* Cost per client - the league metric, colored by zone. Rows edited
             today also show whether the edit is IMPROVING the cost: live CAC
@@ -750,14 +1095,16 @@ export function TvDashboard({
               const isOn = status === 'ACTIVE'
               const busy = togglingId === c.id
               return (
-                <div key={c.id} className="flex items-center justify-between gap-2">
+                <div key={c.id} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isOn ? 'bg-emerald-500' : 'bg-red-500'}`} />
                     <span className={`truncate ${isTight ? 'text-[10px]' : 'text-[11px]'} font-medium`} title={c.name}>
                       {c.name}
                     </span>
                   </span>
-                  <span className="flex shrink-0 items-center gap-1.5">
+                  {/* Wraps onto a second line in a narrow column: eight controls
+                      used to run past the panel edge and were unreachable. */}
+                  <span className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
                     {/* Cost per result is the headline number here: spend alone
                         cannot tell you which ad is cheap, only which is big.
                         Zone-colored on the same Rs scale as cost-per-client. */}
@@ -849,6 +1196,33 @@ export function TvDashboard({
                         </span>
                       )
                     })()}
+                    {/* When this campaign ENDS. Loud at 2 days or less: that is
+                        the moment to extend it (below) or let it die on purpose,
+                        not to discover tomorrow that it stopped overnight. */}
+                    {(() => {
+                      const liveStop = stopTimeOf(c)
+                      const left = daysUntilEnd(liveStop)
+                      if (left === null) return null
+                      const endsOn = new Date(liveStop as string).toLocaleDateString('en-GB', {
+                        weekday: 'short',
+                        day: 'numeric',
+                        month: 'short',
+                      })
+                      const tone =
+                        left <= 1
+                          ? 'bg-red-500/20 text-red-400'
+                          : left <= 2
+                            ? 'bg-amber-500/20 text-amber-400'
+                            : 'bg-muted text-muted-foreground'
+                      return (
+                        <span
+                          className={`rounded px-1 py-0 ${isTight ? 'text-[10px]' : 'text-[11px]'} font-black tabular-nums ${tone}`}
+                          title={`Ends ${endsOn}${left === 0 ? ' (today)' : ''}`}
+                        >
+                          {left === 0 ? 'ends today' : `${left}d left`}
+                        </span>
+                      )
+                    })()}
                     {/* Budget boost: add 20% / 50% of the remaining budget.
                         Shows the applied result inline once done. */}
                     {boostedNotes[c.id] ? (
@@ -857,6 +1231,44 @@ export function TvDashboard({
                       </span>
                     ) : (
                       <>
+                        {/* Facebook's learning state: a campaign edited in the
+                            last 24 h is still re-learning; touching it again
+                            restarts the clock. Settled = leave it alone. */}
+                        {(() => {
+                          const chip = settleChip(c.last_sig_edit)
+                          if (!chip) return null
+                          return (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide tabular-nums ${
+                                chip.settled ? 'bg-zinc-500/15 text-zinc-400' : 'bg-amber-500/15 text-amber-400'
+                              }`}
+                              title={
+                                chip.settled
+                                  ? 'No significant change for over a day: Facebook has settled on this campaign'
+                                  : 'Facebook restarted learning after the last change; another change today restarts it again'
+                              }
+                            >
+                              {chip.label}
+                            </span>
+                          )
+                        })()}
+                        {/* Extend the end date (min 4 days) and fund the extra
+                            days at the current daily pace. Lifetime campaigns
+                            with an end date only. */}
+                        {daysUntilEnd(c.stop_time) !== null && (Number.parseInt(c.lifetime_budget || '0', 10) || 0) > 0 && (
+                          <button
+                            type="button"
+                            disabled={boostingKey !== null}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              extendCampaign(c)
+                            }}
+                            className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-violet-400 transition-colors hover:bg-violet-500/30 disabled:opacity-50"
+                            title={`Extend the end date by ${MIN_EXTEND_DAYS}+ days and grow the budget by the same days at the current daily pace`}
+                          >
+                            {boostingKey === `${c.id}:extend` ? '\u2026' : `+${MIN_EXTEND_DAYS}D`}
+                          </button>
+                        )}
                         {([20, 50] as const).map((pct) => (
                           <button
                             key={pct}
@@ -926,27 +1338,55 @@ export function TvDashboard({
                         >
                           {boostingKey === `${c.id}:optimum2` ? '\u2026' : '\u2193OPT2'}
                         </button>
+                        {/* Maximum cost per client: the lever that lets a
+                            budget grow without the cost growing with it */}
+                        <button
+                          type="button"
+                          disabled={cappingId !== null}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            capCampaign(c.id, c.name)
+                          }}
+                          className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-violet-400 transition-colors hover:bg-violet-500/30 disabled:opacity-50"
+                          title="Set the maximum average $ Facebook may pay per client on this campaign (0 removes it)"
+                        >
+                          {cappingId === c.id ? '\u2026' : capNotes[c.id] ? capNotes[c.id] : 'CAP $'}
+                        </button>
                       </>
                     )}
                     {/* Kill switch: pause / reactivate this ad on Facebook.
                         stopPropagation so the row doesn't collapse. */}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (isOn && !window.confirm(`Turn OFF "${c.name}" on Facebook?`)) return
-                        toggleCampaign(c.id, status)
-                      }}
-                      className={`rounded px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide transition-colors disabled:opacity-50 ${
-                        isOn
-                          ? 'bg-red-500/15 text-red-400 hover:bg-red-500/30'
-                          : 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/30'
-                      }`}
-                      title={isOn ? 'Pause this campaign on Facebook' : 'Reactivate this campaign on Facebook'}
-                    >
-                      {busy ? '\u2026' : isOn ? 'Turn off' : 'Turn on'}
-                    </button>
+                    {(() => {
+                      const locked = (toggleLockedUntil[c.id] ?? 0) > Date.now()
+                      return (
+                        <button
+                          type="button"
+                          disabled={busy || locked}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            const question = isOn
+                              ? `Turn OFF "${c.name}" on Facebook?`
+                              : `Turn ON "${c.name}" on Facebook? It will spend again at its lifetime pace.`
+                            if (!window.confirm(question)) return
+                            toggleCampaign(c.id, status)
+                          }}
+                          className={`rounded px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide transition-colors disabled:opacity-50 ${
+                            isOn
+                              ? 'bg-red-500/15 text-red-400 hover:bg-red-500/30'
+                              : 'bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/30'
+                          }`}
+                          title={
+                            locked
+                              ? 'Change confirmed by Facebook - locked for a few seconds'
+                              : isOn
+                                ? 'Pause this campaign on Facebook'
+                                : 'Reactivate this campaign on Facebook'
+                          }
+                        >
+                          {busy ? '\u2026' : locked ? (isOn ? 'On \u2713' : 'Off \u2713') : isOn ? 'Turn off' : 'Turn on'}
+                        </button>
+                      )
+                    })()}
                   </span>
                 </div>
               )
@@ -986,10 +1426,10 @@ export function TvDashboard({
 
   // A league column: rank continues across columns (1-15, 16-30, ...).
   const leagueColumn = (rows: TvGroup[], colIndex: number) => (
-    <div key={colIndex} className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border">
+    <div key={colIndex} className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-card/30">
       {/* Column labels */}
-      <div className={`${ROW_GRID} shrink-0 border-b border-border bg-card px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground`}>
-        <span className="text-center">#</span>
+      <div className={`${ROW_GRID} shrink-0 border-b border-l-[3px] border-border/70 border-l-transparent bg-muted/40 pl-1.5 pr-2 py-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground`}>
+        <span>#</span>
         <span>Product</span>
         {/* Rs lives HERE once, so cells can be pure digits (no repeated
             currency prefix distorting the column) */}
@@ -1025,7 +1465,7 @@ export function TvDashboard({
     // shows and only the edits panel scrolls. Regions expanded: the list gets
     // much taller, so the panel flexes and scrolls internally instead.
     <div
-      className={`relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-blue-400/25 shadow-[inset_0_0_24px_rgba(59,130,246,0.06)] ${
+      className={`relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-blue-400/25 bg-card/30 shadow-[inset_0_0_24px_rgba(59,130,246,0.06)] ${
         showRiderRegions ? 'min-h-0 flex-1' : 'shrink-0'
       }`}
     >
@@ -1037,12 +1477,10 @@ export function TvDashboard({
       <div className={`flex shrink-0 items-center justify-between gap-2 border-b border-blue-400/20 bg-blue-500/10 px-2.5 ${isTight ? 'py-1' : 'py-1.5'}`}>
         <div className="flex min-w-0 items-center gap-2">
           <Bike className="h-4 w-4 shrink-0 text-blue-400 [filter:drop-shadow(0_0_5px_rgba(96,165,250,0.8))]" />
-          <span className={`truncate ${isTight ? 'text-sm' : 'text-base'} font-black uppercase tracking-[0.15em] text-blue-400`}>
-            Riders
-          </span>
-          <span className={`flex items-center gap-1 font-mono ${isTight ? 'text-[10px]' : 'text-xs'} uppercase text-blue-400/60`}>
-            {'clients'}
-            {ridersBatchDate && <span aria-hidden>{'\u00b7'}</span>}
+          <span className="shrink-0 text-sm font-black uppercase tracking-wider text-blue-400">Riders</span>
+          <span className={`flex items-center gap-1 whitespace-nowrap font-mono ${isTight ? 'text-[10px]' : 'text-xs'} uppercase text-blue-400/60`}>
+            <span className="hidden 2xl:inline">{'clients'}</span>
+            {ridersBatchDate && <span aria-hidden className="hidden 2xl:inline">{'\u00b7'}</span>}
             {/* Clickable batch date: a native date input drives the panel so
                 any past/future delivery batch can be inspected */}
             <span className="relative inline-flex items-center">
@@ -1054,9 +1492,9 @@ export function TvDashboard({
                 title="Select delivery batch date"
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:cursor-pointer"
               />
-              <span className="pointer-events-none flex items-center gap-1 rounded border border-blue-400/30 px-1 py-px text-blue-300 transition-colors">
+              <span className="pointer-events-none flex items-center gap-1 whitespace-nowrap rounded border border-blue-400/30 px-1 py-px text-blue-300 transition-colors">
                 {ridersBatchDate
-                  ? new Date(ridersBatchDate + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+                  ? new Date(ridersBatchDate + 'T00:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' })
                   : 'pick date'}
                 <CalendarDays className="h-3 w-3" />
               </span>
@@ -1283,17 +1721,17 @@ export function TvDashboard({
   const editsPanel = (
     // flex-1: takes whatever height remains under the full riders list and
     // scrolls its content internally
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border">
-      <div className={`flex shrink-0 items-center justify-between gap-2 bg-violet-500/10 px-2.5 ${isTight ? 'py-1' : 'py-1.5'}`}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-card/30">
+      <div className={`flex shrink-0 items-center justify-between gap-2 border-b border-violet-400/20 bg-violet-500/10 px-2.5 ${isTight ? 'py-1' : 'py-1.5'}`}>
         <div className="flex items-center gap-2">
           <History className="h-4 w-4 text-violet-400" />
-          <span className={`${isTight ? 'text-sm' : 'text-base'} font-bold text-violet-400`}>Recent Edits</span>
+          <span className="whitespace-nowrap text-sm font-bold text-violet-400">Recent edits</span>
         </div>
         {/* Today's edit count front and center; total kept as context */}
         {(() => {
           const todayCount = activities.filter((a) => isTodayMu(a.eventTime)).length
           return (
-            <span className={`${isTight ? 'text-xs' : 'text-sm'} font-bold tabular-nums text-violet-400`}>
+            <span className="whitespace-nowrap text-xs font-bold tabular-nums text-violet-400">
               {todayCount} today
               <span className="ml-1 font-semibold text-muted-foreground">/ {activities.length}</span>
             </span>
@@ -1356,15 +1794,15 @@ export function TvDashboard({
     if (ranked.length === 0 && gaps.length === 0) return null
 
     return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border">
-        <div className={`flex shrink-0 items-center justify-between gap-2 bg-sky-500/10 px-2.5 ${isTight ? 'py-1' : 'py-1.5'}`}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-card/30">
+        <div className={`flex shrink-0 items-center justify-between gap-2 border-b border-sky-400/20 bg-sky-500/10 px-2.5 ${isTight ? 'py-1' : 'py-1.5'}`}>
           <div className="flex items-center gap-2">
             <Megaphone className="h-4 w-4 text-sky-400" />
-            <span className={`${isTight ? 'text-sm' : 'text-base'} font-bold text-sky-400`}>Clients by Campaign</span>
+            <span className="whitespace-nowrap text-sm font-bold text-sky-400">Clients by campaign</span>
           </div>
           {coverage !== null && (
             <span
-              className={`${isTight ? 'text-xs' : 'text-sm'} font-bold tabular-nums ${
+              className={`whitespace-nowrap text-xs font-bold tabular-nums ${
                 coverage >= 90 ? 'text-emerald-400' : coverage >= 70 ? 'text-amber-500' : 'text-red-500'
               }`}
               title={`${attributionTotals?.attributed ?? 0} of ${attributionTotals?.total ?? 0} clients carry a real ad id`}
@@ -1483,8 +1921,28 @@ export function TvDashboard({
       .map((g) => ({ product: g.productName, costPerClientRs: g.cac, clients: g.clients })),
     worstProducts: ranked.filter((g) => g.cac !== null).slice(-5)
       .map((g) => ({ product: g.productName, costPerClientRs: g.cac, clients: g.clients })),
-    editedToday: ranked.filter((g) => g.todayEdit)
-      .map((g) => ({ product: g.productName, edit: g.todayEdit?.summary, costPerClientRs: g.cac })),
+      editedToday: ranked.filter((g) => g.todayEdit)
+        .map((g) => ({ product: g.productName, edit: g.todayEdit?.summary, costPerClientRs: g.cac })),
+      // Learning + schedule state per product so the cat can tell a dear
+      // morning from a broken ad, and an ad mid-learning from a settled one
+      learning: ranked
+        .filter((g) => !g.isUnlinked && g.campaigns.some((c) => c.status === 'ACTIVE'))
+        .map((g) => {
+          const active = g.campaigns.filter((c) => c.status === 'ACTIVE')
+          const chips = active.map((c) => settleChip(c.last_sig_edit)).filter(Boolean) as { label: string; settled: boolean }[]
+          const ends = active.map((c) => daysUntilEnd(c.stop_time)).filter((d): d is number => d !== null)
+          const editsToday = activities.filter((a) =>
+            active.some((c) => a.objectName && (a.objectName === c.name || a.objectName.includes(c.name))) &&
+            (a.direction === 'increase' || a.direction === 'decrease')).length
+          return {
+            product: g.productName,
+            costPerClientRs: g.cac,
+            clients: g.clients,
+            learning: chips.some((c) => !c.settled) ? 'restarted today - costs inflated' : chips.length ? 'settled' : 'unknown',
+            budgetEditsToday: editsToday,
+            daysLeft: ends.length ? Math.min(...ends) : null,
+          }
+        }),
     riders: riders.map((r) => ({
       name: r.name,
       clientsToday: r.todayClients || 0,
@@ -1546,102 +2004,92 @@ export function TvDashboard({
     )
   }
 
+  // One KPI cell of the top bar. The bar is a single surface with hairline
+  // dividers; only the figure carries colour, so seven cells read as one
+  // calm instrument instead of seven competing boxes.
+  const kpiCell = (opts: {
+    key: string
+    icon: React.ReactNode
+    label: React.ReactNode
+    value: React.ReactNode
+    tone?: string
+    title?: string
+  }) => (
+    <div key={opts.key} className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2" title={opts.title}>
+      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted/60">{opts.icon}</span>
+      <div className="min-w-0 leading-tight">
+        <p className="truncate text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{opts.label}</p>
+        <p className={`whitespace-nowrap text-xl font-black tabular-nums ${opts.tone ?? 'text-foreground'}`}>{opts.value}</p>
+      </div>
+    </div>
+  )
+  const editedUp = groups.filter((g) => g.todayEdit?.direction === 'increase').length
+  const editedDown = groups.filter((g) => g.todayEdit?.direction === 'decrease').length
+
   return (
-    <div className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-background px-6 py-4 text-foreground">
-      {/* Header: title + compact inline KPIs + controls, all on one band */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-3">
+    <div className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-background px-5 py-3 text-foreground">
+      {/* Backdrop depth: a faint violet wash at the top and a cooler one at
+          the bottom-right, so the flat black has a horizon the panels sit on */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(90%_50%_at_50%_-10%,rgba(139,92,246,0.10),transparent_70%),radial-gradient(50%_40%_at_100%_100%,rgba(56,189,248,0.06),transparent_70%)]"
+      />
+
+      {/* Band 1: identity on the left, every control on the right */}
+      <header className="relative flex shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div className="flex items-baseline gap-3">
           <h1 className="text-2xl font-bold tracking-tight">Ads Manager</h1>
           <span className="text-sm text-muted-foreground">
-            {groups.length} products · {campaignCount} campaigns
+            {groups.length} products {'\u00b7'} {campaignCount} campaigns
           </span>
         </div>
 
-        {/* Inline KPI strip */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-1.5">
-            <DollarSign className="h-4 w-4 text-amber-500" />
-            <div className="leading-tight">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Total Spend</p>
-              <p className="text-lg font-bold tabular-nums">{formatSpend(totalSpend.toString())}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <TvPurchaseTests period={period} onChanged={onRefresh} />
+          {/* One press for the whole red zone. Only present while something
+              on the wall is actually ending. */}
+          {endingCampaigns.length > 0 && (
+            <button
+              type="button"
+              disabled={bulkExtend !== null || boostingKey !== null}
+              onClick={extendAllEnding}
+              className="flex h-9 items-center gap-1.5 rounded-lg bg-red-600 px-3 text-xs font-black uppercase tracking-wide text-white shadow-[0_0_14px_rgba(220,38,38,0.6)] transition-colors hover:bg-red-500 disabled:cursor-wait disabled:opacity-70"
+              title={`Extend every running campaign on the wall that ends within 2 days (${endingCampaigns.length}) by ${MIN_EXTEND_DAYS}+ days, each funded at its own daily pace`}
+            >
+              {bulkExtend ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Extending {bulkExtend.done}/{bulkExtend.total}
+                </>
+              ) : (
+                <>
+                  Extend all ending
+                  <span className="rounded bg-white/20 px-1.5 tabular-nums">{endingCampaigns.length}</span>
+                  <span className="opacity-80">+{MIN_EXTEND_DAYS}D</span>
+                </>
+              )}
+            </button>
+          )}
+          <TvPeriodPicker period={period} onChange={onPeriodChange} />
+          {/* Refresh clock and button share one capsule: the countdown is the
+              button's own state, not a separate readout */}
+          <div className="flex h-9 items-stretch overflow-hidden rounded-lg border border-border bg-card">
+            <div className="flex flex-col justify-center border-r border-border px-3 leading-none">
+              <span className="font-mono text-base text-primary tabular-nums">{formatCountdown(countdown)}</span>
+              <span className="mt-0.5 text-[10px] text-muted-foreground">last {formatLastRefresh(lastRefresh)}</span>
             </div>
+            <button
+              onClick={onRefresh}
+              className="flex items-center gap-1.5 px-3 text-sm font-medium transition-colors hover:bg-muted"
+              aria-label="Refresh"
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
           </div>
-          <div className="flex items-center gap-2 rounded-lg border border-violet-500/20 bg-violet-500/10 px-3 py-1.5">
-            <Users className="h-4 w-4 text-violet-400" />
-            <div className="leading-tight">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Total Clients</p>
-              <p className="text-lg font-bold tabular-nums text-violet-400">{totalClients.toLocaleString()}</p>
-            </div>
-          </div>
-          {/* Average cost per client - green below Rs 75, yellow 76-99, red 100+ */}
-          <div className={`flex items-center gap-2 rounded-lg border ${avgStyle.border} ${avgStyle.bg} px-3 py-1.5`}>
-            <Gauge className={`h-4 w-4 ${avgStyle.text}`} />
-            <div className="leading-tight">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Avg Cost/Client</p>
-              <p className={`text-lg font-bold tabular-nums ${avgStyle.text}`}>
-                {avgCac !== null ? formatRs(avgCac) : '—'}
-              </p>
-            </div>
-          </div>
-          {/* How many products got a budget edit TODAY (up / down counts) */}
-          {(() => {
-            const up = groups.filter((g) => g.todayEdit?.direction === 'increase').length
-            const down = groups.filter((g) => g.todayEdit?.direction === 'decrease').length
-            if (up + down === 0) return null
-            return (
-              <div className="flex items-center gap-2 rounded-lg border border-blue-500/20 bg-blue-500/10 px-3 py-1.5">
-                <History className="h-4 w-4 text-blue-400" />
-                <div className="leading-tight">
-                  <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Edited Today</p>
-                  <p className="text-lg font-bold tabular-nums">
-                    {up > 0 && <span className="text-emerald-500">{'\u2191'}{up}</span>}
-                    {up > 0 && down > 0 && <span className="text-muted-foreground/60"> {'\u00b7'} </span>}
-                    {down > 0 && <span className="text-red-500">{'\u2193'}{down}</span>}
-                  </p>
-                </div>
-              </div>
-            )
-          })()}
-          <div className="flex items-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5">
-            <TrendingUp className="h-4 w-4 text-emerald-500" />
-            <div className="leading-tight">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Active</p>
-              <p className="text-lg font-bold tabular-nums">{activeCampaigns}</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 rounded-lg border border-blue-500/20 bg-blue-500/10 px-3 py-1.5">
-            <Megaphone className="h-4 w-4 text-blue-500" />
-            <div className="leading-tight">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{showTodayOnly ? 'With Spend' : 'Total'}</p>
-              <p className="text-lg font-bold tabular-nums">{campaignsWithSpendCount}</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-1.5">
-            <AlertCircle className="h-4 w-4 text-red-500" />
-            <div className="leading-tight">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Total Due</p>
-              <p className="text-lg font-bold tabular-nums text-red-500">{formatSpend(totalBalanceOwed.toString())}</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Controls */}
-        <div className="flex items-center gap-3">
-          <div className="text-right leading-tight">
-            <div className="font-mono text-lg text-primary tabular-nums">{formatCountdown(countdown)}</div>
-            <div className="text-[10px] text-muted-foreground">Last: {formatLastRefresh(lastRefresh)}</div>
-          </div>
-          <button
-            onClick={onRefresh}
-            className="flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-sm font-medium transition-colors hover:bg-muted"
-            aria-label="Refresh"
-          >
-            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
           <button
             onClick={() => setShowRulesCat((v) => !v)}
-            className={`flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition-colors ${
+            className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
               showRulesCat
                 ? 'border-cyan-400/50 bg-cyan-400/10 text-cyan-400'
                 : 'border-border bg-card hover:bg-muted'
@@ -1660,76 +2108,151 @@ export function TvDashboard({
             Exit
           </button>
         </div>
+      </header>
+
+      {/* Band 2: the day's figures as one instrument bar */}
+      <div className="relative mt-3 flex shrink-0 divide-x divide-border/60 overflow-hidden rounded-xl border border-border/70 bg-card/60 shadow-[0_1px_0_rgba(255,255,255,0.03)_inset]">
+        {kpiCell({
+          key: 'spend',
+          icon: <DollarSign className="h-4 w-4 text-amber-500" />,
+          label: (
+            <>
+              Spend <span className="text-amber-500/80">{'\u00b7'} {periodLabel(period)}</span>
+            </>
+          ),
+          value: formatSpend(totalSpend.toString()),
+          tone: 'text-amber-400',
+        })}
+        {kpiCell({
+          key: 'clients',
+          icon: <Users className="h-4 w-4 text-violet-400" />,
+          label: (
+            <>
+              Clients <span className="text-violet-400/80">{'\u00b7'} {periodLabel(period)}</span>
+            </>
+          ),
+          value: totalClients.toLocaleString(),
+          tone: 'text-violet-300',
+        })}
+        {/* Average cost per client - green below Rs 75, yellow 76-99, red 100+ */}
+        {kpiCell({
+          key: 'avg',
+          icon: <Gauge className={`h-4 w-4 ${avgStyle.text}`} />,
+          label: 'Avg cost / client',
+          value: avgCac !== null ? formatRs(avgCac) : '\u2014',
+          tone: avgStyle.text,
+        })}
+        {/* How many products got a budget edit TODAY (up / down counts) */}
+        {editedUp + editedDown > 0 &&
+          kpiCell({
+            key: 'edited',
+            icon: <History className="h-4 w-4 text-blue-400" />,
+            label: 'Edited today',
+            value: (
+              <>
+                {editedUp > 0 && <span className="text-emerald-400">{'\u2191'}{editedUp}</span>}
+                {editedUp > 0 && editedDown > 0 && <span className="text-muted-foreground/50"> {'\u00b7'} </span>}
+                {editedDown > 0 && <span className="text-red-400">{'\u2193'}{editedDown}</span>}
+              </>
+            ),
+          })}
+        {kpiCell({
+          key: 'active',
+          icon: <TrendingUp className="h-4 w-4 text-emerald-500" />,
+          label: 'Active',
+          value: activeCampaigns,
+          tone: 'text-emerald-400',
+        })}
+        {kpiCell({
+          key: 'with-spend',
+          icon: <Megaphone className="h-4 w-4 text-sky-400" />,
+          label: showTodayOnly ? 'With spend' : 'Total',
+          value: campaignsWithSpendCount,
+        })}
+        {kpiCell({
+          key: 'due',
+          icon: <AlertCircle className="h-4 w-4 text-red-500" />,
+          label: 'Total due',
+          value: formatSpend(totalBalanceOwed.toString()),
+          tone: 'text-red-400',
+          title: 'Unpaid Facebook balance across both ad accounts',
+        })}
       </div>
 
       {/* The animated cat mascot - one system with the breaking-news bar:
           it plays when the wall is clean and goes on duty (red, urgent,
           wearing the same count) whenever ACTION NEEDED has items */}
       {showRulesCat && (
-        <TvRulesCat getSnapshot={getWallSnapshot} alertCount={tickerItems.length + stalledItems.length} />
+        <TvRulesCat
+          getSnapshot={getWallSnapshot}
+          alertCount={tickerItems.length + stalledItems.length}
+          clientsToday={period.kind === 'today' ? totalClients : null}
+        />
       )}
 
-      {/* Cost-per-client zone legend with per-zone product + client tallies */}
-      <div className="mt-2 flex shrink-0 flex-wrap items-center gap-2">
-        <span className="text-sm font-medium text-muted-foreground">Cost / client</span>
-        <div className="flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-emerald-500">
-          <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-          <span className="text-sm font-semibold">Rs 0–50 · {zoneStats.green.count}</span>
-          <span className="flex items-center gap-1 text-sm font-bold tabular-nums">
-            <Users className="h-3 w-3" />
-            {zoneStats.green.clients.toLocaleString()}
+      {/* Band 3: cost-per-client zones, pages and booked revenue. Three
+          segmented groups on one quiet line; the zone colours are the only
+          saturated ink here because they are the legend for the whole league */}
+      <div className="relative mt-2 flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 text-xs">
+        <div className="flex items-stretch overflow-hidden rounded-lg border border-border/70 bg-card/60">
+          <span className="flex items-center border-r border-border/70 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Cost / client
           </span>
-        </div>
-        <div className="flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-3 py-1 text-amber-500">
-          <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
-          <span className="text-sm font-semibold">Rs 51–75 · {zoneStats.yellow.count}</span>
-          <span className="flex items-center gap-1 text-sm font-bold tabular-nums">
-            <Users className="h-3 w-3" />
-            {zoneStats.yellow.clients.toLocaleString()}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 rounded-full border border-red-500/40 bg-red-500/10 px-3 py-1 text-red-500">
-          <span className="h-2.5 w-2.5 rounded-full bg-red-500" />
-          <span className="text-sm font-semibold">Above Rs 75 · {zoneStats.red.count}</span>
-          <span className="flex items-center gap-1 text-sm font-bold tabular-nums">
-            <Users className="h-3 w-3" />
-            {zoneStats.red.clients.toLocaleString()}
-          </span>
+          {(
+            [
+              ['green', 'Rs 0\u201350', 'bg-emerald-500', 'text-emerald-400'],
+              ['yellow', 'Rs 51\u201375', 'bg-amber-500', 'text-amber-400'],
+              ['red', 'Above Rs 75', 'bg-red-500', 'text-red-400'],
+            ] as const
+          ).map(([zone, label, dot, text], i) => (
+            <div
+              key={zone}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 ${i > 0 ? 'border-l border-border/70' : ''} ${text}`}
+              title={`${zoneStats[zone].count} product${zoneStats[zone].count !== 1 ? 's' : ''} in this zone, ${zoneStats[zone].clients} clients`}
+            >
+              <span className={`h-2 w-2 rounded-full ${dot} shadow-[0_0_6px_currentColor]`} />
+              <span className="font-semibold">{label}</span>
+              <span className="tabular-nums text-muted-foreground">{zoneStats[zone].count}</span>
+              <span className="flex items-center gap-1 font-bold tabular-nums">
+                <Users className="h-3 w-3 opacity-70" />
+                {zoneStats[zone].clients.toLocaleString()}
+              </span>
+            </div>
+          ))}
         </div>
 
         {/* Pages strip: clients + est. avg cost/client per page, same thresholds
             as the average KPI (green <75, yellow 76-99, red 100+) */}
         {pageStats.length > 0 && (
-          <>
-            <span className="mx-1 h-5 w-px bg-border" />
-            <Facebook className="h-4 w-4 text-blue-400" />
-            {pageStats.slice(0, 6).map((p) => {
+          <div className="flex items-stretch overflow-hidden rounded-lg border border-border/70 bg-card/60">
+            <span className="flex items-center border-r border-border/70 px-2.5">
+              <Facebook className="h-4 w-4 text-blue-400" />
+            </span>
+            {pageStats.slice(0, 6).map((p, i) => {
               const color =
                 p.cac === null
                   ? 'text-muted-foreground'
                   : p.cac < 75
-                    ? 'text-emerald-500'
+                    ? 'text-emerald-400'
                     : p.cac < 100
-                      ? 'text-amber-500'
-                      : 'text-red-500'
+                      ? 'text-amber-400'
+                      : 'text-red-400'
               return (
                 <div
                   key={p.page}
-                  className="flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1"
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 ${i > 0 ? 'border-l border-border/70' : ''}`}
                   title={`${p.clients} client${p.clients !== 1 ? 's' : ''} from ${p.page}${p.cac !== null ? ` \u00b7 est. Rs ${Math.round(p.cac)}/client` : ''}`}
                 >
-                  <span className="text-sm font-semibold">{p.page}</span>
-                  <span className="flex items-center gap-1 text-sm font-bold tabular-nums text-violet-400">
-                    <Users className="h-3 w-3" />
+                  <span className="font-semibold">{p.page}</span>
+                  <span className="flex items-center gap-1 font-bold tabular-nums text-violet-300">
+                    <Users className="h-3 w-3 opacity-70" />
                     {p.clients.toLocaleString()}
                   </span>
-                  {p.cac !== null && (
-                    <span className={`text-sm font-bold tabular-nums ${color}`}>Rs {Math.round(p.cac)}</span>
-                  )}
+                  {p.cac !== null && <span className={`font-bold tabular-nums ${color}`}>Rs {Math.round(p.cac)}</span>}
                 </div>
               )
             })}
-          </>
+          </div>
         )}
 
         {/* Booked revenue that IS tied to an ad id, plus the money that is not.
@@ -1744,44 +2267,41 @@ export function TvDashboard({
           const unmatched = lo ? lo.labelledRevenue + lo.missingRevenue : 0
           const unmatchedOrders = lo ? lo.labelledOrders + lo.missingOrders : 0
           return (
-            <>
-              <span className="mx-1 h-5 w-px bg-border" />
+            <div className="flex items-stretch overflow-hidden rounded-lg border border-border/70 bg-card/60">
               <div
-                className="flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1"
-                title={`Order value booked against a real Facebook ad id${
-                  showTodayOnly ? ' for orders entered today' : ' (all time)'
-                }. Deliveries are still unpaid, so this is revenue earned, not cash collected.`}
+                className="flex items-center gap-1.5 px-2.5 py-1.5"
+                title={`Order value booked against a real Facebook ad id ${periodPhrase(period)}. Deliveries are still unpaid, so this is revenue earned, not cash collected.`}
               >
-                <span className="text-sm font-semibold text-muted-foreground">Booked / ad</span>
-                <span className="text-sm font-bold tabular-nums text-emerald-400">{formatRs(bookedRs)}</span>
+                <span className="font-semibold text-muted-foreground">Booked / ad</span>
+                <span className="font-bold tabular-nums text-emerald-400">{formatRs(bookedRs)}</span>
               </div>
               {unmatched > 0 && (
                 <div
-                  className="flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1"
+                  className="flex items-center gap-1.5 border-l border-border/70 px-2.5 py-1.5"
                   title={`${formatRs(unmatched)} across ${unmatchedOrders} order${
                     unmatchedOrders !== 1 ? 's' : ''
                   } cannot be credited to any ad: ${
                     lo ? `${lo.labelledOrders} carry a CRM label instead of an ad id, ${lo.missingOrders} have none` : ''
                   }.`}
                 >
-                  <span className="text-sm font-semibold text-muted-foreground">No ad id</span>
-                  <span className="text-sm font-bold tabular-nums text-amber-500">{formatRs(unmatched)}</span>
+                  <span className="font-semibold text-muted-foreground">No ad id</span>
+                  <span className="font-bold tabular-nums text-amber-400">{formatRs(unmatched)}</span>
                 </div>
               )}
-            </>
+            </div>
           )
         })()}
       </div>
 
       {/* One continuous ranked league flowing across 3 balanced columns (no
           per-zone gaps, nothing cut off) + the riders/regions allocation table. */}
-      <div className="mt-2 min-h-0 flex-1 overflow-hidden">
+      <div className="relative mt-3 min-h-0 flex-1 overflow-hidden">
         {groups.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xl text-muted-foreground">
             No products to display
           </div>
         ) : (
-          <div className="grid h-full grid-cols-1 items-start gap-3 lg:grid-cols-[1fr_1fr_1fr_0.9fr]">
+          <div className="grid h-full grid-cols-1 items-start gap-2.5 lg:grid-cols-[1fr_1fr_1fr_0.84fr]">
             {columns.map((rows, i) => leagueColumn(rows, i))}
             {/* Right rail: riders/regions on top, recent campaign edits below */}
             <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
@@ -1798,7 +2318,7 @@ export function TvDashboard({
           with item count so it stays readable. Disappears when nothing is
           pending (everything actioned). */}
       {(tickerItems.length > 0 || stalledItems.length > 0) && (
-        <div className="mt-2 flex shrink-0 items-stretch overflow-hidden rounded-lg border border-red-500/30 bg-card">
+        <div className="relative mt-3 flex shrink-0 items-stretch overflow-hidden rounded-xl border border-red-500/30 bg-card/80">
           <div className="flex shrink-0 items-center gap-1.5 bg-red-600 px-3 text-white">
             <AlertCircle className="h-4 w-4" />
             <span className="text-sm font-bold uppercase tracking-wider">

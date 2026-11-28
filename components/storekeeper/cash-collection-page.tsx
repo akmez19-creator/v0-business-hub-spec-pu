@@ -69,9 +69,11 @@ interface Props {
   contractors: Contractor[]
   availableDates: string[]
   selectedDate: string
+  /** What was already collected on the selected day (counted at the store), so the cards cover the whole day. */
+  collected?: { expected: number; counted: number; contractors: number }
 }
 
-export function CashCollectionPage({ userId, deliveries, contractors, availableDates, selectedDate }: Props) {
+export function CashCollectionPage({ userId, deliveries, contractors, availableDates, selectedDate, collected = { expected: 0, counted: 0, contractors: 0 } }: Props) {
   const router = useRouter()
   const [currentDate, setCurrentDate] = useState(selectedDate)
   const [activeContractor, setActiveContractor] = useState<string | null>(null)
@@ -128,9 +130,18 @@ export function CashCollectionPage({ userId, deliveries, contractors, availableD
   }, [currentDeliveries, contractorMap])
 
   // Total expected (from delivery payment_cash) and contractor counted totals
-  const totalExpected = currentDeliveries.reduce((sum, d) => sum + Number(d.payment_cash || 0), 0)
-  const totalContractorCounted = contractorGroups.reduce((sum, g) => sum + g.contractorCounted, 0)
-  const hasAnyContractorCount = contractorGroups.some(g => g.hasContractorCount)
+  const toCollectExpected = currentDeliveries.reduce((sum, d) => sum + Number(d.payment_cash || 0), 0)
+  const toCollectCounted = contractorGroups.reduce((sum, g) => sum + g.contractorCounted, 0)
+  // The cards cover the WHOLE day: cash still to collect plus what was already collected and counted. They used to
+  // read "Expected Rs 0 / Not yet" on a day that was fully collected, right above its Rs 118,000 of collections.
+  const totalExpected = toCollectExpected + collected.expected
+  const totalContractorCounted = toCollectCounted + collected.counted
+  const collectedContractors = collected.contractors + contractorGroups.filter(g => g.hasContractorCount).length
+  const hasAnyContractorCount = collectedContractors > 0
+  // Short / over compares only the contractors who have actually been counted: one still to count is not a shortage.
+  const countedExpected = collected.expected + contractorGroups.filter(g => g.hasContractorCount).reduce((n, g) => n + g.expectedTotal, 0)
+  const countedDifference = totalContractorCounted - countedExpected
+  const dealsLabel = `${currentDeliveries.length} to collect${collected.contractors ? ` · ${collected.contractors} collected` : ''}`
 
   // Date navigation
   const dateIndex = availableDates.indexOf(currentDate)
@@ -168,6 +179,8 @@ export function CashCollectionPage({ userId, deliveries, contractors, availableD
           date={currentDate}
           onBack={() => setActiveContractor(null)}
           onSuccess={() => {
+            // Re-render the server layout too, so the "Rs X pending" chip drops immediately.
+            router.refresh()
             // Navigate to stock-in (returns) page after collection
             router.push(`/dashboard/storekeeper/stock-in?contractor=${activeContractor}`)
           }}
@@ -217,7 +230,7 @@ export function CashCollectionPage({ userId, deliveries, contractors, availableD
           <CardContent className="py-3 px-4">
             <p className="text-[10px] text-muted-foreground uppercase tracking-wide">Expected</p>
             <p className="text-xl font-bold text-amber-500">{fmtRs(totalExpected)}</p>
-            <p className="text-[9px] text-muted-foreground">{currentDeliveries.length} deliveries</p>
+            <p className="text-[9px] text-muted-foreground">{dealsLabel}</p>
           </CardContent>
         </Card>
         <Card className={cn("border", hasAnyContractorCount ? "border-blue-500/30" : "border-muted")}>
@@ -226,19 +239,19 @@ export function CashCollectionPage({ userId, deliveries, contractors, availableD
             <p className={cn("text-xl font-bold", hasAnyContractorCount ? "text-blue-500" : "text-muted-foreground")}>
               {hasAnyContractorCount ? fmtRs(totalContractorCounted) : 'Not yet'}
             </p>
-            <p className="text-[9px] text-muted-foreground">{contractorGroups.filter(g => g.hasContractorCount).length} contractors</p>
+            <p className="text-[9px] text-muted-foreground">{collectedContractors} contractors</p>
           </CardContent>
         </Card>
       </div>
 
       {/* Difference Alert */}
-      {hasAnyContractorCount && totalContractorCounted !== totalExpected && (
-        <Card className={cn("border", totalContractorCounted < totalExpected ? "border-red-500/50 bg-red-500/5" : "border-blue-500/50 bg-blue-500/5")}>
+      {hasAnyContractorCount && countedDifference !== 0 && (
+        <Card className={cn("border", countedDifference < 0 ? "border-red-500/50 bg-red-500/5" : "border-blue-500/50 bg-blue-500/5")}>
           <CardContent className="py-2 px-4">
-            <p className={cn("text-xs font-medium", totalContractorCounted < totalExpected ? "text-red-500" : "text-blue-500")}>
-              {totalContractorCounted < totalExpected 
-                ? `Short by ${fmtRs(totalExpected - totalContractorCounted)}` 
-                : `Over by ${fmtRs(totalContractorCounted - totalExpected)}`}
+            <p className={cn("text-xs font-medium", countedDifference < 0 ? "text-red-500" : "text-blue-500")}>
+              {countedDifference < 0
+                ? `Short by ${fmtRs(-countedDifference)}`
+                : `Over by ${fmtRs(countedDifference)}`}
             </p>
           </CardContent>
         </Card>
@@ -369,12 +382,21 @@ function CountingSheet({
   const diff = counted - totalExpected
 
   const handleSave = async () => {
-    // Prevent collection if amounts don't match
-    if (diff !== 0) {
-      alert('Cannot collect: Amount mismatch. Contractor must recount.')
-      return
+    // A shortage can be collected DELIBERATELY: the missing amount is recorded against the rider with his
+    // promise ("Divesh returns it tonight"). An OVERAGE is collected too (owner, 9 Nov: "counting over - take it
+    // into account"): the surplus is recorded on the session, never blocked and never silently absorbed.
+    let shortageNote: string | null = null
+    if (diff > 0) {
+      const why = window.prompt(`Counted Rs ${diff.toLocaleString()} MORE than expected. Collect it and record the surplus?\n\nNote where it comes from if known (e.g. "client paid Rs 500 for Rs 475"), or leave empty:`)
+      if (why === null) return
+      shortageNote = `SURPLUS Rs ${diff.toLocaleString()} collected: ${why.trim() || 'origin to be checked against the deliveries of the day'}`
     }
-    
+    if (diff < 0) {
+      const promise = window.prompt(`Short by Rs ${Math.abs(diff).toLocaleString()}. Collect anyway and record the missing amount against the rider?\n\nWrite the agreement (e.g. "Divesh returns it tonight"), or Cancel:`)
+      if (promise === null) return
+      shortageNote = `SHORTAGE Rs ${Math.abs(diff).toLocaleString()} acknowledged: ${promise.trim() || 'to be settled by the rider'}`
+    }
+
     setSaving(true)
     try {
       const ids = deliveries.map(d => d.id)
@@ -402,6 +424,8 @@ function CountingSheet({
         ...denomsFormatted,
         collected_by: userId,
         status: diff === 0 ? 'matched' : diff > 0 ? 'over' : 'short',
+        shortage: diff < 0 ? Math.abs(diff) : 0,
+        notes: shortageNote,
       })
 
       onSuccess()
@@ -590,22 +614,29 @@ function CountingSheet({
         </div>
       </div>
 
-      {/* Save Button - Only enabled when amounts match */}
+      {/* Save Button - matched collects normally; SHORT is collected with the missing amount recorded against the
+          rider; OVER is collected with the surplus recorded on the session (a difference is information, not an error). */}
       <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-background via-background to-transparent">
         <button
           onClick={handleSave}
-          disabled={saving || counted === 0 || diff !== 0}
+          disabled={saving || counted === 0}
           className={cn(
             "w-full py-4 rounded-2xl font-bold text-lg shadow-lg transition-all",
-            diff === 0
-              ? "bg-gradient-to-r from-emerald-500 to-emerald-600 text-white active:scale-[0.98]"
-              : "bg-muted text-muted-foreground cursor-not-allowed"
+            counted === 0
+              ? "bg-muted text-muted-foreground cursor-not-allowed"
+              : diff === 0
+                ? "bg-gradient-to-r from-emerald-500 to-emerald-600 text-white active:scale-[0.98]"
+                : diff > 0
+                  ? "bg-gradient-to-r from-sky-500 to-sky-600 text-white active:scale-[0.98]"
+                  : "bg-gradient-to-r from-amber-500 to-amber-600 text-white active:scale-[0.98]"
           )}
         >
           {saving ? (
             <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-          ) : diff !== 0 ? (
-            `Amount Mismatch (${diff > 0 ? '+' : ''}${fmtRs(diff)})`
+          ) : diff > 0 ? (
+            `Collect ${fmtRs(counted)} (+${fmtRs(diff)} over, recorded)`
+          ) : diff < 0 ? (
+            `Collect short (${fmtRs(diff)} against rider)`
           ) : (
             `Collect ${fmtRs(counted)}`
           )}

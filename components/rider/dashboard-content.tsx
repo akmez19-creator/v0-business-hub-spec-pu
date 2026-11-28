@@ -38,6 +38,7 @@ interface RiderDashboardContentProps {
     totalPaidOut: number
     balanceOwed: number
     riderRate: number
+    payMode?: 'daily' | 'per_delivery'
   }
   stock: any
   recentPayouts: any[]
@@ -117,7 +118,7 @@ export function RiderDashboardContent({
           <div>
             <h3 className="font-semibold text-foreground">Earnings</h3>
             <p className="text-[10px] text-muted-foreground">
-              Rs {stats.riderRate}/delivery
+              Rs {stats.riderRate}/{stats.payMode === 'daily' ? 'day' : 'delivery'}
             </p>
           </div>
         </div>
@@ -126,17 +127,17 @@ export function RiderDashboardContent({
           <div className="p-3 rounded-xl bg-muted/30 text-center">
             <p className="text-[10px] text-muted-foreground mb-0.5">Today</p>
             <p className="text-base font-bold text-emerald-500">Rs {stats.todayEarnings.toLocaleString()}</p>
-            <p className="text-[10px] text-muted-foreground">{stats.todayDelivered} del.</p>
+            <p className="text-[10px] text-muted-foreground">{stats.payMode === 'daily' ? `${stats.todayEarnings > 0 ? 1 : 0} day` : `${stats.todayDelivered} del.`}</p>
           </div>
           <div className="p-3 rounded-xl bg-muted/30 text-center">
             <p className="text-[10px] text-muted-foreground mb-0.5">This Week</p>
             <p className="text-base font-bold text-foreground">Rs {stats.weekEarnings.toLocaleString()}</p>
-            <p className="text-[10px] text-muted-foreground">{stats.weekDelivered} del.</p>
+            <p className="text-[10px] text-muted-foreground">{stats.weekDelivered} {stats.payMode === 'daily' ? 'days' : 'del.'}</p>
           </div>
           <div className="p-3 rounded-xl bg-muted/30 text-center">
             <p className="text-[10px] text-muted-foreground mb-0.5">This Month</p>
             <p className="text-base font-bold text-foreground">Rs {stats.monthEarnings.toLocaleString()}</p>
-            <p className="text-[10px] text-muted-foreground">{stats.monthDelivered} del.</p>
+            <p className="text-[10px] text-muted-foreground">{stats.monthDelivered} {stats.payMode === 'daily' ? 'days' : 'del.'}</p>
           </div>
         </div>
 
@@ -216,7 +217,7 @@ export function RiderDashboardContent({
           </div>
           <XPBar current={xp} max={xpToNextLevel} level={level} showLabel={false} />
           <p className="text-[10px] text-muted-foreground mt-1.5">
-            {stats.lifetimeDelivered} lifetime deliveries
+            {stats.lifetimeDelivered} {stats.payMode === 'daily' ? 'days worked' : 'lifetime deliveries'}
           </p>
         </div>
       </div>

@@ -48,13 +48,14 @@ export function CmsReasonPopup({
     }
   }, [open])
   
-  // Get valid dates for postponement (2-7 days from now, excluding Sundays)
+  // Days offered for a postponement: from TOMORROW (owner, 10 Nov: the list started at the day after tomorrow, so a
+  // rider could not put a client on the next day here), next 7 days, excluding Sundays. After the cut-off the
+  // server moves a "tomorrow" to the first day still open.
   const validPostponeDates = useMemo(() => {
     const dates: { date: string; label: string; dayName: string }[] = []
     const today = new Date()
     
-    // Start from day after tomorrow (skip tomorrow)
-    for (let i = 2; i <= 8 && dates.length < 6; i++) {
+    for (let i = 1; i <= 8 && dates.length < 6; i++) {
       const d = new Date(today)
       d.setDate(today.getDate() + i)
       
@@ -62,7 +63,8 @@ export function CmsReasonPopup({
       if (d.getDay() === 0) continue
       
       dates.push({
-        date: d.toISOString().split('T')[0],
+        // Local calendar date - toISOString() is the UTC date, a day behind before 04:00 in Mauritius.
+        date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
         label: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }),
         dayName: d.toLocaleDateString('en-US', { weekday: 'short' })
       })
@@ -128,7 +130,7 @@ export function CmsReasonPopup({
 
   const handlePostponedConfirm = () => {
     if (postponedDate && keepSameRegion !== null) {
-      const formattedDate = new Date(postponedDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      const formattedDate = new Date(`${postponedDate}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
       if (keepSameRegion) {
         onConfirm(`Postponed to ${formattedDate} - Same region (${currentRegion})`, { postponedDate })
       } else if (selectedRegion) {

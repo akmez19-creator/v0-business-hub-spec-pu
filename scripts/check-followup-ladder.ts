@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { anchorFor, dedupeMessages, dueAt, ladderState, shiftToBusinessHours, type LadderMessage } from '../lib/inbox-autopilot/followup-schedule'
 import { deliveriesExistFor, hasExistingOrder, phoneKey, phonesInThread, threadConfirmsOrder } from '../lib/inbox-autopilot/order-guard'
+import { followupChip } from '../lib/inbox-autopilot/followup-chip'
 
 const mu = (s: string) => new Date(s + '+04:00')            // "2026-09-15T14:00" in Mauritius
 const iso = (s: string) => mu(s).toISOString()
@@ -72,6 +73,11 @@ check('order guard identity', () => {
   assert.deepEqual(phonesInThread([inb('c1', '2026-09-15T09:00', 'my number +230 5769 2493 thanks'), out('o1', '2026-09-15T09:01', 'call 5123 4567')]), ['7692493'])
   assert.equal(threadConfirmsOrder([out('o1', '2026-09-15T09:01', 'Your order is confirmed for Thursday')]), true)
   assert.equal(threadConfirmsOrder([out('o1', '2026-09-15T09:01', 'Would you like to order?')]), false)
+  // 22 Oct 2026, Sophie Bouche (DBM Messenger): booked order, nudged twice anyway.
+  assert.equal(threadConfirmsOrder([out('o1', '2026-10-22T13:07', '1 x 500G Waterproof Sealer - Rs 475\n\n🎉 Order Confirmation 🎉\nYour order has been confirmed!')]), true)
+  assert.equal(threadConfirmsOrder([out('o1', '2026-10-22T13:07', 'Votre commande a été confirmée pour jeudi')]), true)
+  assert.deepEqual(phonesInThread([inb('c1', '2026-10-22T13:07', '4654580\nLibrairie Quatre Bornes Book Centre')]), ['4654580'])
+  assert.deepEqual(phonesInThread([inb('c1', '2026-10-22T13:07', 'I need 6, price Rs 1075, delivery 23/10/2026 please')]), [])
 })
 check('order guard SQL and stop', async () => {
   const seen: unknown[][] = []
@@ -143,5 +149,39 @@ check('order confirmation, payment ask and links are refused', () => {
   assert.equal((verifyFollowupText('Good news, your order is confirmed.', thread) as any).reason, 'text_confirms_order')
   assert.equal((verifyFollowupText('Please send the payment by Juice to proceed.', thread) as any).reason, 'text_asks_payment')
   assert.equal((verifyFollowupText('See https://akmez.tech/shop for more.', thread) as any).reason, 'text_has_link')
+})
+// The "Re-attack" chip on a quiet client's row (owner 15 Oct: "how to know the AI is sending re-attacking messages").
+check('chip: ladder off -> nothing', () => {
+  assert.equal(followupChip({ signal: null, ladderOn: false, updatedAt: iso('2026-09-15T14:00'), now: mu('2026-09-15T14:10').getTime() }), null)
+})
+check('chip: no send yet -> first rung countdown', () => {
+  const chip = followupChip({ signal: null, ladderOn: true, updatedAt: iso('2026-09-15T14:00'), now: mu('2026-09-15T14:10').getTime() })
+  assert.equal(chip?.tone, 'planned'); assert.equal(chip?.label, 'Re-attack 1/4 in 20 min')
+})
+check('chip: our message at 22:50 -> first rung waits for 08:00', () => {
+  const chip = followupChip({ signal: null, ladderOn: true, updatedAt: iso('2026-09-15T22:50'), now: mu('2026-09-15T23:30').getTime() })
+  assert.equal(chip?.label, 'Re-attack 1/4 in 8 h')
+})
+check('chip: rung 2 sent 1 h ago, rung 3 in 2 h', () => {
+  const signal = { step: 2, state: 'sent' as const, reason: null, at: iso('2026-09-15T17:00'), anchorAt: iso('2026-09-15T14:00'), nextAt: iso('2026-09-15T20:00'), text: 'Still interested?' }
+  const chip = followupChip({ signal, ladderOn: true, updatedAt: iso('2026-09-15T17:00'), now: mu('2026-09-15T18:00').getTime() })
+  assert.equal(chip?.tone, 'sent'); assert.equal(chip?.label, 'Re-attack 2/4 · 1 h ago · next in 2 h')
+})
+check('chip: last rung sent -> "last one"', () => {
+  const signal = { step: 4, state: 'sent' as const, reason: null, at: iso('2026-09-16T14:00'), anchorAt: iso('2026-09-15T14:00'), nextAt: null, text: null }
+  assert.equal(followupChip({ signal, ladderOn: true, updatedAt: iso('2026-09-16T14:00'), now: mu('2026-09-16T14:05').getTime() })?.label, 'Re-attack 4/4 · 5 min ago · last one')
+})
+check('chip: skipped for the team -> stopped tone with the reason', () => {
+  const signal = { step: 1, state: 'skipped' as const, reason: 'needs_staff', at: iso('2026-09-15T14:31'), anchorAt: iso('2026-09-15T14:00'), nextAt: null, text: null }
+  const chip = followupChip({ signal, ladderOn: true, updatedAt: iso('2026-09-15T14:00'), now: mu('2026-09-15T15:00').getTime() })
+  assert.equal(chip?.tone, 'stopped'); assert.equal(chip?.label, 'Re-attack · left to the team')
+})
+check('chip: a human wrote after the send -> the send is history, countdown restarts from the human message', () => {
+  const signal = { step: 1, state: 'sent' as const, reason: null, at: iso('2026-09-15T14:30'), anchorAt: iso('2026-09-15T14:00'), nextAt: iso('2026-09-15T17:00'), text: null }
+  const chip = followupChip({ signal, ladderOn: true, updatedAt: iso('2026-09-15T15:00'), now: mu('2026-09-15T15:10').getTime() })
+  assert.equal(chip?.tone, 'planned'); assert.equal(chip?.label, 'Re-attack 1/4 in 20 min')
+})
+check('chip: older than the ladder horizon -> nothing', () => {
+  assert.equal(followupChip({ signal: null, ladderOn: true, updatedAt: iso('2026-09-13T14:00'), now: mu('2026-09-15T14:10').getTime() }), null)
 })
 Promise.all(pending).then(() => console.log(`follow-up ladder: ${checks} checks passed`))

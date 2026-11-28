@@ -79,6 +79,11 @@ export type CustomerRecord = {
   lastOrderDate?: string | null
   openOrders?: OpenOrder[]
   lastDelivery?: LastDelivery | null
+  /** The thread had no number: this customer was identified by name alone. */
+  matchedByName?: boolean
+  /** The name belongs to more than one number, so no record could be trusted. */
+  nameAmbiguous?: boolean
+  phone?: string
 }
 
 /** Local Mauritian mobile (8 digits from 5), from the order phone or the wa_id. */
@@ -95,21 +100,42 @@ const fetcher = async (url: string): Promise<CustomerRecord> => {
   return res.json()
 }
 
-export function useCustomerRecord(lookup: string | null) {
-  return useSWR<CustomerRecord>(
-    lookup ? `/api/clients/rating?phone=${encodeURIComponent(lookup)}` : null,
-    fetcher,
-    { revalidateOnFocus: false, shouldRetryOnError: false },
-  )
+/**
+ * The customer behind this thread, by phone when we have one and otherwise by
+ * name. A Messenger thread carries no number, so without the name fallback a
+ * returning customer's open order stays invisible and the agent is told nothing
+ * exists - the state Ashvin Allock's thread was in while he asked for a second
+ * product with a pending Grip Tape order already on the books.
+ */
+/** Channel placeholders stand for "we don't know", so they must never be a lookup key. */
+const PLACEHOLDER_NAMES = new Set(['facebook user', 'instagram user', 'unknown'])
+
+export function useCustomerRecord(lookup: string | null, name?: string | null) {
+  const trimmed = name?.trim() ?? ''
+  // A single word is too weak to identify a person by name alone.
+  const usable = trimmed.length >= 4 && trimmed.includes(' ') && !PLACEHOLDER_NAMES.has(trimmed.toLowerCase())
+  const byName = !lookup && usable ? trimmed : null
+  const key = lookup
+    ? `/api/clients/rating?phone=${encodeURIComponent(lookup)}`
+    : byName
+      ? `/api/clients/rating?name=${encodeURIComponent(byName)}`
+      : null
+  return useSWR<CustomerRecord>(key, fetcher, { revalidateOnFocus: false, shouldRetryOnError: false })
 }
 
-/** The order fields a past delivery can prefill; `region` only when it is in the active locality list. */
-export function prefillFromLastDelivery(last: LastDelivery, regions: readonly string[]) {
+/**
+ * The order fields a past delivery can prefill; `region` only when it is in the
+ * active locality list. `phoneOnFile` is the record's number when the thread
+ * itself had none (matched by name): a returning Messenger customer is not asked
+ * to retype it - the AI confirmation states it so they can correct it instead.
+ */
+export function prefillFromLastDelivery(last: LastDelivery, regions: readonly string[], phoneOnFile?: string | null) {
   const wanted = last.locality?.trim().toLowerCase()
   const region = wanted ? regions.find(r => r.trim().toLowerCase() === wanted) ?? '' : ''
   return {
     fields: {
       customerName: last.customerName?.trim() ?? '',
+      contact1: localMobile(phoneOnFile) ?? '',
       contact2: localMobile(last.contact2) ?? '',
       region,
       notes: last.notes?.trim() ?? '',

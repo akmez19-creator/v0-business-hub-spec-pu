@@ -5,6 +5,12 @@ const nextConfig = {
   typescript: {
     ignoreBuildErrors: true,
   },
+  env: {
+    // When this deployment was built: on a publish, the moment a fix listed in
+    // lib/inbox/reply-audit-fixes.ts went live, so the sends it marks solved
+    // are the ones from before the fix and nothing after is hidden.
+    BUILD_AT: new Date().toISOString(),
+  },
   images: {
     unoptimized: true,
   },

@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict'
+import { purchaseCount, validDay, testBudget, nextMauritiusDay, costPerBookedClient, PURCHASE_GOAL } from '../lib/ads/purchase-tests'
+
+assert.equal(PURCHASE_GOAL, 'MESSAGING_PURCHASE_CONVERSION')
+assert.deepEqual(purchaseCount([{ action_type: 'omni_purchase', value: '12' }, { action_type: 'onsite_conversion.purchase', value: '12' }]), { count: 12, action: 'omni_purchase' })
+assert.equal(purchaseCount([{ action_type: 'purchase', value: '4' }, { action_type: 'offsite_conversion.fb_pixel_purchase', value: '3' }]).count, 4)
+assert.equal(purchaseCount([]).count, 0)
+assert.equal(purchaseCount([{ action_type: 'onsite_conversion.total_messaging_connection', value: '99' }]).count, 0)
+assert.equal(validDay('2026-02-30'), false)
+assert.equal(validDay('2026-10-16'), true)
+assert.equal(validDay('2026-10-16;drop table'), false)
+assert.equal(validDay(''), false)
+assert.deepEqual(testBudget(700, 7), { budget: 700, days: 7 })
+for (const bad of [0, -1, 10.5, Infinity, NaN, 500001, '700']) assert.throws(() => testBudget(bad, 7))
+for (const bad of [0, 3, 15, 4.5, '7']) assert.throws(() => testBudget(700, bad))
+assert.equal(nextMauritiusDay('2026-10-16T21:00:00Z'), '2026-10-18')
+assert.equal(nextMauritiusDay('2026-10-16T08:00:00Z'), '2026-10-17')
+assert.equal(costPerBookedClient(100, 0), null)
+assert.equal(costPerBookedClient(100, 4), 25)
+console.log('Purchase test checks passed: alias deduplication, safe budgets, dates and zero-denominator handling.')

@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
-import { muToday } from '@/lib/business-date'
+import { muToday, SYSTEM_LIVE_FROM } from '@/lib/business-date'
+import { loadDayPay } from '@/lib/rider-day-pay'
 import { createClient } from '@/lib/supabase/server'
 import { RiderMobileLayout } from '@/components/rider/mobile-layout'
 import { RiderDashboardContent } from '@/components/rider/dashboard-content'
@@ -67,7 +68,10 @@ export default async function RiderDashboardPage() {
     .limit(1)
 
   const paymentSettings = psRows?.[0] || null
-  const riderRate = Number(paymentSettings?.per_delivery_rate || 90)
+  const isDaily = paymentSettings?.payment_type === 'daily'
+  const dailyRate = Number(paymentSettings?.daily_rate || 0)
+  const riderRate = isDaily ? dailyRate : Number(paymentSettings?.per_delivery_rate || 90)
+  const dayPay = isDaily ? await loadDayPay(rider.id, dailyRate) : null
 
   // Date helpers
   const today = muToday()
@@ -149,6 +153,7 @@ export default async function RiderDashboardPage() {
     .select('customer_name, contact_1, delivery_date')
     .eq('rider_id', rider.id)
     .eq('status', 'delivered')
+    .gte('delivery_date', SYSTEM_LIVE_FROM)
     .not('sales_type', 'in', NON_PAYOUT_FILTER)
 
   const lifetimeDelivered = countUniqueClients(lifetimeRows || [])
@@ -194,16 +199,18 @@ export default async function RiderDashboardPage() {
           todayDelivered,
           todayLeft,
           todayFailed,
-          todayEarnings: todayPayableDelivered * riderRate,
-          weekDelivered,
-          weekEarnings: weekDelivered * riderRate,
-          monthDelivered,
-          monthEarnings: monthDelivered * riderRate,
-          lifetimeDelivered,
-          lifetimeEarnings: lifetimeDelivered * riderRate,
+          // Per-day rider: money and "del" counts are days worked x daily rate (+ adjustments).
+          todayEarnings: dayPay ? dayPay(today, today).amount : todayPayableDelivered * riderRate,
+          weekDelivered: dayPay ? dayPay(weekStartStr).days : weekDelivered,
+          weekEarnings: dayPay ? dayPay(weekStartStr).amount : weekDelivered * riderRate,
+          monthDelivered: dayPay ? dayPay(monthStartStr).days : monthDelivered,
+          monthEarnings: dayPay ? dayPay(monthStartStr).amount : monthDelivered * riderRate,
+          lifetimeDelivered: dayPay ? dayPay().days : lifetimeDelivered,
+          lifetimeEarnings: dayPay ? dayPay().amount : lifetimeDelivered * riderRate,
           totalPaidOut,
-          balanceOwed: (lifetimeDelivered * riderRate) - totalPaidOut,
+          balanceOwed: (dayPay ? dayPay().amount : lifetimeDelivered * riderRate) - totalPaidOut,
           riderRate,
+          payMode: isDaily ? 'daily' : 'per_delivery',
         }}
         stock={todayStock}
         recentPayouts={payouts.slice(0, 5)}

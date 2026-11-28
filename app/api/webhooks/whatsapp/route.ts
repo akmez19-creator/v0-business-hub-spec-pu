@@ -5,6 +5,7 @@ import { saveIncoming, updateStatus } from '@/lib/whatsapp/store'
 import { contactsBody, locationBody, type WaContact, type WaLocation } from '@/lib/whatsapp/message-body'
 import { createWhatsAppWebhookTrace } from '@/lib/whatsapp/webhook-trace'
 import { createAutopilotWake } from '@/lib/inbox-autopilot/wake'
+import { createAiAgentWake } from '@/lib/inbox-ai-agent/wake'
 
 /** WhatsApp webhook. Acknowledge only after durable message/receipt writes.
  * Each item is idempotent so a transient failure can safely retry the batch. */
@@ -141,6 +142,7 @@ export async function POST(request: Request) {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.entry)) return new NextResponse('Bad request', { status: 400 })
   const trace = createWhatsAppWebhookTrace(payload)
   const autopilotWake = createAutopilotWake()
+  const aiAgentWake = createAiAgentWake()
   let outcome: 'accepted' | 'retryable' | 'exception' | 'ignored-object' = 'exception'
   let saved = 0
   let failed = 0
@@ -218,7 +220,7 @@ export async function POST(request: Request) {
               historical,
             })
             if (inserted) saved++
-            if (direction === 'in' && !historical) autopilotWake.add('whatsapp', phoneNumberId)
+            if (direction === 'in' && !historical) { autopilotWake.add('whatsapp', phoneNumberId); aiAgentWake.add('whatsapp', phoneNumberId) }
           } catch (e) {
             failed++
             console.log('[inbox] WhatsApp message persistence failed; batch will retry')
@@ -249,6 +251,7 @@ export async function POST(request: Request) {
   }
   outcome = 'accepted'
   autopilotWake.schedule()
+  aiAgentWake.schedule()
   return NextResponse.json({ received: true })
   } finally {
     trace.finish({ outcome, saved, failed })

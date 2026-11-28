@@ -23,6 +23,7 @@ import {
   Minimize,
   ChevronDown,
   Map,
+  ClipboardCheck,
 } from 'lucide-react'
 import { signOut } from '@/lib/auth-actions'
 import { NotificationBell } from '@/components/ui/notification-panel'
@@ -42,6 +43,7 @@ interface MobileLayoutProps {
 
 const getNavItems = (ordersEnabled: boolean = true) => [
   { href: '/dashboard/riders', label: 'Home', icon: LayoutDashboard },
+  { href: '/dashboard/riders/results', label: 'Results', icon: ClipboardCheck },
   { href: '/dashboard/riders/stock', label: 'Stock', icon: Package },
   { href: '/dashboard/riders/collections', label: 'Collect', icon: Banknote },
   ...(ordersEnabled ? [{ href: '/dashboard/riders/deliveries', label: 'Orders', icon: Truck }] : []),

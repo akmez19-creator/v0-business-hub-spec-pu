@@ -79,32 +79,33 @@ export default async function ContractorJuiceCollectionRoute({
 
   const { data: juiceDeliveries } = await adminDb
     .from('deliveries')
-    .select('id, index_no, customer_name, amount, delivery_date, rider_id, juice_collected, contractor_juice_counted, contractor_juice_counted_at')
+    .select('id, index_no, customer_name, amount, payment_juice, delivery_date:active_date, rider_id, juice_collected, contractor_juice_counted, contractor_juice_counted_at')
     .in('rider_id', riderIds)
-    .eq('payment_method', 'juice')
+    .gt('payment_juice', 0)
     .eq('juice_collected', false) // Only deliveries not yet collected by store
-    .gte('delivery_date', startOfMonth.toISOString().split('T')[0])
-    .order('delivery_date', { ascending: false })
+    .gte('active_date', startOfMonth.toISOString().split('T')[0])
+    .order('active_date', { ascending: false })
 
   // Also get deliveries that HAVE been collected by store (to show in separate section)
   const { data: collectedByStore } = await adminDb
     .from('deliveries')
-    .select('id, index_no, customer_name, amount, delivery_date, rider_id, juice_collected_at')
+    .select('id, index_no, customer_name, amount, payment_juice, delivery_date:active_date, rider_id, juice_collected_at')
     .in('rider_id', riderIds)
-    .eq('payment_method', 'juice')
+    .gt('payment_juice', 0)
     .eq('juice_collected', true)
-    .gte('delivery_date', startOfMonth.toISOString().split('T')[0])
+    .gte('active_date', startOfMonth.toISOString().split('T')[0])
     .order('juice_collected_at', { ascending: false })
 
+  const { data: adjustments } = await adminDb.from('payment_adjustments').select('id, round_date, kind, amount, reason, settled_at').in('rider_id', riderIds).eq('kind', 'juice').gte('round_date', startOfMonth.toISOString().split('T')[0])
   const deliveries = (juiceDeliveries || []).map(d => ({
     ...d,
-    payment_juice: Number(d.amount || 0), // Map amount to payment_juice for component
+    payment_juice: Number(d.payment_juice || 0), // the JUICE part only - a split payment (cash + juice) must not count its cash here
     rider_name: d.rider_id ? riderMap[d.rider_id] || null : null,
   }))
 
   const collectedDeliveries = (collectedByStore || []).map(d => ({
     ...d,
-    payment_juice: Number(d.amount || 0), // Map amount to payment_juice for component
+    payment_juice: Number(d.payment_juice || 0), // the JUICE part only - a split payment (cash + juice) must not count its cash here
     rider_name: d.rider_id ? riderMap[d.rider_id] || null : null,
   }))
 
@@ -126,6 +127,7 @@ export default async function ContractorJuiceCollectionRoute({
         collectedByStore={collectedDeliveries}
         availableDates={availableDates}
         selectedDate={selectedDate}
+        adjustments={(adjustments ?? []).map((a) => ({ ...a, amount: Number(a.amount) }))}
       />
     </ContractorMobileLayout>
   )

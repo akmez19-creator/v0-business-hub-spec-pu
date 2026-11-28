@@ -41,6 +41,7 @@ export async function draftFollowup(input: { businessName: string; step: number;
         input.freeDelivery ? 'You MAY mention that delivery is free (no date, no other condition) - this is the only offer you may add.' : 'Do not mention delivery cost at all.',
         'Never confirm an order, never say an order is placed, never ask for payment.',
         'Set needsStaff true and leave text empty when the conversation shows a complaint, refund, damaged item, cancellation, delivery problem, an existing confirmed order, or anything a human should handle. Also set needsStaff true if our last message was itself a question the customer already answered.',
+        'Also set needsStaff true (nothing to chase) when the customer has clearly declined or said they are not interested, when the conversation ended with thanks or goodbye on both sides, or when our last message was a closing line with nothing left for the customer to answer. Only chase a customer who still has an open question, quote, or order step in front of them.',
         STEP_TONE[input.step - 1] ?? STEP_TONE[0],
       ].join('\n'),
       prompt: JSON.stringify({ stepLabel: FOLLOWUP_STEP_LABELS[input.step - 1], productsMentioned: input.products.slice(0, 5), conversation: transcript }),

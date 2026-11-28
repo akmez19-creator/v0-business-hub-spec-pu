@@ -41,3 +41,39 @@ export function canRideWith(order: RideCandidate, today: string, business?: stri
 export function rideableOrders<T extends RideCandidate>(orders: readonly T[] | undefined, today: string, business?: string | null): T[] {
   return (orders ?? []).filter((o) => canRideWith(o, today, business))
 }
+
+/**
+ * How far back a pending order can still be THE order a conversation is about.
+ *
+ * "We missed you yesterday, can you come Saturday?" reschedules a row dated a
+ * few days ago - that is what amendments are for. Weeks ago is history: the
+ * parcel went out and the rider never marked it (measured 9 Oct: 4,963
+ * pending rows more than a week past their day, 1,315 within the week).
+ * Marie-Ange, 9 Oct: ordering Sun Protection Sleeves while her 31 Aug Spatula
+ * Tongs, delivered and unmarked, was offered as the order this reply "updates".
+ */
+export const AMEND_WINDOW_DAYS = 7
+
+/** YYYY-MM-DD moved by whole days, field-by-field so a bare date never drifts through UTC. */
+export function shiftYmd(ymd: string, days: number): string {
+  const [y, m, d] = ymd.split('-').map(Number)
+  if (!y || !m || !d) return ymd
+  const moved = new Date(y, m - 1, d + days)
+  return `${moved.getFullYear()}-${String(moved.getMonth() + 1).padStart(2, '0')}-${String(moved.getDate()).padStart(2, '0')}`
+}
+
+/**
+ * May this open order be rewritten by what the conversation now says? Ahead,
+ * today, or missed within the last AMEND_WINDOW_DAYS. Older pending rows are
+ * left alone and the panel starts a new order instead.
+ */
+export function isAmendable(order: RideCandidate, today: string): boolean {
+  const day = order.deliveryDate?.slice(0, 10)
+  if (!day) return false
+  return day >= shiftYmd(today, -AMEND_WINDOW_DAYS)
+}
+
+/** The open orders a conversation can still be about, in the order given. */
+export function amendableOrders<T extends RideCandidate>(orders: readonly T[] | undefined, today: string): T[] {
+  return (orders ?? []).filter((o) => isAmendable(o, today))
+}

@@ -93,6 +93,13 @@ export function EntryActivityCalendar({ data }: { data: EntryActivity }) {
    * flags on entirely normal days.
    */
   const [gapMin, setGapMin] = useState<number>(30)
+  /*
+   * Working time = time at the system less the flagged quiet gaps, and it is
+   * paid by the hour (owner, 11 Oct: "the pay rate is Rs 100, less quiet
+   * time - called working time"). The rate is editable because it is a
+   * payroll fact, not a measurement; the hours are the measurement.
+   */
+  const [payRate, setPayRate] = useState<number>(100)
 
   const colorOf = useMemo(() => {
     const m = new Map<string, string>()
@@ -536,6 +543,21 @@ export function EntryActivityCalendar({ data }: { data: EntryActivity }) {
               <span className="text-muted-foreground">or more</span>
             </span>
 
+            <label className="flex items-center gap-2 text-xs">
+              <span className="text-muted-foreground">Working time = time at system less these gaps, paid at Rs</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                step={5}
+                value={payRate}
+                onChange={(e) => setPayRate(Math.max(0, Number(e.target.value) || 0))}
+                className="h-6 w-16 rounded-md border border-border/60 bg-background px-1.5 font-mono text-[11px] tabular-nums text-foreground"
+                aria-label="Pay rate in rupees per working hour"
+              />
+              <span className="text-muted-foreground">per hour</span>
+            </label>
+
             <span className="flex items-center gap-3 text-[11px] text-muted-foreground">
               {[
                 { t: 10, l: '10-20m pause' },
@@ -586,9 +608,10 @@ export function EntryActivityCalendar({ data }: { data: EntryActivity }) {
                   key={a.id}
                   agent={a}
                   color={colorOf.get(a.id) ?? 'var(--muted-foreground)'}
-                  gapMin={gapMin}
-                />
-              ))}
+                gapMin={gapMin}
+                payRate={payRate}
+              />
+            ))}
           </div>
 
           <HourAxis />
@@ -779,7 +802,7 @@ function shiftName(medianStart: string | null, medianEnd: string | null, activeD
  * The 24h axis stays SHARED across agents - that is what makes Taysir's morning
  * and Munsah's evening read as different shifts at a glance.
  */
-function AgentShifts({ agent, color, gapMin }: { agent: AgentSummary; color: string; gapMin: number }) {
+function AgentShifts({ agent, color, gapMin, payRate }: { agent: AgentSummary; color: string; gapMin: number; payRate: number }) {
   const [open, setOpen] = useState(false)
 
   const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5))
@@ -798,6 +821,14 @@ function AgentShifts({ agent, color, gapMin }: { agent: AgentSummary; color: str
   const flagged = agent.days.flatMap((d) => d.gaps.filter((g) => g.minutes >= gapMin))
   const idleMinutes = flagged.reduce((s, g) => s + g.minutes, 0)
   const longest = flagged.reduce((mx, g) => Math.max(mx, g.minutes), 0)
+  /*
+   * Working time is the month's time at the system with the flagged quiet
+   * gaps taken out, so it moves with the threshold above: at 10m more of the
+   * day counts as quiet and the working figure shrinks. Pay is that time at
+   * the hourly rate - the one number the owner reads this card for.
+   */
+  const workingMinutes = Math.max(0, agent.totalSpanMinutes - idleMinutes)
+  const pay = (workingMinutes / 60) * payRate
 
   return (
     <section className="rounded-xl border border-border/50 bg-background/40 p-3 transition-colors hover:border-border">
@@ -862,6 +893,19 @@ function AgentShifts({ agent, color, gapMin }: { agent: AgentSummary; color: str
           ) : (
             <span className="text-muted-foreground/50">no quiet gaps</span>
           )}
+          <span className="text-border/80" aria-hidden>
+            |
+          </span>
+          <span
+            className="flex items-baseline gap-1.5"
+            title={`${dur(agent.totalSpanMinutes)} at the system less ${dur(idleMinutes)} of quiet gaps (${gapMin}min or more) = ${dur(
+              workingMinutes,
+            )} working time · Rs ${payRate}/h`}
+          >
+            <span>working</span>
+            <span className="font-mono tabular-nums text-foreground/90">{dur(workingMinutes)}</span>
+            <span className="font-mono tabular-nums font-medium text-foreground">{rs(pay)}</span>
+          </span>
         </span>
       </div>
 
@@ -919,6 +963,7 @@ function AgentShifts({ agent, color, gapMin }: { agent: AgentSummary; color: str
             <span className="w-[5.25rem] shrink-0">Window</span>
             <span className="w-12 shrink-0 text-right">Span</span>
             <span className="w-14 shrink-0 text-right">Quiet</span>
+            <span className="w-14 shrink-0 text-right" title="Span less the quiet gaps flagged above">Working</span>
             <span className="w-12 shrink-0 text-right" title="Replies sent from the inbox">Sent</span>
             {agent.attendance ? <span className="w-20 shrink-0 text-right">Shift</span> : null}
           </div>
@@ -928,6 +973,9 @@ function AgentShifts({ agent, color, gapMin }: { agent: AgentSummary; color: str
               day: 'numeric',
               timeZone: 'UTC',
             })
+            const dayGaps = d.gaps.filter((g) => g.minutes >= gapMin)
+            const quietMins = dayGaps.reduce((s, g) => s + g.minutes, 0)
+            const workingMins = Math.max(0, d.spanMinutes - quietMins)
             return (
               <div key={d.date} className="flex items-center gap-2">
                 <span className="w-14 shrink-0 font-mono text-[10px] text-muted-foreground">{label}</span>
@@ -1007,25 +1055,26 @@ function AgentShifts({ agent, color, gapMin }: { agent: AgentSummary; color: str
                 </span>
                 {/* Quiet total for the day, so a bar with many thin slivers can
                     still be compared against one with a single long hole. */}
-                {(() => {
-                  const dayGaps = d.gaps.filter((g) => g.minutes >= gapMin)
-                  const mins = dayGaps.reduce((s, g) => s + g.minutes, 0)
-                  return (
-                    <span
-                      className="w-14 shrink-0 text-right font-mono text-[10px] tabular-nums"
-                      // `swatch`, not `fill`: fill is now a near-background tint
-                      // for drawing holes and would be invisible as text.
-                      style={{ color: mins ? gapTone(Math.max(...dayGaps.map((g) => g.minutes))).swatch : undefined }}
-                      title={
-                        mins
-                          ? dayGaps.map((g) => `${hm(g.startMin)} +${dur(g.minutes)}`).join(', ')
-                          : `No gaps of ${gapMin}min or more`
-                      }
-                    >
-                      {mins ? `${dayGaps.length}·${dur(mins)}` : <span className="text-muted-foreground/25">-</span>}
-                    </span>
-                  )
-                })()}
+                <span
+                  className="w-14 shrink-0 text-right font-mono text-[10px] tabular-nums"
+                  // `swatch`, not `fill`: fill is now a near-background tint
+                  // for drawing holes and would be invisible as text.
+                  style={{ color: quietMins ? gapTone(Math.max(...dayGaps.map((g) => g.minutes))).swatch : undefined }}
+                  title={
+                    quietMins
+                      ? dayGaps.map((g) => `${hm(g.startMin)} +${dur(g.minutes)}`).join(', ')
+                      : `No gaps of ${gapMin}min or more`
+                  }
+                >
+                  {quietMins ? `${dayGaps.length}·${dur(quietMins)}` : <span className="text-muted-foreground/25">-</span>}
+                </span>
+                {/* Span less the day's quiet - the per-day line of the band's working total, so the month can be audited row by row. */}
+                <span
+                  className={`w-14 shrink-0 text-right font-mono text-[10px] tabular-nums ${d.thin ? 'text-muted-foreground/40' : 'text-foreground/90'}`}
+                  title={`${dur(d.spanMinutes)} span less ${dur(quietMins)} quiet = ${dur(workingMins)} · ${rs((workingMins / 60) * payRate)}`}
+                >
+                  {dur(workingMins)}
+                </span>
                 <span
                   className="w-12 shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground"
                   title={`${d.activity.replies} replies · ${d.activity.opens} leads opened · ${d.activity.stars} starred · ${d.activity.orderChanges} order edits`}

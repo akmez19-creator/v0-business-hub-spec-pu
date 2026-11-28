@@ -233,7 +233,7 @@ export async function updateOrderAsAgent(
 
   const { data: before, error: readErr } = await db
     .from('deliveries')
-    .select('id, products, qty, amount, locality, delivery_date, status, rider_id')
+    .select('id, products, qty, amount, locality, delivery_date, status, rider_id, stock_out')
     .eq('id', orderId)
     .single()
 
@@ -281,6 +281,17 @@ export async function updateOrderAsAgent(
 
   updates.updated_at = new Date().toISOString()
 
+  // A new address or day means a new region owner. Without this the order kept
+  // the OLD locality's contractor and stop code (AK-1007652: Labourdonnais ->
+  // Port Louis stayed on JASSAM with stop 21), and no later region change could
+  // find it because re-stamps match on the locality text.
+  const { reroutePatch } = await import('@/lib/allocation/resolve')
+  const rerouted = await reroutePatch(db, before, {
+    locality: 'locality' in updates ? (updates.locality as string | null) : undefined,
+    delivery_date: 'delivery_date' in updates ? (updates.delivery_date as string | null) : undefined,
+  })
+  if (rerouted) Object.assign(updates, rerouted)
+
   const { error: updErr } = await db.from('deliveries').update(updates).eq('id', orderId)
   if (updErr) return { error: updErr.message }
 
@@ -288,10 +299,9 @@ export async function updateOrderAsAgent(
   if (logErr) console.log('[v0] change log insert failed:', logErr.message)
   footprint(auth.userId, `changed ${logRows.map((r) => r.field).join(', ')} on ${orderId}`)
 
-  // Moving an order to a different locality can invalidate the rider it was
-  // routed to. Surfaced to the agent rather than silently reassigning, which
-  // is a dispatch decision.
-  const riderNeedsReview = 'locality' in updates && !!before.rider_id
+  // The contractor followed the address automatically; the contractor's own
+  // rider pick did not, so a previously chosen rider still deserves a look.
+  const riderNeedsReview = !!rerouted && !!before.rider_id
 
   revalidatePath('/dashboard')
   return { ok: true, changed: logRows.length, riderNeedsReview }
@@ -458,7 +468,8 @@ export async function setFreeItemAsAgent(
 export async function cancelOrderAsAgent(orderId: string, reason: string) {
   const auth = await requireOrderEditor()
   if ('error' in auth) return { error: auth.error }
-  if (!reason?.trim()) return { error: 'Please give a reason for cancelling' }
+  const { isMeaningfulReason } = await import('@/lib/orders/cancel-trail')
+  if (!isMeaningfulReason(reason)) return { error: 'Please give a real reason for cancelling (pick one or write a few words)' }
 
   const { createAdminClient } = await import('@/lib/supabase/server')
   const db = createAdminClient()

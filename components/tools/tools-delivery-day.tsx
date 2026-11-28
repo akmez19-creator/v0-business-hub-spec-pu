@@ -19,6 +19,8 @@ type DeliveryDayInfo = {
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+/** Calendar days past the automatic date after which a pin needs a second, explicit confirmation. */
+const FAR_PIN_DAYS = 4
 
 const fetcher = async (url: string) => {
   const res = await fetch(url)
@@ -46,6 +48,12 @@ export function ToolsDeliveryDay() {
 
   const value = draft ?? data?.pinned ?? ''
   const dirty = draft !== null && draft !== (data?.pinned ?? '')
+  // A pin far beyond the automatic date is almost always a typo (31 Oct: "9 Nov"
+  // pinned instead of 3 Nov -> 44 customers were promised the wrong Monday).
+  // It is still allowed, but only after the admin reads the day out in full.
+  const daysBeyondRule = dirty && value && data?.ruleDate ? Math.round((Date.parse(value) - Date.parse(data.ruleDate)) / 86_400_000) : 0
+  const farPin = daysBeyondRule > FAR_PIN_DAYS
+  const [farConfirmed, setFarConfirmed] = useState(false)
   const cutoffValue = cutoffDraft ?? data?.cutoff ?? '20:00'
   const cutoffDirty = cutoffDraft !== null && cutoffDraft !== data?.cutoff
 
@@ -151,11 +159,15 @@ export function ToolsDeliveryDay() {
                     min={todayYmd()}
                     value={value}
                     disabled={saving}
-                    onChange={e => setDraft(e.target.value)}
+                    onChange={e => { setDraft(e.target.value); setFarConfirmed(false) }}
                     className="h-9 rounded-md border border-input bg-background px-3 text-sm"
                   />
-                  <Button onClick={() => save({ pinnedDeliveryDate: value || null })} disabled={!dirty || !value || saving}>
-                    {saving ? 'Saving…' : 'Pin this date'}
+                  <Button
+                    variant={farPin && !farConfirmed ? 'destructive' : 'default'}
+                    onClick={() => (farPin && !farConfirmed ? setFarConfirmed(true) : save({ pinnedDeliveryDate: value || null }))}
+                    disabled={!dirty || !value || saving}
+                  >
+                    {saving ? 'Saving…' : farPin && !farConfirmed ? `Really pin ${confirmationDayLabel(value)}?` : farPin ? `Yes, pin ${confirmationDayLabel(value)}` : 'Pin this date'}
                   </Button>
                   {data.pinned ? (
                     <Button variant="ghost" onClick={() => save({ pinnedDeliveryDate: null })} disabled={saving}>
@@ -163,9 +175,15 @@ export function ToolsDeliveryDay() {
                     </Button>
                   ) : null}
                   <span className="text-sm text-muted-foreground" role="status" aria-live="polite">
-                    {saveError ? <span className="text-destructive">{saveError}</span> : data.pinExpired ? 'The pinned date has passed - automatic rule in use.' : dirty ? 'Not pinned yet' : ''}
+                    {saveError ? <span className="text-destructive">{saveError}</span> : data.pinExpired ? 'The pinned date has passed - automatic rule in use.' : dirty && value ? `Not pinned yet - customers would be told "${confirmationDayLabel(value)}"` : ''}
                   </span>
                 </div>
+                {farPin ? (
+                  <p className="text-sm text-destructive text-pretty" role="alert">
+                    {confirmationDayLabel(value)} is {daysBeyondRule} days after the automatic date ({confirmationDayLabel(data.ruleDate)}).
+                    Every confirmation the assistant and Quick Order send from now on will promise that day. Check the month and day before confirming.
+                  </p>
+                ) : null}
                 <p className="text-xs leading-relaxed text-muted-foreground text-pretty">
                   Next days offered: {data.dates.map(d => confirmationDayLabel(d)).join(' · ')}. Orders already
                   created keep their own date.

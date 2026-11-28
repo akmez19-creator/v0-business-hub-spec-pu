@@ -28,7 +28,13 @@ const GEMINI_MODEL = 'gemini-2.5-flash'
 function tiers(): { tier: StandbyTier; model: LanguageModel }[] {
   const list: { tier: StandbyTier; model: LanguageModel }[] = []
   if (process.env.OPENAI_API_KEY) {
-    list.push({ tier: 'openai', model: createOpenAI({ apiKey: process.env.OPENAI_API_KEY })(OPENAI_MODEL) })
+    // `.chat()` = the Chat Completions endpoint, not the SDK's default Responses
+    // endpoint. MEASURED 22 Oct 2026 on this key with the real 3.4k-token rules
+    // prefix: Responses returned cached_tokens 0 on every call (spaced, with
+    // prompt_cache_key, structured or plain); Chat Completions cached 3,200 of
+    // 3,427 input tokens from the second call on, billed at a quarter of the
+    // price. Same model, same prompt, same JSON output.
+    list.push({ tier: 'openai', model: createOpenAI({ apiKey: process.env.OPENAI_API_KEY }).chat(OPENAI_MODEL) })
   }
   // A plain "provider/model" string routes through AI Gateway; the Vercel
   // runtime supplies its credentials.
@@ -51,7 +57,46 @@ export function isStandbyWorthy(err: unknown): boolean {
   return /timeout|timed out|ECONNRESET|fetch failed|network/i.test(message)
 }
 
-export type StandbyOutcome<T> = { value: T; tier: StandbyTier; skipped: { tier: StandbyTier; reason: string }[] }
+export type StandbySkip = { tier: StandbyTier; reason: string; statusCode?: number }
+export type StandbyOutcome<T> = { value: T; tier: StandbyTier; skipped: StandbySkip[] }
+
+/**
+ * Attached to the error thrown when EVERY tier failed, so the caller can say
+ * which provider failed for which reason. Without it the last tier's error is
+ * all that survives: on 7 Oct the agents were told "the OpenAI account has no
+ * credits" when the 402 was Gemini's and the Gateway's - OpenAI had only
+ * tripped its per-minute limit and was fine a moment later.
+ */
+export type StandbyExhausted = { standbyTiers: StandbySkip[] }
+
+export function standbyTiersOf(err: unknown): StandbySkip[] | null {
+  const tiers = (err as Partial<StandbyExhausted> | null)?.standbyTiers
+  return Array.isArray(tiers) && tiers.length ? tiers : null
+}
+
+export const STANDBY_TIER_NAMES: Record<StandbyTier, string> = {
+  openai: 'OpenAI',
+  gateway: 'Vercel AI Gateway',
+  gemini: 'Gemini (Google)',
+}
+
+/** One human phrase per failed tier: "OpenAI: at its per-minute limit". */
+export function describeStandbySkip(skip: StandbySkip): string {
+  const m = skip.reason
+  const why =
+    skip.statusCode === 402 || /no credits|insufficient_quota|billing|prepayment|credit balance|exceeded your current quota/i.test(m)
+      ? 'out of credits'
+      : skip.statusCode === 429 || /rate limit|Too Many Requests/i.test(m)
+        ? 'at its per-minute limit'
+        : skip.statusCode === 401 || skip.statusCode === 403 || /api key|unauthori[sz]ed/i.test(m)
+          ? 'rejected our key'
+          : /timeout|timed out|AbortError/i.test(m)
+            ? 'did not answer in time'
+            : (skip.statusCode ?? 0) >= 500 || /overloaded|capacity/i.test(m)
+              ? 'provider error'
+              : m.replace(/^\d*\s*/, '').slice(0, 60) || 'failed'
+  return `${STANDBY_TIER_NAMES[skip.tier]}: ${why}`
+}
 
 /**
  * Call `run` with each tier's model in turn. Callers MUST pass `maxRetries: 0`
@@ -64,7 +109,7 @@ export async function withStandbyModel<T>(
   run: (model: LanguageModel, tier: StandbyTier) => Promise<T>,
   options: { allow?: StandbyTier[] } = {},
 ): Promise<StandbyOutcome<T>> {
-  const skipped: { tier: StandbyTier; reason: string }[] = []
+  const skipped: StandbySkip[] = []
   const candidates = tiers().filter((t) => !options.allow || options.allow.includes(t.tier))
   if (!candidates.length) throw new Error('No AI provider is configured.')
   let lastError: unknown
@@ -77,9 +122,14 @@ export async function withStandbyModel<T>(
       lastError = err
       if (!isStandbyWorthy(err)) throw err
       const e = err as { statusCode?: number; message?: string }
-      skipped.push({ tier: candidate.tier, reason: `${e?.statusCode ?? ''} ${(e?.message ?? '').slice(0, 120)}`.trim() })
+      skipped.push({ tier: candidate.tier, statusCode: e?.statusCode, reason: `${e?.statusCode ?? ''} ${(e?.message ?? '').slice(0, 120)}`.trim() })
     }
   }
+  // Every tier refused. The last error keeps its name/status for callers that
+  // inspect them; the per-tier reasons ride along so nobody blames the wrong
+  // provider, and they are logged here because no later tier will.
+  console.error('[ai-standby] every tier failed', skipped.map((s) => `${s.tier}: ${s.reason}`).join(' | '))
+  if (lastError && typeof lastError === 'object') Object.assign(lastError, { standbyTiers: skipped })
   throw lastError
 }
 

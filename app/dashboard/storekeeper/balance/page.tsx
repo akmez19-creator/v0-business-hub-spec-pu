@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { BalancePage } from '@/components/storekeeper/balance-page'
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 
 const ALL_DENOMS = [2000, 1000, 500, 200, 100, 50, 25, 20, 10, 5, 1] as const
 
@@ -19,12 +20,15 @@ export default async function Page() {
     .eq('cash_collected', true)
     .eq('cash_collected_by', user.id)
     .not('cash_collected_at', 'is', null)
+    // Live operation starts on SYSTEM_LIVE_FROM; the August trial collections stay out of the ledger.
+    .gte('cash_collected_at', `${SYSTEM_LIVE_FROM}T00:00:00+04:00`)
 
   // Get all bank deposits (cash OUT) by this user
   const { data: deposits } = await adminDb
     .from('bank_deposits')
     .select('*')
     .eq('deposited_by', user.id)
+    .gte('deposit_date', SYSTEM_LIVE_FROM)
     .order('deposit_date', { ascending: false })
 
   // Group cash collections by date (only from deliveries, not sessions to avoid double counting)

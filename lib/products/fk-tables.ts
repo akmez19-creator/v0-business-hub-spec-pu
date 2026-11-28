@@ -60,4 +60,6 @@ export const PRODUCTS_FK_TABLES: FkTable[] = [
   // alias_name is unique globally rather than per product, so re-pointing the
   // product can never collide.
   { table: 'product_aliases', column: 'product_id' },
+  // Specifications the inbox AI may state (agent-saved lines, 1688 listing attributes).
+  { table: 'product_facts', column: 'product_id' },
 ]

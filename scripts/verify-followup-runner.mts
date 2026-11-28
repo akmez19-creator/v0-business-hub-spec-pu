@@ -104,12 +104,12 @@ await test('order in Deliveries (last 7 digits of contact_1) -> no send, ledger 
   assert.equal(row.hasOrder, true); assert.equal(row.decision.action, 'stop'); assert.equal((row.decision as any).reason, 'order_exists')
   void r
 })
-await test('paused chat is never a candidate', async () => {
+await test('a "paused" (human answered) chat IS a candidate - every manual send pauses, 13k customers were paused on 15 Oct', async () => {
   await wa('23057000004', 'd1', 'in', 120, 'hello')
   await wa('23057000004', 'd2', 'out', 100, 'Hi, how can we help?')
   await db.query("insert into public.inbox_autopilot_controls(business_code,channel,owner_id,customer_id,paused) values($1,'whatsapp',$2,'23057000004',true)", [CODE, PHONE])
   const preview = await runtime.previewFollowups('made_by_moris', deps())
-  assert.equal(preview.find(p => (p.scope as any).waId === '23057000004'), undefined)
+  assert.ok(preview.find(p => (p.scope as any).waId === '23057000004'), 'paused chat must still be scanned')
 })
 await test('writer says needsStaff -> step recorded skipped, nothing sent, budget still reserved (honest count)', async () => {
   await wa('23057000005', 'e1', 'in', 120, 'my item arrived broken')

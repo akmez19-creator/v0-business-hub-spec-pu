@@ -49,15 +49,13 @@ export default async function PartnerDeliveriesPage({
   // Get riders
   const { data: allRiders } = await supabase
     .from('riders')
-    .select('id, name, is_active')
+    .select('id, name, is_active, profile_id')
     .eq('contractor_id', contractor.id)
     .order('name')
 
   const riders = allRiders || []
 
-  const contractorAsRider = riders.find(r =>
-    r.name?.toLowerCase() === contractor.name?.toLowerCase()
-  ) || null
+  const contractorAsRider = riders.find(r => (r as { profile_id?: string | null }).profile_id && (r as { profile_id?: string | null }).profile_id === contractor.profile_id) || null
 
   // Get partner sheets for this contractor
   const { data: partnerSheets } = await supabase

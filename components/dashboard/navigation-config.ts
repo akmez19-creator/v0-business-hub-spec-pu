@@ -34,7 +34,11 @@ import {
   CalendarDays,
   CalendarClock,
   History,
+  CopyCheck,
+  Bot,
   Megaphone,
+  Radar,
+  Sparkles,
 } from 'lucide-react'
 
 interface SubNavItem {
@@ -86,11 +90,29 @@ export const navItems: NavItem[] = [
           icon: History,
           roles: ['admin', 'manager'],
         },
+        {
+          href: '/dashboard/duplicate-orders',
+          label: 'Duplicate Orders',
+          icon: CopyCheck,
+          roles: ['admin', 'manager'],
+        },
+        {
+          href: '/dashboard/reply-audit',
+          label: 'AI vs Agents',
+          icon: Bot,
+          roles: ['admin', 'manager'],
+        },
+        {
+          href: '/dashboard/ai-agent',
+          label: 'AI Agent',
+          icon: Sparkles,
+          roles: ['admin', 'manager'],
+        },
     ],
   },
   {
     href: '/dashboard/inbox',
-    label: 'Inbox',
+    label: 'Lead Desk',
     icon: MessageSquare,
     roles: ['admin', 'manager', 'marketing_agent'],
     color: '#3b82f6',
@@ -110,6 +132,7 @@ export const navItems: NavItem[] = [
     color: '#06b6d4',
     subItems: [
       { href: '/dashboard/deliveries', label: 'Dashboard', icon: BarChart3 },
+      { href: '/dashboard/deliveries/cancellations', label: 'Cancellation Review', icon: ClipboardList },
       { href: '/dashboard/deliveries/all', label: 'All Deliveries', icon: Truck },
       { href: '/dashboard/deliveries/riders', label: 'Riders', icon: Bike },
       { href: '/dashboard/deliveries/contractors', label: 'Contractors', icon: Building2 },
@@ -154,6 +177,7 @@ export const navItems: NavItem[] = [
       // Local (Mauritius) buying sits under Purchasing rather than in its own
       // section: it is the same decision as importing, seen from the other side.
       { href: '/dashboard/purchasing/local', label: 'Local Purchases', icon: FileText },
+      { href: '/dashboard/purchasing/supplier-listings', label: 'Supplier Listings', icon: FileText },
     ],
   },
   {
@@ -169,6 +193,12 @@ export const navItems: NavItem[] = [
     icon: Megaphone,
     roles: ['admin', 'manager'],
     color: '#3b82f6',
+  },
+  {
+    href: '/dashboard/ad-intelligence',
+    label: 'Mauritius Ad Intelligence',
+    icon: Radar,
+    roles: ['admin', 'manager'],
   },
   {
     href: '/dashboard/riders',
@@ -214,6 +244,7 @@ export const navItems: NavItem[] = [
       { href: '/dashboard/storekeeper/cash-collection', label: 'Cash Collection', icon: Banknote },
       { href: '/dashboard/storekeeper/stock-out', label: 'Stock Out', icon: Package },
       { href: '/dashboard/storekeeper/stock-in', label: 'Stock In', icon: BoxesIcon },
+      { href: '/dashboard/storekeeper/time-windows', label: 'Time windows', icon: FileText },
       { href: '/dashboard/storekeeper/history', label: 'History', icon: FileText },
     ],
   },
@@ -281,8 +312,8 @@ export const navItems: NavItem[] = [
     color: '#f59e0b',
   },
   {
-    href: '/dashboard/admin/placement',
-    label: 'Day Placement',
+    href: '/dashboard/admin/allocation',
+    label: 'Allocation',
     icon: CalendarClock,
     roles: ['admin', 'manager'],
     color: '#f59e0b',

@@ -46,6 +46,7 @@ import {
 } from '@/lib/orders/quick-order'
 import { parseOrderLines, pricedProductFor } from '@/lib/orders/order-lines'
 import { OrderFollowUp } from '@/components/dashboard/order-follow-up'
+import { CANCEL_REASON_CHIPS, isMeaningfulReason } from '@/lib/orders/cancel-trail'
 
 const fetcher = (url: string) => fetch(url).then((r) => r.json())
 
@@ -680,11 +681,25 @@ export function AgentOrderEditor({
             stock is released, and the client&apos;s rating is not affected.
           </p>
           <Label htmlFor={`cwhy-${order.id}`}>Reason for cancelling</Label>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Common reasons">
+            {CANCEL_REASON_CHIPS.map((chip) => (
+              <Button
+                key={chip}
+                type="button"
+                size="sm"
+                variant={reason === chip ? 'default' : 'outline'}
+                className="h-7 px-2 text-xs"
+                onClick={() => setReason(chip)}
+              >
+                {chip}
+              </Button>
+            ))}
+          </div>
           <Input
             id={`cwhy-${order.id}`}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="e.g. duplicate of another order"
+            placeholder="Pick one above or write a few words"
           />
           {message && <p className="text-xs text-destructive">{message}</p>}
           <div className="flex gap-2">
@@ -692,7 +707,7 @@ export function AgentOrderEditor({
               size="sm"
               variant="destructive"
               onClick={doCancel}
-              disabled={pending || !reason.trim()}
+              disabled={pending || !isMeaningfulReason(reason)}
             >
               {pending && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
               Cancel this order

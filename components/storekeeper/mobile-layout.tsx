@@ -24,10 +24,15 @@ import {
   Sparkles,
   Loader2,
   Truck,
+  UserCheck,
+  Clock,
   Wallet,
   CreditCard,
   Wine,
   ClipboardList,
+  HandCoins,
+  Tv,
+  PhoneCall,
 } from 'lucide-react'
 import Image from 'next/image'
 import { createClient } from '@/lib/supabase/client'
@@ -151,14 +156,20 @@ export function StorekeeperMobileLayout({
 
   const navItems = [
     { href: '/dashboard/storekeeper', label: 'Dashboard', icon: LayoutDashboard },
+    { href: '/dashboard/storekeeper/assign-day', label: 'Assign', icon: UserCheck },
+    { href: '/dashboard/storekeeper/time-windows', label: 'Times', icon: Clock },
+    // Stock Out and Returns side by side: the morning and the evening of the same vans (owner, 5 Nov).
+    { href: '/dashboard/storekeeper/open-orders', label: 'Calls', icon: PhoneCall },
     { href: '/dashboard/storekeeper/stock-out', label: 'Stock Out', icon: Truck },
+    { href: '/dashboard/storekeeper/stock-in', label: 'Returns', icon: Package },
     { href: '/dashboard/storekeeper/cash-collection', label: 'Cash', icon: Banknote },
     { href: '/dashboard/storekeeper/juice-collection', label: 'Juice', icon: Wine },
-    { href: '/dashboard/storekeeper/stock-in', label: 'Returns', icon: Package },
     { href: '/dashboard/storekeeper/stock-count', label: 'Count', icon: ClipboardList },
     { href: '/dashboard/storekeeper/daily-summary', label: 'Log', icon: Calculator },
     { href: '/dashboard/storekeeper/balance', label: 'Balance', icon: Wallet },
     { href: '/dashboard/storekeeper/payments', label: 'Payments', icon: CreditCard },
+    { href: '/dashboard/storekeeper/rider-pay', label: 'Rider pay', icon: HandCoins },
+    { href: '/dashboard/deliveries/tv', label: 'TV', icon: Tv },
     { href: 'more', label: 'More', icon: User },
   ]
 
@@ -179,13 +190,13 @@ export function StorekeeperMobileLayout({
       </button>
 
       {/* Header */}
+      {/* No touch/hover handler here: a hidden header that pops back on touch slides OVER the row the storekeeper
+          is tapping and steals the tap ("Assign button not working", 6 Nov). The grip button above re-shows it. */}
       <header
         className={cn(
           "glass-card fixed top-0 left-0 right-0 z-50 px-3 py-2 transition-transform duration-300 ease-in-out",
-          barsVisible ? "translate-y-0" : "-translate-y-full"
+          barsVisible ? "translate-y-0" : "-translate-y-full pointer-events-none"
         )}
-        onPointerEnter={showBars}
-        onTouchStart={showBars}
       >
         <div className="flex items-center justify-between">
           {/* Profile Info */}
@@ -301,14 +312,14 @@ export function StorekeeperMobileLayout({
           </div>
           <div className="flex-shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-full bg-violet-500/20 border border-violet-500/30">
             <RotateCcw className="w-4 h-4 text-violet-400" />
-            <span className="text-xs font-semibold text-violet-400">{pendingReturns} returns</span>
+            <span className="text-xs font-semibold text-violet-400">{pendingReturns} units out</span>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
       <main
-        className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300", barsVisible ? "pt-28 pb-20" : "pt-2 pb-2")}
+        className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300 scroll-pt-28", barsVisible ? "pt-28 pb-20" : "pt-2 pb-2")}
         onClick={(e) => { 
           // Only hide bars if clicking directly on main, not on children
           if (e.target === e.currentTarget && barsVisible) { 

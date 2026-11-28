@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { AssignContent } from '@/components/contractor/assign-content'
+import { RouteCheck } from '@/components/route/route-check'
 
 export default async function ContractorAssignPage({
   searchParams,
@@ -47,16 +48,14 @@ export default async function ContractorAssignPage({
   // Get all riders under this contractor
   const { data: allRiders } = await supabase
     .from('riders')
-    .select('id, name, is_active')
+    .select('id, name, is_active, profile_id')
     .eq('contractor_id', contractor.id)
     .order('name')
 
   const riders = allRiders || []
   const riderIds = riders.map(r => r.id)
 
-  const contractorAsRider = riders.find(r =>
-    r.name?.toLowerCase() === contractor.name?.toLowerCase()
-  ) || null
+  const contractorAsRider = riders.find(r => (r as { profile_id?: string | null }).profile_id && (r as { profile_id?: string | null }).profile_id === contractor.profile_id) || null
 
   // Get available dates - dates with deliveries for this contractor
   let availableDates: string[] = []
@@ -101,10 +100,10 @@ export default async function ContractorAssignPage({
   if (riderIds.length > 0) {
     const { data } = await supabase
       .from('deliveries')
-      .select('id, customer_name, contact_1, contact_2, locality, status, delivery_date, active_date, rescheduled_to, rider_id, index_no, qty, products, amount, notes, sales_type, return_product')
-      .in('rider_id', riderIds)
-      .eq('active_date', selectedDate)
-      .order('locality', { ascending: true })
+    .select('id, customer_name, contact_1, contact_2, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, rte, status, delivery_date, active_date, rescheduled_to, rider_id, index_no, qty, products, amount, notes, sales_type, return_product')
+    .in('rider_id', riderIds)
+    .eq('active_date', selectedDate)
+    .order('locality', { ascending: true })
       .order('created_at', { ascending: true })
 
     deliveries = data || []
@@ -113,7 +112,7 @@ export default async function ContractorAssignPage({
   // Also get unassigned deliveries for this date
   const { data: unassigned } = await supabase
     .from('deliveries')
-    .select('id, customer_name, contact_1, contact_2, locality, status, delivery_date, active_date, rescheduled_to, rider_id, index_no, qty, products, amount, notes, sales_type, return_product')
+    .select('id, customer_name, contact_1, contact_2, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, rte, status, delivery_date, active_date, rescheduled_to, rider_id, index_no, qty, products, amount, notes, sales_type, return_product')
     .eq('contractor_id', contractor.id)
     .is('rider_id', null)
     .eq('active_date', selectedDate)
@@ -126,7 +125,7 @@ export default async function ContractorAssignPage({
   // Also get deliveries with no date assigned (null delivery_date) or status = 'assign'
   const { data: noDateDeliveries } = await supabase
     .from('deliveries')
-    .select('id, customer_name, contact_1, contact_2, locality, status, delivery_date, rider_id, index_no, qty, products, amount, notes, sales_type, return_product')
+    .select('id, customer_name, contact_1, contact_2, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, rte, status, delivery_date, rider_id, index_no, qty, products, amount, notes, sales_type, return_product')
     .eq('contractor_id', contractor.id)
     .or('delivery_date.is.null,status.eq.assign')
     .order('locality', { ascending: true })
@@ -212,6 +211,7 @@ export default async function ContractorAssignPage({
       isAlsoRider={!!contractorAsRider}
       hasPartners={contractor.has_partners ?? false}
     >
+      <RouteCheck date={selectedDate} contractorId={contractor.id} className="mx-3 mb-3" />
       <AssignContent
         deliveries={deliveries}
         riders={riders.map(r => ({ id: r.id, name: r.name }))}

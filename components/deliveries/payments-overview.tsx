@@ -38,6 +38,9 @@ import {
   CreditCard,
 } from 'lucide-react'
 import { recordContractorPayout, processWithdrawal, confirmWithdrawalPaid } from '@/lib/payment-actions'
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
+
+const LIVE_FROM_LABEL = new Date(`${SYSTEM_LIVE_FROM}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 
 interface Contractor {
   id: string
@@ -76,6 +79,8 @@ interface PaymentsOverviewProps {
   contractorThisMonthEarnings: Record<string, number>
   contractorLastMonthEarnings: Record<string, number>
   contractorPaidOut: Record<string, number>
+  /** Still to pay per contractor, as computed by lib/rider-pay.ts (same figure as the storekeeper's Rider pay). */
+  contractorOwed?: Record<string, number>
   contractorDeliveryCounts: Record<string, number>
   contractorThisMonthCounts: Record<string, number>
   contractorLastMonthCounts: Record<string, number>
@@ -98,6 +103,7 @@ export function PaymentsOverview({
   contractorThisMonthEarnings,
   contractorLastMonthEarnings,
   contractorPaidOut,
+  contractorOwed = {},
   contractorDeliveryCounts,
   contractorThisMonthCounts,
   contractorLastMonthCounts,
@@ -266,8 +272,8 @@ export function PaymentsOverview({
                   const thisMonth = contractorThisMonthEarnings[contractor.id] || 0
                   const lastMonth = contractorLastMonthEarnings[contractor.id] || 0
                   const paid = contractorPaidOut[contractor.id] || 0
-                  // Owed = earned from deliveries - fixed salary deduction - already paid out
-                  const owed = Math.max(0, earned - salary - paid)
+                  // Owed = earned from deliveries - fixed salary (month by month) - already paid out, from lib/rider-pay.ts
+                  const owed = contractorOwed[contractor.id] ?? Math.max(0, earned - salary - paid)
                   const riderCount = ridersPerContractor[contractor.id] || 0
                   const hasSalary = salary > 0
 
@@ -364,7 +370,8 @@ export function PaymentsOverview({
 
           {/* Summary footer */}
           <div className="mt-4 p-4 rounded-lg bg-muted/30 border border-border/50">
-            <p className="text-sm text-muted-foreground mb-1">Earnings = Deliveries x Rate. Fixed monthly salary (if set) is deducted from earnings.</p>
+            <p className="text-sm text-muted-foreground mb-1">Earnings = Deliveries x Rate. Fixed monthly salary (if set) is deducted from each month&apos;s earnings.</p>
+            <p className="text-xs text-muted-foreground mb-1">Deliveries are counted from {LIVE_FROM_LABEL}, on the day they were delivered: one per client per day per rider. Exchanges, trade-ins, drop-offs, refunds and free items are not paid.</p>
             <p className="text-xs text-muted-foreground">Rider payments are managed by each contractor separately. Admin only pays contractors.</p>
           </div>
         </TabsContent>

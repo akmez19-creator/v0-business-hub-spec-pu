@@ -37,6 +37,7 @@ import {
   X,
 } from 'lucide-react'
 import { ReelPublishPanel } from './reel-publish-panel'
+import { ReelTikTokPanel } from './reel-tiktok-panel'
 import { ReelAdPanel } from './reel-ad-panel'
 import { ReelAudioPanel, audioIsCleared, type ReelAudio } from './reel-audio-panel'
 import { saveClipToLibrary, fileFromSavedClip, type SavedClipRow } from '@/lib/product-master/clip-library'
@@ -387,6 +388,7 @@ export function ReelsStudioTab({
   const [preBrand, setPreBrand] = useState<{ url: string; name: string; blob: Blob; wasOutput: boolean } | null>(null)
   // Post-to-Facebook panel visibility (opens on "Post it")
   const [showPublish, setShowPublish] = useState(false)
+  const [showTikTok, setShowTikTok] = useState(false)
   // Create-ad panel visibility (opens on "Create ad")
   const [showAdPanel, setShowAdPanel] = useState(false)
   const [error, setError] = useState('')
@@ -3872,7 +3874,7 @@ export function ReelsStudioTab({
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/20 px-4 py-2.5">
             <span className="text-sm font-semibold">Result ready</span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {preBrand && (
                 <Button size="sm" variant="outline" onClick={removeBranding} disabled={busy !== null} className="bg-transparent">
                   <Trash2 className="mr-1.5 h-3.5 w-3.5" />
@@ -3885,12 +3887,17 @@ export function ReelsStudioTab({
                 </a>
               </Button>
               {!showAdPanel && (
-                <Button size="sm" variant="outline" onClick={() => { setShowAdPanel(true); setShowPublish(false) }} disabled={busy !== null} className="bg-transparent">
+                <Button size="sm" variant="outline" onClick={() => { setShowAdPanel(true); setShowPublish(false); setShowTikTok(false) }} disabled={busy !== null} className="bg-transparent">
                   <Megaphone className="mr-1.5 h-3.5 w-3.5" /> Create ad
                 </Button>
               )}
+              {!showTikTok && (
+                <Button size="sm" variant="outline" onClick={() => { setShowTikTok(true); setShowPublish(false); setShowAdPanel(false) }} disabled={busy !== null} className="bg-transparent">
+                  Prepare for TikTok
+                </Button>
+              )}
               {!showPublish && (
-                <Button size="sm" onClick={() => { setShowPublish(true); setShowAdPanel(false) }} disabled={busy !== null}>
+                <Button size="sm" onClick={() => { setShowPublish(true); setShowAdPanel(false); setShowTikTok(false) }} disabled={busy !== null}>
                   <Send className="mr-1.5 h-3.5 w-3.5" /> Post it
                 </Button>
               )}
@@ -3902,6 +3909,16 @@ export function ReelsStudioTab({
               proved it: 881px of content compressed into 509px, scrollbar
               never appeared. With children pinned it scrolls properly. */}
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 [&>*]:shrink-0">
+            {showTikTok && (
+              <ReelTikTokPanel
+                key={output.url}
+                videoUrl={output.url}
+                videoName={output.name}
+                productName={productName}
+                priceText={priceOn ? priceText.trim() : ''}
+                onClose={() => setShowTikTok(false)}
+              />
+            )}
             {showPublish && (
               <ReelPublishPanel
                 videoBlob={output.blob}

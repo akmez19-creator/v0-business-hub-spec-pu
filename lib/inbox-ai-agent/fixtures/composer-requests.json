@@ -1,0 +1,80 @@
+{
+  "_about": "Request bodies the inbox composer posted from a real browser session (11 Oct 2026, Made By Moris, Messenger thread of Ravi Ramkissoon) with window.fetch stubbed so nothing left the browser: no message was sent and no order was created. scripts/check-ai-agent.ts rebuilds each body with lib/inbox-ai-agent/client.ts and compares the JSON byte for byte.",
+  "assist": {
+    "route": "POST /api/inbox/ai-assist",
+    "from": "components/inbox/leads-channel.tsx runAssist() - the Draft with AI button",
+    "body": {
+      "messages": [
+        { "from": "business", "text": "Ravi Ramkissoon replied to an ad.", "id": "m_j3VV5C_S3SJSOeJ4fZdRccJD3JHLN9PM_5hfipEhmZQYffAU_xIkES8F6giMy8WkQRuk2sjLtIgKdTGY56QcSg" },
+        { "from": "business", "text": "Hi, Ravi! Please let us know how we can help you.", "id": "m_POJMb5jshmBJW9bI3xB8VsJD3JHLN9PM_5hfipEhmZSeOjT5fDY_Jbv0GZ_oQdVqXO33OovxFtoC99cafZZVFQ" },
+        { "from": "customer", "text": "Hi ,need 2 box please!", "id": "m_E50enUPYd0d_mbEmM2H8c8JD3JHLN9PM_5hfipEhmZSk1c452TdU4o3e1Pdk6uFmCoU3C8E_1pHHJqUnRQfPCg" },
+        { "from": "business", "text": "Thanks Ravi! Please send your contact number so we can confirm your order for 2 x 500G Waterproof Sealer. Free home delivery – just need your number to proceed.", "id": "m_XuPmBCVq9L9pobA6SmUOBMJD3JHLN9PM_5hfipEhmZR1nqno3MvZinTHeuVBDm_FMVCuqmaYfunpL9TfM5ZN0w" },
+        { "from": "customer", "text": "57381465", "id": "m_rmJGm11Ng3B-u7XHM_9w-sJD3JHLN9PM_5hfipEhmZTUjE-4ZiqlhLMQAiOjKIMccL9TlEQIJmb5yHOk-xfBnw" },
+        { "from": "business", "text": "Where do you want your products to be delivered at?", "id": "m_Xg5jbaERxk3_3VRc7nk7LsJD3JHLN9PM_5hfipEhmZTHBkeqjlYEphfIS6e_EO4HVeROVmqdKqJKBmYFO7Ertw" },
+        { "from": "customer", "text": "Saint pierre  , Moka please", "id": "m_XRrCMHlCMCHuU5MtB39bOsJD3JHLN9PM_5hfipEhmZSIq2x3TlkuXNTj5v5RWey45_6ifgjkYYa_tc7pGNaxdg" },
+        { "from": "business", "text": "2 x 500G Waterproof Sealer - Rs 575\n🎉 Order Confirmation 🎉\nYour order has been confirmed!\n\n📦 Delivery Date:\n✔️ Delivery is scheduled on Tuesday 13 October 2026\n\n💳 Payment Options:\n-On Delivery: Cash / MCB Juice\n-Before Delivery: MCB Juice / Bank Transfer\n\n📌 Delivery Free\n\n⏰ Delivery Time:\nOur rider will call to confirm the delivery time and location.\nTime depends on the rider’s route for the day.\n\nThank you for ordering with us!", "id": "m_yiGH4BQOHg3UfIJsfKrbNsJD3JHLN9PM_5hfipEhmZRPCruqwegcrQ-bHzUXjNJ9pDYZPAOOCn05bG1igAKqbw" }
+      ],
+      "customerName": "Ravi Ramkissoon",
+      "pageName": "Made By Moris",
+      "pageId": "308584892331429",
+      "channel": "messenger",
+      "productHint": "500G Waterproof Sealer",
+      "adName": "MBM - 500G Waterproof Sealer - 2",
+      "adId": "120250189514410621",
+      "business": "MBM",
+      "attachmentsReviewed": true
+    }
+  },
+  "send": {
+    "route": "POST /api/inbox/send",
+    "from": "lib/inbox/lead-actions.ts sendLeadReply() - the Send button",
+    "body": {
+      "recipientId": "29044940628479077",
+      "text": "Parity capture - this text never leaves the browser",
+      "pageId": "308584892331429",
+      "audit": {
+        "customerName": "Ravi Ramkissoon",
+        "customerText": "Saint pierre  , Moka please",
+        "business": "MBM",
+        "aiDraft": null,
+        "aiNotice": null,
+        "aiError": "Failed to analyse conversation. Retry AI assistance; if it repeats, reply manually.",
+        "origin": "manual",
+        "similarity": null,
+        "orderAction": "none",
+        "salesType": "sale",
+        "aiOrder": null,
+        "sentOrder": {
+          "customerName": "Ravi Ramkissoon",
+          "contact1": "57381465",
+          "region": "Saint Pierre",
+          "productId": "f5b6368a-ba54-4843-a18e-2d491a8c19fc",
+          "qty": 1,
+          "deliveryDate": "2026-10-13",
+          "salesType": "sale"
+        },
+        "touchedFields": [],
+        "amendments": null,
+        "hasAttachment": false
+      }
+    }
+  },
+  "extension": {
+    "route": "POST /api/extension",
+    "from": "components/inbox/quick-order-panel.tsx submit() - the Create order button",
+    "body": {
+      "customerName": "Ravi Ramkissoon",
+      "contact1": "57381465",
+      "contact2": "",
+      "region": "Saint Pierre",
+      "products": "500G Waterproof Sealer",
+      "qty": 1,
+      "amount": 375,
+      "deliveryDate": "2026-10-13",
+      "notes": "",
+      "adId": "120250189514410621",
+      "pageCode": "MBM",
+      "salesType": "sale"
+    }
+  }
+}

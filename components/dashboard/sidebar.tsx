@@ -41,7 +41,10 @@ import {
   CalendarDays,
   CalendarClock,
   History,
+  CopyCheck,
+  Bot,
   Megaphone,
+  Sparkles,
 } from 'lucide-react'
 
 interface SubNavItem {
@@ -93,11 +96,29 @@ const navItems: NavItem[] = [
           icon: History,
           roles: ['admin', 'manager'],
         },
+        {
+          href: '/dashboard/duplicate-orders',
+          label: 'Duplicate Orders',
+          icon: CopyCheck,
+          roles: ['admin', 'manager'],
+        },
+        {
+          href: '/dashboard/reply-audit',
+          label: 'AI vs Agents',
+          icon: Bot,
+          roles: ['admin', 'manager'],
+        },
+        {
+          href: '/dashboard/ai-agent',
+          label: 'AI Agent',
+          icon: Sparkles,
+          roles: ['admin', 'manager'],
+        },
     ],
   },
   {
     href: '/dashboard/inbox',
-    label: 'Inbox',
+    label: 'Lead Desk',
     icon: MessageSquare,
     roles: ['admin', 'manager', 'marketing_agent'],
     color: '#3b82f6',
@@ -221,6 +242,7 @@ const navItems: NavItem[] = [
       { href: '/dashboard/storekeeper/cash-collection', label: 'Cash Collection', icon: Banknote },
       { href: '/dashboard/storekeeper/stock-out', label: 'Stock Out', icon: Package },
       { href: '/dashboard/storekeeper/stock-in', label: 'Stock In', icon: BoxesIcon },
+      { href: '/dashboard/storekeeper/time-windows', label: 'Time windows', icon: FileText },
       { href: '/dashboard/storekeeper/history', label: 'History', icon: FileText },
     ],
   },
@@ -288,8 +310,8 @@ const navItems: NavItem[] = [
     color: '#f59e0b',
   },
   {
-    href: '/dashboard/admin/placement',
-    label: 'Day Placement',
+    href: '/dashboard/admin/allocation',
+    label: 'Allocation',
     icon: CalendarClock,
     roles: ['admin', 'manager'],
     color: '#f59e0b',

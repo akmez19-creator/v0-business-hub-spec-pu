@@ -8,6 +8,9 @@ const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
 const FACEBOOK_API_VERSION = 'v21.0'
 const FACEBOOK_GRAPH_URL = `https://graph.facebook.com/${FACEBOOK_API_VERSION}`
 const CACHE_TTL_SECONDS = 15 * 60 // 15 minutes
+const CAMPAIGN_FIELDS =
+  'id,name,status,objective,created_time,lifetime_budget,daily_budget,budget_remaining,start_time,stop_time,adsets.limit(10){learning_stage_info},insights.date_preset(today){spend,actions}'
+const CAMPAIGN_PAGE_SIZE = 50
 
 type FbCampaignRow = {
   id: string
@@ -20,7 +23,16 @@ type FbCampaignRow = {
   budget_remaining?: string
   start_time?: string
   stop_time?: string
+  // Facebook's own record of the last change big enough to restart learning
+  // (budget +/-20%, targeting, creative...). Seconds since epoch, per ad set.
+  adsets?: { data?: Array<{ learning_stage_info?: { status?: string; last_sig_edit_ts?: number } }> }
   insights?: { data?: Array<{ spend?: string; actions?: Array<{ action_type: string; value: string }> }> }
+}
+
+/** Newest significant edit across a campaign's ad sets, as ISO, or null when Facebook reports none. */
+export function lastSignificantEdit(campaign: Pick<FbCampaignRow, 'adsets'>): string | null {
+  const ts = Math.max(0, ...(campaign.adsets?.data || []).map((s) => s.learning_stage_info?.last_sig_edit_ts || 0))
+  return ts ? new Date(ts * 1000).toISOString() : null
 }
 
 /**
@@ -48,6 +60,7 @@ function toCachedCampaign(
     budget_remaining: campaign.budget_remaining || null,
     start_time: campaign.start_time || null,
     stop_time: campaign.stop_time || null,
+    last_sig_edit: lastSignificantEdit(campaign),
     spend: insights?.spend || '0',
     // Conversion counts behind the cost-per-message metric
     messages: conv.messages,
@@ -139,6 +152,9 @@ export async function GET(request: Request) {
     // Fetch campaigns and spend for each account (today's data) - in parallel for speed
     const allCampaigns: unknown[] = []
     const accountSpends: Record<string, number> = {}
+    // Accounts whose campaign list Facebook refused this pass. Their rows are
+    // kept from the previous cache instead of being overwritten with nothing.
+    const failedAccounts = new Set<string>()
     
     // Process all accounts in parallel
     await Promise.all(accounts.map(async (account: { id: string; name?: string }) => {
@@ -150,7 +166,9 @@ export async function GET(request: Request) {
           // `actions` carries today's conversion counts (messaging conversations
           // started, leads, purchases). It rides on the existing insights
           // expansion, so it adds no extra Facebook API call.
-          fetch(`${FACEBOOK_GRAPH_URL}/${account.id}/campaigns?fields=id,name,status,objective,created_time,lifetime_budget,daily_budget,budget_remaining,start_time,stop_time,insights.date_preset(today){spend,actions}&access_token=${accessToken}&limit=500`),
+          // Pages of 50: with the nested ad sets + insights, 500 rows exceed
+          // Facebook's response budget ("Please reduce the amount of data").
+          fetch(`${FACEBOOK_GRAPH_URL}/${account.id}/campaigns?fields=${CAMPAIGN_FIELDS}&access_token=${accessToken}&limit=${CAMPAIGN_PAGE_SIZE}`),
           fetch(`${FACEBOOK_GRAPH_URL}/${account.id}/ads?fields=id,campaign_id,creative{effective_object_story_id}&access_token=${accessToken}&limit=500`)
         ])
         
@@ -182,10 +200,12 @@ export async function GET(request: Request) {
         }
         
         const campaignsData = await campaignsResponse.json()
-        const campaigns = campaignsData.data || []
-        
-        for (const campaign of campaigns) {
-          allCampaigns.push(toCachedCampaign(campaign, adsByCampaign[campaign.id] || [], account))
+        if (campaignsData.error) {
+          throw new Error(`campaigns: ${campaignsData.error.message} (code ${campaignsData.error.code})`)
+        }
+        const accountCampaigns: unknown[] = []
+        for (const campaign of (campaignsData.data || []) as FbCampaignRow[]) {
+          accountCampaigns.push(toCachedCampaign(campaign, adsByCampaign[campaign.id] || [], account))
         }
         
         // Handle pagination if needed
@@ -193,15 +213,33 @@ export async function GET(request: Request) {
         while (nextUrl) {
           const nextResponse = await fetch(nextUrl)
           const nextData = await nextResponse.json()
+          if (nextData.error) {
+            throw new Error(`campaigns page: ${nextData.error.message} (code ${nextData.error.code})`)
+          }
           for (const campaign of (nextData.data || []) as FbCampaignRow[]) {
-            allCampaigns.push(toCachedCampaign(campaign, adsByCampaign[campaign.id] || [], account))
+            accountCampaigns.push(toCachedCampaign(campaign, adsByCampaign[campaign.id] || [], account))
           }
           nextUrl = nextData.paging?.next
         }
+        allCampaigns.push(...accountCampaigns)
       } catch (err) {
         console.error(`Failed to fetch data for account ${account.id}:`, err)
+        failedAccounts.add(account.id)
       }
     }))
+
+    // A refused account keeps its previous rows: an empty list would wipe the
+    // wall for 15 minutes even though the campaigns are still running.
+    if (failedAccounts.size > 0 && cached) {
+      for (const row of (cached.campaigns || []) as Array<{ accountId?: string }>) {
+        if (row.accountId && failedAccounts.has(row.accountId)) allCampaigns.push(row)
+      }
+      for (const id of failedAccounts) {
+        if (accountSpends[id] === undefined && cached.account_spends?.[id] !== undefined) {
+          accountSpends[id] = cached.account_spends[id]
+        }
+      }
+    }
     
     // Sort campaigns by spend descending
     allCampaigns.sort((a: unknown, b: unknown) => {

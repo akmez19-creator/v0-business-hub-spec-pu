@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
-import { muToday } from '@/lib/business-date'
+import { muToday, SYSTEM_LIVE_FROM } from '@/lib/business-date'
+import { loadDayPay } from '@/lib/rider-day-pay'
 import { NextResponse } from 'next/server'
 import { NON_PAYOUT_FILTER } from '@/lib/types'
 import { isPendingReattempt } from '@/lib/reschedule-stock'
@@ -43,12 +44,14 @@ export async function GET() {
   // Payment settings
   const { data: psRows } = await supabase
     .from('rider_payment_settings')
-    .select('per_delivery_rate')
+    .select('per_delivery_rate, payment_type, daily_rate')
     .eq('rider_id', rider.id)
     .order('effective_from', { ascending: false })
     .limit(1)
 
-  const riderRate = Number(psRows?.[0]?.per_delivery_rate || 90)
+  const isDaily = psRows?.[0]?.payment_type === 'daily'
+  const dailyRate = Number(psRows?.[0]?.daily_rate || 0)
+  const riderRate = isDaily ? dailyRate : Number(psRows?.[0]?.per_delivery_rate || 90)
 
   // Count lifetime delivered (unique clients per day) — exclude non-payout types
   const { data: deliveredRows } = await supabase
@@ -56,13 +59,16 @@ export async function GET() {
     .select('customer_name, contact_1, delivery_date')
     .eq('rider_id', rider.id)
     .eq('status', 'delivered')
+    .gte('delivery_date', SYSTEM_LIVE_FROM)
     .not('sales_type', 'in', NON_PAYOUT_FILTER)
 
   const seen = new Set<string>()
   for (const r of (deliveredRows || [])) {
     seen.add(`${(r.customer_name || '').trim().toLowerCase()}|${(r.contact_1 || '').trim()}|${r.delivery_date}`)
   }
-  const totalEarnings = seen.size * riderRate
+  // Same rule as the Home and Earnings screens: per-day riders are paid days x daily rate (+ adjustments),
+  // everyone else unique delivered clients x rate - and only from the live date.
+  const totalEarnings = isDaily ? (await loadDayPay(rider.id, dailyRate))().amount : seen.size * riderRate
 
   // Count payouts
   const { data: payouts } = await supabase
@@ -71,6 +77,7 @@ export async function GET() {
     .eq('recipient_id', rider.id)
     .eq('recipient_type', 'rider')
     .eq('transaction_type', 'payout')
+    .gte('created_at', `${SYSTEM_LIVE_FROM}T00:00:00+04:00`)
 
   const totalPaidOut = (payouts || []).reduce((s, p) => s + Number(p.amount || 0), 0)
   const balanceOwed = totalEarnings - totalPaidOut

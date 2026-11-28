@@ -1,3 +1,5 @@
+import { planningDay } from '@/lib/planning-day'
+import { loadRiderCarryover } from '@/lib/stock-carryover-data'
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { StorekeeperModule } from '@/components/storekeeper/storekeeper-module'
@@ -83,20 +85,22 @@ export default async function StorekeeperPage() {
     c.pendingDates.add(s.delivery_date)
   }
 
-  // Map CMS items
-  const cmsItems = (cmsDeliveries || []).map(d => {
-    const contractor = (contractors || []).find(c => c.id === d.contractor_id)
-    return {
-      id: d.id,
-      delivery_date: d.delivery_date,
-      contractor_id: d.contractor_id,
-      contractor_name: contractor?.name || 'Unknown',
-      contractor_photo_url: contractor?.photo_url || null,
-      products: d.products,
-      qty: d.qty || 1,
-      stock_verified: d.stock_verified ?? false,
-    }
-  })
+  // RETURNS = THE VAN LOGIC (owner, 5 Nov), not "CMS rows ever": units that must come BACK to the store tonight from
+  // each van (CMS + postponed not needed next round + not-taken + client items), minus what is already received.
+  // Same loader as the Returns screen, so the dashboard figure and the van table never disagree.
+  void cmsDeliveries
+  const { data: activeRiders } = await adminDb.from('riders').select('id, contractor_id').eq('is_active', true)
+  const { planDay } = await planningDay(adminDb)
+  const carry = await loadRiderCarryover(adminDb, (activeRiders ?? []).map((r) => r.id as string), planDay)
+  const contractorOfRider = new Map((activeRiders ?? []).map((r) => [r.id as string, r.contractor_id as string | null]))
+  const cmsItems = carry
+    .map((r) => ({ r, back: r.settledAt ? (r.validation?.pending ?? 0) : r.totals.toReturn }))
+    .filter(({ back }) => back > 0)
+    .map(({ r, back }) => {
+      const cid = contractorOfRider.get(r.riderId) ?? ''
+      const contractor = (contractors || []).find((c) => c.id === cid)
+      return { id: r.riderId, delivery_date: planDay, contractor_id: cid, contractor_name: contractor?.name || r.riderName, contractor_photo_url: contractor?.photo_url || null, products: 'to hand back', qty: back, stock_verified: false }
+    })
 
   // Build contractor list with cash totals
   const contractorList = (contractors || []).map(c => {

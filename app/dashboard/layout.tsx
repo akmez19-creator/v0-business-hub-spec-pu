@@ -28,6 +28,11 @@ export default async function DashboardLayout({
     redirect('/auth/login')
   }
 
+  // Suppliers have their own portal and nothing in the dashboard.
+  if (profile.role === 'supplier' && profile.approved) {
+    redirect('/supplier')
+  }
+
   // Check if user is approved (except admin)
   if (!profile.approved && profile.role !== 'admin') {
     return (

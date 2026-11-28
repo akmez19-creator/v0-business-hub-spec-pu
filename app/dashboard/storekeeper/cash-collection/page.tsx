@@ -1,6 +1,8 @@
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { CashCollectionPage } from '@/components/storekeeper/cash-collection-page'
+import { CollectedCashSessions } from '@/components/storekeeper/collected-cash-sessions'
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -24,23 +26,29 @@ export default async function CashCollectionRoute({ searchParams }: { searchPara
     .eq('is_active', true)
     .order('name')
 
-  // Get available dates with pending cash
+  // DAYS THAT HAVE CASH (owner, 13 Nov): `pending_count` counts every delivered order not yet marked collected,
+  // including Juice / no-cash ones (82 on 3 Nov), so every day looked like it had cash to collect. A day is listed
+  // when real cash is still to collect OR was collected; the screen opens on the latest day with cash still owed.
   const { data: summaryData } = await adminDb
     .from('cash_collection_summary')
-    .select('contractor_id, delivery_date, pending_cash, pending_count')
-    .gt('pending_count', 0)
+    .select('contractor_id, delivery_date, pending_cash, collected_cash')
+    .gte('delivery_date', SYSTEM_LIVE_FROM)
+    .or('pending_cash.neq.0,collected_cash.neq.0')
 
-  const availableDates = [...new Set((summaryData || []).map(s => s.delivery_date))].sort((a, b) => b.localeCompare(a))
-  const selectedDate = params.date || availableDates[0] || new Date().toISOString().split('T')[0]
+  const availableDates = [...new Set((summaryData || []).map(s => s.delivery_date as string))].sort((a, b) => b.localeCompare(a))
+  const latestOwed = [...new Set((summaryData || []).filter(s => Number(s.pending_cash || 0) !== 0).map(s => s.delivery_date as string))].sort((a, b) => b.localeCompare(a))[0]
+  const selectedDate = params.date || latestOwed || availableDates[0] || new Date().toISOString().split('T')[0]
 
   // Fetch deliveries for selected date only
   const { data: deliveriesData } = await adminDb
     .from('deliveries')
-    .select('id, index_no, customer_name, payment_cash, delivery_date, rider_id, contractor_id, cash_collected, contractor_cash_denoms, contractor_cash_counted, contractor_cash_counted_at')
+    .select('id, index_no, customer_name, payment_cash, delivery_date:active_date, rider_id, contractor_id, cash_collected, contractor_cash_denoms, contractor_cash_counted, contractor_cash_counted_at')
     .eq('status', 'delivered')
     .eq('cash_collected', false)
-    .gt('payment_cash', 0)
-    .order('delivery_date', { ascending: false })
+    // A cash refund the rider paid out at the door is a NEGATIVE line: it must
+    // appear here so the expected hand-over nets it off, matching the summary view.
+    .neq('payment_cash', 0)
+    .order('active_date', { ascending: false })
 
   // Get riders for names
   const { data: riders } = await adminDb.from('riders').select('id, name').eq('is_active', true)
@@ -67,13 +75,72 @@ export default async function CashCollectionRoute({ searchParams }: { searchPara
     photo_url: c.photo_url || null,
   }))
 
+  // Already collected on the selected day: expected recomputed from the orders NOW (a payment corrected after the
+  // count changes it), counted = the denominations stored at collection. Editable.
+  const { data: collectedRows } = await adminDb
+    .from('deliveries')
+    .select('contractor_id, payment_cash, contractor_cash_counted, contractor_cash_denoms, cash_collected_at')
+    .eq('status', 'delivered')
+    .eq('cash_collected', true)
+    .eq('active_date', selectedDate)
+    .neq('payment_cash', 0)
+  const byContractor = new Map<string, { expected: number; counted: number; denoms: Record<string, number>; at: string | null }>()
+  for (const r of collectedRows ?? []) {
+    const k = r.contractor_id as string
+    if (!k) continue
+    const g = byContractor.get(k) ?? { expected: 0, counted: 0, denoms: {}, at: null }
+    g.expected += Number(r.payment_cash || 0)
+    if (Number(r.contractor_cash_counted || 0) > 0) { g.counted += Number(r.contractor_cash_counted) }
+    if (r.contractor_cash_denoms && typeof r.contractor_cash_denoms === 'object') for (const [key, v] of Object.entries(r.contractor_cash_denoms as Record<string, number>)) g.denoms[key.replace('denomination_', '')] = Number(v) || 0
+    g.at = g.at ?? (r.cash_collected_at as string | null)
+    byContractor.set(k, g)
+  }
+  const { data: sessionRows } = await adminDb.from('cash_collection_sessions').select('contractor_id, notes, expected_cash, collected_cash, created_at').eq('collection_date', selectedDate).order('created_at')
+  const noteOf = new Map((sessionRows ?? []).filter((s) => s.notes).map((s) => [s.contractor_id as string, s.notes as string]))
+  const sessionOf = new Map((sessionRows ?? []).map((s) => [s.contractor_id as string, s]))
+  // POST-COLLECTION CHANGES (owner, 9 Nov): money was taken, then entries changed - a delivery added or corrected
+  // after the count, an amount edited, an order un-delivered. Each such order is listed with its effect so the
+  // difference is reconciled, not discovered weeks later.
+  const changesOf = new Map<string, { customer: string | null; code: string | null; effect: number; what: string }[]>()
+  for (const [cid, g] of byContractor.entries()) {
+    const sess = sessionOf.get(cid)
+    const since = (sess?.created_at as string | undefined) ?? g.at
+    if (!since) continue
+    const { data: changed } = await adminDb.from('deliveries').select('order_code, customer_name, status, payment_cash, payment_method, cash_collected, status_updated_at, updated_at, delivery_notes').eq('contractor_id', cid).eq('active_date', selectedDate).or(`status_updated_at.gt.${since},updated_at.gt.${since}`).or('cash_collected.eq.true,status.eq.delivered')
+    const list: { customer: string | null; code: string | null; effect: number; what: string }[] = []
+    for (const r of changed ?? []) {
+      const cash = Number(r.payment_cash || 0)
+      if (r.status === 'delivered' && !r.cash_collected && cash !== 0) list.push({ customer: r.customer_name, code: r.order_code, effect: cash, what: `delivered (${r.payment_method ?? 'cash'}) after the count - Rs ${cash} still to collect` })
+      else if (r.status !== 'delivered' && r.cash_collected && cash !== 0) list.push({ customer: r.customer_name, code: r.order_code, effect: -cash, what: `no longer delivered after the count - Rs ${cash} collected for nothing (over)` })
+      else if (r.status === 'delivered' && r.cash_collected && /CHANGED BY|corrected/i.test(r.delivery_notes ?? '')) list.push({ customer: r.customer_name, code: r.order_code, effect: 0, what: `entry corrected after the count: ${(r.delivery_notes ?? '').split(' | ').find((x: string) => /CHANGED BY|corrected/i.test(x)) ?? ''}` })
+    }
+    if (list.length) changesOf.set(cid, list)
+  }
+  const collectedSessions = [...byContractor.entries()].map(([contractorId, g]) => ({
+    contractorId, contractorName: contractorList.find((c) => c.id === contractorId)?.name ?? 'Contractor', date: selectedDate,
+    expected: g.expected, counted: g.counted, denoms: Object.fromEntries(Object.entries(g.denoms).map(([d, v]) => [Number(d), v])), collectedAt: g.at,
+    shortageNote: noteOf.get(contractorId) ?? null,
+    collectedCash: Number(sessionOf.get(contractorId)?.collected_cash ?? g.counted), expectedAtCollection: Number(sessionOf.get(contractorId)?.expected_cash ?? g.expected),
+    changes: changesOf.get(contractorId) ?? [],
+  })).sort((a, b) => a.contractorName.localeCompare(b.contractorName))
+
   return (
-    <CashCollectionPage
-      userId={user.id}
-      deliveries={deliveries}
-      contractors={contractorList}
-      availableDates={availableDates}
-      selectedDate={selectedDate}
-    />
+    <>
+      <CashCollectionPage
+        userId={user.id}
+        deliveries={deliveries}
+        contractors={contractorList}
+        availableDates={availableDates}
+        selectedDate={selectedDate}
+        collected={{
+          expected: collectedSessions.reduce((n, s) => n + s.expected, 0),
+          counted: collectedSessions.reduce((n, s) => n + s.counted, 0),
+          contractors: collectedSessions.length,
+        }}
+      />
+      <div className="px-4 pb-28">
+        <CollectedCashSessions sessions={collectedSessions} />
+      </div>
+    </>
   )
 }

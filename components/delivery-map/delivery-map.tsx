@@ -6,17 +6,24 @@ import {
   Navigation, Phone, X, Locate, Clock, MapPin, Users,
   ChevronDown, ChevronLeft, List, Search, ArrowRight, ArrowLeft,
   Mail, Smartphone, Banknote, CreditCard, Check, Ban, Crosshair,
-  Moon, Sun, ExternalLink, Send, Package, TrendingUp, Maximize2, Minimize2, GripVertical, Link2, ClipboardCopy, RotateCcw, Eye,
+  Moon, Sun, Palette, ExternalLink, Send, Package, TrendingUp, Maximize2, Minimize2, GripVertical, Link2, ClipboardCopy, RotateCcw, Eye,
   Camera, Loader2, ImageIcon, Pencil, Trash2, AlertTriangle, XCircle, MessageSquareMore, Star, Clock3, UserPlus, Sparkles, Flag,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { generateReplyTokens, updateDeliveryStatusBulk, updateDeliveryLocation, uploadPaymentProof, saveDeliveryRemark } from '@/lib/delivery-actions'
+import { resolveLocationLink } from '@/lib/maps-link-actions'
+import { recordMapOutcome } from '@/lib/round-outcome-actions'
 import { cancelPendingCmsModification } from '@/lib/modification-actions'
 import { ModifyOrderSheet } from './modify-order-sheet'
 import { CmsReasonPopup } from './cms-reason-popup'
 import { NwdReasonPopup } from './nwd-reason-popup'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+
+// Map engine (Mapbox GL JS) loaded from Mapbox's CDN. The Standard style itself updates on Mapbox's side; the engine does
+// not - it was pinned at 3.11.0 (April 2025) until 12 Nov 2026. Bump here only, after checking the release notes.
+const MAPBOX_GL_VERSION = '3.34.2'
+const MAP_THEMES = ['default', 'faded', 'monochrome'] as const
 
 // ── Global storage for region overrides (avoids stale closure issues) ──
 const REGION_OVERRIDES: Record<string, { lat: number; lng: number }> = {}
@@ -114,6 +121,8 @@ function parseProductsToItems(products: string | null, totalAmount: number): { n
 
 // ── Types ──
 export interface DeliveryPin {
+  addressDetail?: string | null
+  pinRecheck?: boolean
   id: string
   itemIds: string[]
   customerName: string
@@ -310,7 +319,9 @@ export function DeliveryMap({
   const routeOverviewRef = useRef(false)
 
   const [mapLoaded, setMapLoaded] = useState(false)
-  const [selectedPin, setSelectedPin] = useState<DeliveryPin | null>(null)
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null)
+  const selectedPin = selectedPinId ? deliveries.find((pin) => pin.id === selectedPinId) ?? regionGroups.flatMap((group) => [...group.routable, ...group.unreachable]).find((pin) => pin.id === selectedPinId) ?? null : null
+  const setSelectedPin = (pin: DeliveryPin | null) => setSelectedPinId(pin?.id ?? null)
   const [selectedRegion, setSelectedRegion] = useState<RegionCluster | null>(null)
   const [driverLocation, setDriverLocation] = useState<{ lat: number; lng: number } | null>(null)
   const [driverHeading, setDriverHeading] = useState(0)
@@ -431,6 +442,7 @@ export function DeliveryMap({
   const [cancellingModificationId, setCancellingModificationId] = useState<string | null>(null)
   const [newPinIds, setNewPinIds] = useState<Set<string>>(new Set())
   const [nightMode, setNightMode] = useState(false)
+  const [mapTheme, setMapTheme] = useState<(typeof MAP_THEMES)[number]>('default')
   const [bulkSending, setBulkSending] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [cmsPopup, setCmsPopup] = useState<{ pin: DeliveryPin } | null>(null)
@@ -479,6 +491,15 @@ export function DeliveryMap({
     const collectedAmount = done.filter(d => !isReturnOrder(d)).reduce((s, d) => s + (d.amount || 0), 0)
     return { pending: pending.length, done: done.length, failed: failed.length, total: allPins.length, totalAmount, collectedAmount }
   }, [allPins])
+
+  // ── Cycle the Standard style's colour theme: default -> faded -> monochrome ──
+  const cycleMapTheme = useCallback(() => {
+    const next = MAP_THEMES[(MAP_THEMES.indexOf(mapTheme) + 1) % MAP_THEMES.length]
+    setMapTheme(next)
+    if (mapRef.current) {
+      try { mapRef.current.setConfigProperty('basemap', 'theme', next) } catch {}
+    }
+  }, [mapTheme])
 
   // ── Toggle night/dusk map mode ──
   const toggleNightMode = useCallback(() => {
@@ -646,20 +667,22 @@ export function DeliveryMap({
 
     async function init() {
       // Load CSS
+      const oldCss = document.querySelector('link[href*="mapbox-gl"]') as HTMLLinkElement | null
+      if (oldCss && !oldCss.href.includes(`v${MAPBOX_GL_VERSION}`)) oldCss.remove()
       if (!document.querySelector('link[href*="mapbox-gl"]')) {
         const link = document.createElement('link')
-        link.rel = 'stylesheet'; link.href = 'https://api.mapbox.com/mapbox-gl-js/v3.11.0/mapbox-gl.css'
+        link.rel = 'stylesheet'; link.href = `https://api.mapbox.com/mapbox-gl-js/v${MAPBOX_GL_VERSION}/mapbox-gl.css`
         document.head.appendChild(link)
       }
       // Load JS
       const existingScript = document.querySelector('script[src*="mapbox-gl"]')
-      if (existingScript && !(existingScript as HTMLScriptElement).src.includes('v3.11.0')) {
+      if (existingScript && !(existingScript as HTMLScriptElement).src.includes(`v${MAPBOX_GL_VERSION}`)) {
         existingScript.remove(); delete (window as any).mapboxgl
       }
       if (!(window as any).mapboxgl) {
         await new Promise<void>((resolve, reject) => {
           const s = document.createElement('script')
-          s.src = 'https://api.mapbox.com/mapbox-gl-js/v3.11.0/mapbox-gl.js'; s.async = true
+          s.src = `https://api.mapbox.com/mapbox-gl-js/v${MAPBOX_GL_VERSION}/mapbox-gl.js`; s.async = true
           s.onload = () => resolve(); s.onerror = reject; document.head.appendChild(s)
         })
         await new Promise<void>(r => { const c = () => { if ((window as any).mapboxgl) r(); else setTimeout(c, 50) }; c() })
@@ -676,7 +699,7 @@ export function DeliveryMap({
 
       // ══════════════════════════════════════════════════════════════════════════
       // ULTIMATE MAPBOX PERFORMANCE CONFIG - Based on official Mapbox docs + research
-      // ════════════════════════════════��═════════════════════════════════════════
+      // ════════════════════════════════��════════════════════��════════════════════
       const map = new (mbgl()).Map({
         container: mapContainerRef.current,
         style: 'mapbox://styles/mapbox/standard?optimize=true', // style-optimized vector tiles
@@ -718,6 +741,8 @@ export function DeliveryMap({
             showRoadLabels: true, 
             showPointOfInterestLabels: true, // Show POIs for better navigation
             showTransitLabels: true,
+            showLandmarkIcons: true,
+            showLandmarkIconLabels: true,
             // Road labels now show at all zoom levels for better rider navigation
           } 
         },
@@ -801,6 +826,8 @@ export function DeliveryMap({
         try { map.setConfigProperty('basemap', 'showRoadLabels', true) } catch {}
         try { map.setConfigProperty('basemap', 'showPointOfInterestLabels', true) } catch {}
         try { map.setConfigProperty('basemap', 'showTransitLabels', true) } catch {}
+        try { map.setConfigProperty('basemap', 'showLandmarkIcons', true) } catch {}
+        try { map.setConfigProperty('basemap', 'showLandmarkIconLabels', true) } catch {}
         
         // Enhanced road label visibility for rider navigation in dusk mode
         // Make street names more prominent at all zoom levels
@@ -1720,7 +1747,7 @@ map.on('load', () => {
     // Exchange: no payment needed
     if (salesType === 'exchange') {
       setUpdatingPinId(pin.id); setSelectedPin(null)
-      await updateDeliveryStatusBulk(pin.itemIds, 'delivered', undefined, 'none')
+      await recordMapOutcome(pin.itemIds, { kind: 'delivered', method: 'none' })
       setUpdatingPinId(null)
       if (multiStopNav && navigating) arriveAtStopRef.current()
       router.refresh()
@@ -1730,7 +1757,7 @@ map.on('load', () => {
     // Refund: auto-cash
     if (salesType === 'refund') {
       setUpdatingPinId(pin.id); setSelectedPin(null)
-      await updateDeliveryStatusBulk(pin.itemIds, 'delivered', undefined, 'cash')
+      await recordMapOutcome(pin.itemIds, { kind: 'delivered', method: 'cash' })
       setUpdatingPinId(null)
       if (multiStopNav && navigating) arriveAtStopRef.current()
       router.refresh()
@@ -1745,7 +1772,7 @@ map.on('load', () => {
 
     // Trade-in with no amount
     setUpdatingPinId(pin.id); setSelectedPin(null)
-    await updateDeliveryStatusBulk(pin.itemIds, 'delivered', undefined, 'none')
+    await recordMapOutcome(pin.itemIds, { kind: 'delivered', method: 'none' })
     setUpdatingPinId(null)
     if (multiStopNav && navigating) arriveAtStopRef.current()
     router.refresh()
@@ -1768,7 +1795,8 @@ map.on('load', () => {
     }
 
     setPaymentPopup(null); setUpdatingPinId(pin.id)
-    await updateDeliveryStatusBulk(pin.itemIds, 'delivered', undefined, method, proofUrl)
+    const out = await recordMapOutcome(pin.itemIds, { kind: 'delivered', method: method as 'cash' | 'juice' | 'bank' | 'paid' | 'none', proofUrl })
+    if (out.error) alert(out.error)
     setUpdatingPinId(null); setSelectedPin(null)
     if (multiStopNav && navigating) arriveAtStopRef.current()
     router.refresh()
@@ -1786,7 +1814,8 @@ map.on('load', () => {
     const { pin, method } = mapProofStep
     setMapProofStep(null); setMapProofFile(null); setMapProofPreview(null)
     setUpdatingPinId(pin.id)
-    await updateDeliveryStatusBulk(pin.itemIds, 'delivered', undefined, method, result.url)
+    const out = await recordMapOutcome(pin.itemIds, { kind: 'delivered', method: method as 'cash' | 'juice' | 'bank' | 'paid' | 'none', proofUrl: result.url })
+    if (out.error) alert(out.error)
     setUpdatingPinId(null); setSelectedPin(null)
     if (multiStopNav && navigating) arriveAtStopRef.current()
     router.refresh()
@@ -1801,7 +1830,13 @@ map.on('load', () => {
       }
     }
     setUpdatingPinId(pin.id)
-    await updateDeliveryStatusBulk(pin.itemIds, status, notes)
+    // CMS and NWD go through the Results-page logic (round, attempts, postpone date, region re-route).
+    const out = status === 'cms'
+      ? await recordMapOutcome(pin.itemIds, { kind: 'cms', reason: notes ?? 'CMS' })
+      : status === 'nwd'
+        ? await recordMapOutcome(pin.itemIds, { kind: 'nwd', reason: notes, newLocality: (notes ?? '').match(/Region change: .* → (.+)$/)?.[1]?.trim() ?? null })
+        : await updateDeliveryStatusBulk(pin.itemIds, status, notes)
+    if (out && 'error' in out && out.error) alert(out.error)
     setUpdatingPinId(null); setSelectedPin(null)
     if (autoAdvance && multiStopNav) arriveAtStopRef.current()
     else if (autoAdvance && navigating) stopNavRef.current()
@@ -1818,7 +1853,7 @@ map.on('load', () => {
     }
   }, [calledTwice, handleMapStatusChange])
 
-const confirmCmsReason = useCallback(async (reason: string, extraData?: { newProduct?: string; newRegion?: string }) => {
+const confirmCmsReason = useCallback(async (reason: string, extraData?: { newProduct?: string; newRegion?: string; postponedDate?: string }) => {
   if (!cmsPopup) return
   const { pin } = cmsPopup
   // Check 5-minute rule before processing
@@ -1829,6 +1864,20 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
     return
   }
   setCmsLoading(true)
+
+  // "Postponed" with a day picked is a POSTPONEMENT to that day, not a CMS (owner, 10 Nov).
+  if (extraData?.postponedDate) {
+    setCmsPopup(null)
+    setCmsLoading(false)
+    setUpdatingPinId(pin.id)
+    const out = await recordMapOutcome(pin.itemIds, { kind: 'postpone', date: extraData.postponedDate, reason, newLocality: extraData.newRegion ?? null })
+    if (out && 'error' in out && out.error) alert(out.error)
+    setUpdatingPinId(null); setSelectedPin(null)
+    if (multiStopNav) arriveAtStopRef.current()
+    else if (navigating) stopNavRef.current()
+    router.refresh()
+    return
+  }
   
   // Build full reason with extra data
   let fullReason = reason
@@ -1841,7 +1890,7 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
   setCmsPopup(null)
   setCmsLoading(false)
   await handleMapStatusChange(pin, 'cms', fullReason, true)
-  }, [cmsPopup, handleMapStatusChange])
+  }, [cmsPopup, handleMapStatusChange, router, multiStopNav, navigating])
 
   // Confirm NWD with region info
   const confirmNwd = useCallback(async (keepSameRegion: boolean, newRegion?: string) => {
@@ -2071,23 +2120,19 @@ router.refresh()
   }, [])
   
   // ── Paste location link handler ──
-  const extractCoordsFromLink = useCallback((url: string): { lat: number; lng: number } | null => {
-    const qMatch = url.match(/[?&]q=(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-    if (qMatch) return { lat: parseFloat(qMatch[1]), lng: parseFloat(qMatch[2]) }
-    const atMatch = url.match(/@(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-    if (atMatch) return { lat: parseFloat(atMatch[1]), lng: parseFloat(atMatch[2]) }
-    const dirMatch = url.match(/\/(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-    if (dirMatch) return { lat: parseFloat(dirMatch[1]), lng: parseFloat(dirMatch[2]) }
-    return null
-  }, [])
-
   const handlePasteLocationLink = useCallback(async (pin: DeliveryPin, link: string) => {
-    const coords = extractCoordsFromLink(link.trim())
-    if (!coords) { alert('Could not extract location from that link. Try a Google Maps link.'); return }
     setUpdatingPinId(pin.id)
+    // Short links (maps.app.goo.gl) and named places have no coordinates in the text: the server follows and resolves them.
+    const resolved = await resolveLocationLink(link.trim())
+    if ('error' in resolved) { setUpdatingPinId(null); alert(resolved.error); return }
+    if (resolved.approximate && (pin.pinRecheck || !window.confirm(`This link only names a place (${resolved.label}). Pin the client at the centre of that place? You can move the pin to the house afterwards.`))) {
+      setUpdatingPinId(null)
+      return
+    }
+    const coords = { lat: resolved.lat, lng: resolved.lng }
     const pinLocality = pin.locality // Save the region before updating
     const ids = pin.itemIds?.length ? pin.itemIds : [pin.id]
-    await Promise.all(ids.map(id => updateDeliveryLocation(id, coords.lat, coords.lng, 'shared')))
+    await Promise.all(ids.map(id => updateDeliveryLocation(id, coords.lat, coords.lng, resolved.approximate ? 'approximate' : 'shared')))
     setUpdatingPinId(null); setLocationLinkInput(null); setLocationLinkValue('')
     // Re-open client list with the same region expanded so user can continue with next client
     if (pinLocality) {
@@ -2096,7 +2141,7 @@ router.refresh()
     }
     setShowClientList(true)
     router.refresh()
-  }, [extractCoordsFromLink, router])
+  }, [router])
 
   // ── Optimize route ──
   const optimizeRegionRoute = useCallback(async (regionName: string) => {
@@ -3167,6 +3212,10 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
       map.dragRotate.enable()
       map.touchZoomRotate.enableRotation()
       map.setConfigProperty('basemap', 'show3dObjects', true)
+      // The 3D view shows everything the Standard style offers: buildings with facades, trees and landmark models.
+      for (const option of ['show3dBuildings', 'show3dTrees', 'show3dLandmarks', 'show3dFacades']) {
+        try { map.setConfigProperty('basemap', option, true) } catch {}
+      }
     } else {
       map.touchPitch.disable()
       map.dragRotate.disable()
@@ -3200,6 +3249,10 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
             <button onClick={toggleNightMode}
               className={cn('btn-holo w-11 h-11 flex items-center justify-center transition', nightMode ? 'text-cyan-400' : 'text-white/40 hover:text-cyan-400')}>
               {nightMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button onClick={cycleMapTheme} aria-label={`Map colours: ${mapTheme}. Tap to change`} title={`Map colours: ${mapTheme}`}
+              className={cn('btn-holo w-11 h-11 flex items-center justify-center transition', mapTheme !== 'default' ? 'text-cyan-400' : 'text-white/40 hover:text-cyan-400')}>
+              <Palette className="w-4 h-4" aria-hidden="true" />
             </button>
             <button onClick={() => {
               const map = mapRef.current
@@ -3261,7 +3314,9 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
               </div>
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-bold text-white truncate tracking-wide">{selectedPin.customerName}</p>
-                <p className="text-[11px] text-cyan-400/30 font-mono">{selectedPin.locality} {selectedPin.riderName && `/ ${selectedPin.riderName}`}</p>
+                <p className="text-[11px] text-cyan-400/80 font-mono">{selectedPin.locality} {selectedPin.riderName && `/ ${selectedPin.riderName}`}</p>
+                {selectedPin.addressDetail && <p className="break-words text-xs text-white/90">Address: {selectedPin.addressDetail}</p>}
+                {selectedPin.pinRecheck && <p className="text-xs text-amber-300">Old pin needs rechecking. Use a fresh pin.</p>}
                 {selectedPin.source === 'response' && <p className="text-[9px] text-cyan-400 flex items-center gap-1 mt-0.5 font-mono"><Navigation className="w-2.5 h-2.5" />Exact GPS</p>}
                 {selectedPin.source === 'geocoded' && <p className="text-[9px] text-orange-400 flex items-center gap-1 mt-0.5 font-mono"><MapPin className="w-2.5 h-2.5" />Approximate</p>}
                 {selectedPin.locationFlagged && <p className="text-[9px] text-red-400 font-bold flex items-center gap-1 mt-0.5 animate-pulse text-glow"><Ban className="w-2.5 h-2.5" />Location flagged</p>}

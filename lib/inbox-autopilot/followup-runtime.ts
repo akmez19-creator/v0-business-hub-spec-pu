@@ -15,13 +15,38 @@ export type FollowupConfig = {
   /** Shared with reply autopilot: inbox_autopilot_config.max_daily_replies / inbox_autopilot_daily. */
   maxDaily: number; reservedToday: number; sentToday: number; freeDelivery: boolean
   sentLastHour: number
+  /**
+   * Owner, 15 Oct 2026: "all need AI agent job when on". While the AI agent is
+   * LIVE for the business the ladder runs on the agent's channels with the
+   * agent's caps (0 = unlimited); its own switch and the 30/day reply budget
+   * no longer apply. The own switch still works when the agent is off.
+   */
+  drivenByAgent: boolean
+  channels: { messenger: boolean; whatsapp: boolean }
+}
+
+type AgentDrive = { live: boolean; channels: { messenger: boolean; whatsapp: boolean }; maxPerHour: number; maxPerDay: number }
+async function agentDrive(client: AutopilotDb, code: string): Promise<AgentDrive> {
+  const off: AgentDrive = { live: false, channels: { messenger: true, whatsapp: true }, maxPerHour: 0, maxPerDay: 0 }
+  try {
+    const r = await client.query('SELECT mode,channels,max_per_hour,max_per_day,killed_at FROM public.inbox_ai_agent_config WHERE business=$1', [code])
+    const row = r.rows[0]
+    if (!row || row.mode !== 'live' || row.killed_at) return off
+    const ch = (row.channels ?? {}) as Record<string, unknown>
+    const cap = (v: unknown) => { const n = Number(v); return n > 0 ? n : Number.POSITIVE_INFINITY }
+    return { live: true, channels: { messenger: ch.messenger !== false, whatsapp: ch.whatsapp !== false }, maxPerHour: cap(row.max_per_hour), maxPerDay: cap(row.max_per_day) }
+  } catch {
+    // QA databases without the agent table: the ladder keeps its own switch.
+    return off
+  }
 }
 export type FollowupCandidate = { scope: AutopilotScope; customerName: string | null; decision: LadderDecision; hasOrder: boolean; lastText: string | null }
 export type FollowupRunResult = { businessKey: BusinessKey; enabled: boolean; scanned: number; sent: number; skipped: number; held: number; notes: string[] }
 /** Test seams only: a fake transport can never reach a customer, so the production guard is relaxed when one is supplied. */
 export type FollowupRunDeps = { connect?: () => Promise<AutopilotDb>; send?: (scope: AutopilotScope, text: string) => Promise<string>; draft?: typeof draftFollowup; now?: () => Date }
-export const FOLLOWUP_MAX_SENDS_PER_RUN = 8
-const MAX_CANDIDATES_PER_CHANNEL = 40
+/** Per 5-minute pass; the 100 s time budget is the real ceiling (~3 s per drafted nudge). */
+export const FOLLOWUP_MAX_SENDS_PER_RUN = 40
+const MAX_CANDIDATES_PER_CHANNEL = 120
 const codeOf = (key: BusinessKey) => AUTOPILOT_BUSINESSES[key].code
 const customerOf = (scope: AutopilotScope) => scope.channel === 'messenger' ? scope.psid : scope.waId
 const ownerOf = (scope: AutopilotScope) => scope.channel === 'messenger' ? scope.pageId : scope.phoneNumberId
@@ -35,16 +60,20 @@ async function usingDb<T>(connect: () => Promise<AutopilotDb>, run: (db: Autopil
 export async function followupConfig(key: BusinessKey, db?: AutopilotDb, now = new Date()): Promise<FollowupConfig> {
   const read = async (client: AutopilotDb) => {
     const code = codeOf(key)
-    const [own, shared, daily, hour] = await Promise.all([
+    const [own, shared, daily, hour, agent] = await Promise.all([
       client.query('SELECT enabled,max_per_hour,version,updated_at FROM public.inbox_autopilot_followups_config WHERE business_code=$1', [code]),
       client.query('SELECT max_daily_replies,free_delivery FROM public.inbox_autopilot_config WHERE business_code=$1', [code]),
       client.query('SELECT reserved_count,sent_count FROM public.inbox_autopilot_daily WHERE business_code=$1 AND day=$2', [code, mauritiusDay(now)]),
       client.query("SELECT count(*)::int AS n FROM public.inbox_autopilot_followups WHERE business_code=$1 AND state IN ('sending','sent','unknown') AND created_at>clock_timestamp()-interval '60 minutes'", [code]),
+      agentDrive(client, code),
     ])
     const row = own.rows[0], s = shared.rows[0], d = daily.rows[0]
-    return { businessKey: key, enabled: row?.enabled === true, maxPerHour: Number(row?.max_per_hour ?? 20), version: Number(row?.version ?? 0),
+    return { businessKey: key, enabled: row?.enabled === true || agent.live, version: Number(row?.version ?? 0),
+      maxPerHour: agent.live ? agent.maxPerHour : Number(row?.max_per_hour ?? 20),
+      maxDaily: agent.live ? agent.maxPerDay : Number(s?.max_daily_replies ?? 0),
+      drivenByAgent: agent.live, channels: agent.channels,
       updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
-      maxDaily: Number(s?.max_daily_replies ?? 0), freeDelivery: s?.free_delivery === true,
+      freeDelivery: s?.free_delivery === true,
       reservedToday: Number(d?.reserved_count ?? 0), sentToday: Number(d?.sent_count ?? 0), sentLastHour: Number(hour.rows[0]?.n ?? 0) }
   }
   return db ? read(db) : usingDb(connectInboxDatabase, read)
@@ -92,23 +121,29 @@ async function loadLedger(db: AutopilotDb, key: BusinessKey, scope: AutopilotSco
   return rows.map(r => ({ anchorMessageId: r.anchor_message_id, step: Number(r.step), state: r.state, providerMessageId: r.provider_message_id ?? null }))
 }
 
-/** Chats where the newest stored message is OURS within the ladder horizon and the chat is not paused. */
+/**
+ * Chats where the newest stored message is OURS within the ladder horizon.
+ * `inbox_autopilot_controls.paused` is deliberately NOT consulted: every manual
+ * send route calls `recordHumanTakeover`, so by 15 Oct 2026 ALL 13,000 customers
+ * were "paused" and the ladder never had a candidate (ledger empty since
+ * September). That flag means "a human answered", which is exactly the
+ * message the ladder follows up on. The customer replying or an order in
+ * Deliveries are the stops; the writer refuses closed conversations.
+ */
 async function scanChats(db: AutopilotDb, key: BusinessKey, now: Date): Promise<Array<{ scope: AutopilotScope; customerName: string | null }>> {
-  const b = businessOf(key), code = b.code
+  const b = businessOf(key)
   const [messenger, whatsapp] = await Promise.all([
     db.query(`SELECT c.psid,c.customer_name FROM public.messenger_conversations c
       JOIN LATERAL (SELECT direction,created_at FROM public.messenger_messages WHERE page_id=c.page_id AND psid=c.psid ORDER BY created_at DESC,mid DESC LIMIT 1) m ON true
-      WHERE c.page_id=$1 AND m.direction='out' AND m.created_at>$3::timestamptz-interval '34 hours' AND m.created_at<=$3::timestamptz
-      AND EXISTS(SELECT 1 FROM public.messenger_messages i WHERE i.page_id=c.page_id AND i.psid=c.psid AND i.direction='in' AND i.created_at>$3::timestamptz-interval '24 hours')
-      AND NOT EXISTS(SELECT 1 FROM public.inbox_autopilot_controls t WHERE t.business_code=$2 AND t.channel='messenger' AND t.owner_id=$1 AND t.customer_id=c.psid AND t.paused)
-      ORDER BY m.created_at DESC LIMIT ${MAX_CANDIDATES_PER_CHANNEL}`, [b.pageId, code, now.toISOString()]),
+      WHERE c.page_id=$1 AND m.direction='out' AND m.created_at>$2::timestamptz-interval '34 hours' AND m.created_at<=$2::timestamptz
+      AND EXISTS(SELECT 1 FROM public.messenger_messages i WHERE i.page_id=c.page_id AND i.psid=c.psid AND i.direction='in' AND i.created_at>$2::timestamptz-interval '24 hours')
+      ORDER BY m.created_at DESC LIMIT ${MAX_CANDIDATES_PER_CHANNEL}`, [b.pageId, now.toISOString()]),
     db.query(`WITH u AS (
-        SELECT wa_id,direction,created_at AS at,id FROM public.whatsapp_messages WHERE phone_number_id=$1 AND type<>'external' AND COALESCE(raw->>'imported','false')<>'true' AND created_at>$3::timestamptz-interval '40 hours'
+        SELECT wa_id,direction,created_at AS at,id FROM public.whatsapp_messages WHERE phone_number_id=$1 AND type<>'external' AND COALESCE(raw->>'imported','false')<>'true' AND created_at>$2::timestamptz-interval '40 hours'
       ), latest AS (SELECT DISTINCT ON (wa_id) wa_id,direction,at FROM u ORDER BY wa_id,at DESC,id DESC)
       SELECT l.wa_id,l.at,c.profile_name FROM latest l LEFT JOIN public.whatsapp_conversations c ON c.phone_number_id=$1 AND c.wa_id=l.wa_id
-      WHERE l.direction='out' AND l.at>$3::timestamptz-interval '34 hours' AND l.wa_id ~ '^[0-9]{5,20}$'
-      AND NOT EXISTS(SELECT 1 FROM public.inbox_autopilot_controls t WHERE t.business_code=$2 AND t.channel='whatsapp' AND t.owner_id=$1 AND t.customer_id=l.wa_id AND t.paused)
-      ORDER BY l.at DESC LIMIT ${MAX_CANDIDATES_PER_CHANNEL}`, [b.phoneNumberId, code, now.toISOString()]),
+      WHERE l.direction='out' AND l.at>$2::timestamptz-interval '34 hours' AND l.wa_id ~ '^[0-9]{5,20}$'
+      ORDER BY l.at DESC LIMIT ${MAX_CANDIDATES_PER_CHANNEL}`, [b.phoneNumberId, now.toISOString()]),
   ])
   const out: Array<{ scope: AutopilotScope; customerName: string | null }> = []
   for (const r of messenger.rows) out.push({ scope: { businessKey: key, channel: 'messenger', pageId: b.pageId, psid: r.psid }, customerName: r.customer_name ?? null })
@@ -164,6 +199,11 @@ async function reserveBudget(db: AutopilotDb, key: BusinessKey, maxDaily: number
   const code = codeOf(key), day = mauritiusDay(now)
   if (maxDaily <= 0) return false
   await db.query('INSERT INTO public.inbox_autopilot_daily(business_code,day) VALUES($1,$2) ON CONFLICT DO NOTHING', [code, day])
+  if (!Number.isFinite(maxDaily)) {
+    // Unlimited (AI agent cap 0): count it, never refuse it.
+    await db.query('UPDATE public.inbox_autopilot_daily SET reserved_count=reserved_count+1 WHERE business_code=$1 AND day=$2', [code, day])
+    return true
+  }
   const r = await db.query('UPDATE public.inbox_autopilot_daily SET reserved_count=reserved_count+1 WHERE business_code=$1 AND day=$2 AND reserved_count<$3 AND sent_count<$3 RETURNING reserved_count', [code, day, maxDaily])
   return r.rows.length === 1
 }
@@ -213,10 +253,21 @@ export async function runFollowups(key: BusinessKey, deps: FollowupRunDeps = {})
       for (const chat of chats) {
         if (Date.now() - started > 100_000) { result.notes.push('time_budget'); break }
         if (result.sent >= FOLLOWUP_MAX_SENDS_PER_RUN) { result.notes.push('per_run_cap'); break }
+        if (!config.channels[chat.scope.channel]) continue
         const { decision, messages } = await evaluate(db, key, chat, now)
         if (decision.action !== 'send') continue
         const { anchor, step } = decision
         for (const lower of decision.skipLower) if (await record(db, key, chat.scope, anchor, lower, 'skipped', 'backfill_lower_step', decision.dueAt, null)) result.skipped++
+        // WhatsApp refuses free text once the customer has been silent 24 h
+        // (#131047): the 1-day step can never be delivered, so it is recorded
+        // as such without a draft, and the lead goes to the inbox "To call" list.
+        if (chat.scope.channel === 'whatsapp') {
+          const lastInbound = messages.filter((m) => m.direction === 'in').at(-1)?.at
+          if (!lastInbound || now.getTime() - Date.parse(lastInbound) > 24 * 60 * 60 * 1000) {
+            if (await record(db, key, chat.scope, anchor, step, 'skipped', 'outside_window', decision.dueAt, null)) result.skipped++
+            continue
+          }
+        }
         if (hourly >= config.maxPerHour) { result.notes.push('hourly_cap'); break }
         // Budget before the model: no draft for a message we could not send anyway.
         if (!(await reserveBudget(db, key, config.maxDaily, now))) { result.notes.push('daily_cap'); break }
