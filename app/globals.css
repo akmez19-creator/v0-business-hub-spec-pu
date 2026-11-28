@@ -544,6 +544,16 @@ body:has(.local-order-print) {
   }
 }
 
+/* TV wall "ending zone": a running ad with <= 2 days left. Slow breathing of
+   the red fill so it reads as alive on a wall screen without flashing. */
+@keyframes pulse-slow {
+  0%, 100% { background-color: rgba(220, 38, 38, 0.22); }
+  50% { background-color: rgba(220, 38, 38, 0.42); }
+}
+.animate-pulse-slow {
+  animation: pulse-slow 2.4s ease-in-out infinite;
+}
+
 .shimmer {
   position: relative;
   overflow: hidden;
@@ -1044,6 +1054,320 @@ body:has(.local-order-print) {
 
 @media (prefers-reduced-motion: reduce) {
   .shop-rise {
+    animation: none;
+  }
+}
+
+/* ==========================================================================
+   TV WALL CAT 2.0 - motion system
+   Everything is slow and deliberate: a cat on a TV should read from across
+   the room, never flicker. Idle moves are long (3-6 s), on-duty moves are
+   firmer but still unhurried. The wrapper strolls; the inner element plays
+   the move; props (balls, Zzz) have their own timelines.
+   ========================================================================== */
+
+/* ---- the stroll: the wrapper only slides along the bottom edge, so the
+   comms terminal beside the cat never mirrors. The cat itself turns to face
+   the way it walks (cat-face flips in step with the stroll; the count badge
+   flips back so it stays readable). On duty: same route, a touch quicker. */
+@keyframes cat-wander {
+  0%   { transform: translateX(2vw); }
+  44%  { transform: translateX(72vw); }
+  50%  { transform: translateX(74vw); }
+  94%  { transform: translateX(4vw); }
+  100% { transform: translateX(2vw); }
+}
+@keyframes cat-face-turn {
+  0%, 44%  { transform: scaleX(1); }
+  50%, 94% { transform: scaleX(-1); }
+  100%     { transform: scaleX(1); }
+}
+@keyframes cat-badge-unturn {
+  0%, 44%  { transform: scaleX(1); }
+  50%, 94% { transform: scaleX(-1); }
+  100%     { transform: scaleX(1); }
+}
+.cat-wander      { animation: cat-wander 150s linear infinite; }
+.cat-wander-duty { animation: cat-wander 110s linear infinite; }
+.cat-face, .cat-face-duty { position: relative; }
+.cat-face      { animation: cat-face-turn 150s linear infinite; }
+.cat-face-duty { animation: cat-face-turn 110s linear infinite; }
+.cat-wander .cat-badge-upright      { animation: cat-badge-unturn 150s linear infinite; }
+.cat-wander-duty .cat-badge-upright { animation: cat-badge-unturn 110s linear infinite; }
+
+/* ---- the ambient glow: a soft breathing halo in the mood colour */
+.cat-face::before, .cat-face-duty::before {
+  content: '';
+  position: absolute;
+  left: 50%; bottom: 0.25rem;
+  width: 9rem; height: 9rem;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 70%, rgba(34, 211, 238, 0.22), transparent 62%);
+  animation: cat-halo 5.2s ease-in-out infinite;
+}
+.cat-face-duty::before {
+  background: radial-gradient(circle at 50% 70%, rgba(239, 68, 68, 0.26), transparent 62%);
+  animation-duration: 2.6s;
+}
+@keyframes cat-halo {
+  0%, 100% { opacity: 0.55; transform: translateX(-50%) scale(0.92); }
+  50%      { opacity: 1;    transform: translateX(-50%) scale(1.06); }
+}
+
+/* ---- idle playlist (4.5 s per mode): slow, soft easing ---------------- */
+@keyframes cat-bob {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  50%      { transform: translateY(-5px) rotate(-1deg); }
+}
+.cat-anim-bob { animation: cat-bob 4.4s ease-in-out infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-slowblink {
+  0%, 38%, 100% { filter: brightness(1); }
+  46%, 54%      { filter: brightness(0.72) saturate(0.8); }
+}
+.cat-anim-slowblink { animation: cat-slowblink 4.4s ease-in-out infinite; }
+
+@keyframes cat-bat {
+  0%, 100% { transform: rotate(0) translateX(0); }
+  30%      { transform: rotate(-6deg) translateX(-4px); }
+  45%      { transform: rotate(4deg) translateX(6px); }
+  60%      { transform: rotate(-2deg) translateX(1px); }
+}
+.cat-anim-bat { animation: cat-bat 2.2s cubic-bezier(0.45, 0, 0.2, 1) infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-groom {
+  0%, 100% { transform: rotate(0) translateY(0); }
+  20%, 60% { transform: rotate(9deg) translateY(5px); }
+  40%, 80% { transform: rotate(7deg) translateY(2px); }
+}
+.cat-anim-groom { animation: cat-groom 4.4s ease-in-out infinite; transform-origin: 50% 85%; }
+
+@keyframes cat-tilt {
+  0%, 100% { transform: rotate(0); }
+  35%, 65% { transform: rotate(-11deg); }
+}
+.cat-anim-tilt { animation: cat-tilt 4.4s cubic-bezier(0.65, 0, 0.35, 1) infinite; transform-origin: 50% 80%; }
+
+@keyframes cat-earflick {
+  0%, 70%, 100% { transform: rotate(0) scaleY(1); }
+  74%           { transform: rotate(2deg) scaleY(0.985); }
+  78%           { transform: rotate(-2deg) scaleY(1); }
+  82%           { transform: rotate(1deg); }
+}
+.cat-anim-earflick { animation: cat-earflick 4.4s ease-in-out infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-bounce {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  18%      { transform: translateY(0) scale(1.04, 0.95); }
+  45%      { transform: translateY(-16px) scale(0.98, 1.03); }
+  72%      { transform: translateY(0) scale(1.03, 0.97); }
+}
+.cat-anim-bounce { animation: cat-bounce 2.2s cubic-bezier(0.37, 0, 0.63, 1) infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-tailchase {
+  0%   { transform: rotate(0); }
+  100% { transform: rotate(360deg); }
+}
+.cat-anim-tailchase { animation: cat-tailchase 4.4s cubic-bezier(0.45, 0, 0.55, 1) infinite; transform-origin: 50% 72%; }
+
+@keyframes cat-stalk {
+  0%, 100% { transform: translateX(0) scaleY(1); }
+  30%      { transform: translateX(-6px) scaleY(0.9); }
+  60%      { transform: translateX(8px) scaleY(0.88); }
+}
+.cat-anim-stalk { animation: cat-stalk 4.4s ease-in-out infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-juggle {
+  0%, 100% { transform: rotate(0) translateY(0); }
+  25%      { transform: rotate(-3deg) translateY(-2px); }
+  75%      { transform: rotate(3deg) translateY(-2px); }
+}
+.cat-anim-juggle { animation: cat-juggle 1s ease-in-out infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-stretch {
+  0%, 100% { transform: scale(1, 1); }
+  40%, 60% { transform: scale(1.12, 0.9) translateY(4px); }
+}
+.cat-anim-stretch { animation: cat-stretch 4.4s cubic-bezier(0.65, 0, 0.35, 1) infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-knead {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  25%      { transform: translateY(2px) rotate(-1.5deg); }
+  75%      { transform: translateY(2px) rotate(1.5deg); }
+}
+.cat-anim-knead { animation: cat-knead 1.4s ease-in-out infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-pounce {
+  0%, 100% { transform: translate(0, 0) scaleY(1); }
+  30%      { transform: translate(-4px, 4px) scaleY(0.88); }
+  55%      { transform: translate(18px, -14px) scaleY(1.04); }
+  70%      { transform: translate(22px, 0) scaleY(0.96); }
+}
+.cat-anim-pounce { animation: cat-pounce 4.4s cubic-bezier(0.4, 0, 0.2, 1) infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-wiggle {
+  0%, 100% { transform: rotate(0); }
+  20%      { transform: rotate(-4deg); }
+  40%      { transform: rotate(4deg); }
+  60%      { transform: rotate(-3deg); }
+  80%      { transform: rotate(3deg); }
+}
+.cat-anim-wiggle { animation: cat-wiggle 4.4s ease-in-out infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-snooze {
+  0%, 100% { transform: translateY(2px) scale(1, 0.98); filter: brightness(0.82); }
+  50%      { transform: translateY(0) scale(1, 1);       filter: brightness(0.9); }
+}
+.cat-anim-snooze { animation: cat-snooze 4.4s ease-in-out infinite; transform-origin: 50% 100%; }
+
+/* ---- on-duty playlist (3.2 s per mode): firmer, still unhurried --------- */
+@keyframes cat-alarm {
+  0%, 100% { transform: translateY(0); }
+  20%      { transform: translateY(-10px); }
+  35%      { transform: translateY(0); }
+  50%      { transform: translateY(-6px); }
+  62%      { transform: translateY(0); }
+}
+.cat-anim-alarm { animation: cat-alarm 1.6s cubic-bezier(0.37, 0, 0.63, 1) infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-pointdown {
+  0%, 100% { transform: rotate(0) translateY(0); }
+  40%, 60% { transform: rotate(14deg) translateY(6px); }
+}
+.cat-anim-pointdown { animation: cat-pointdown 3.2s cubic-bezier(0.65, 0, 0.35, 1) infinite; transform-origin: 50% 90%; }
+
+@keyframes cat-pace {
+  0%, 100% { transform: translateX(0) scaleX(1); }
+  45%      { transform: translateX(14px) scaleX(1); }
+  50%      { transform: translateX(14px) scaleX(-1); }
+  95%      { transform: translateX(0) scaleX(-1); }
+}
+.cat-anim-pace { animation: cat-pace 3.2s ease-in-out infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-crouch {
+  0%, 100% { transform: scaleY(1); }
+  30%, 80% { transform: scaleY(0.86) translateY(2px); }
+}
+.cat-anim-crouch { animation: cat-crouch 3.2s ease-in-out infinite; transform-origin: 50% 100%; }
+
+@keyframes cat-headshake {
+  0%, 100% { transform: rotate(0); }
+  20%      { transform: rotate(-7deg); }
+  40%      { transform: rotate(7deg); }
+  60%      { transform: rotate(-5deg); }
+  80%      { transform: rotate(5deg); }
+}
+.cat-anim-headshake { animation: cat-headshake 2.4s ease-in-out infinite; transform-origin: 50% 80%; }
+
+/* ---- visor sweep: a light bar sliding across the visor ----------------- */
+@keyframes cat-blink-bar {
+  0%        { transform: translateX(0); opacity: 0; }
+  10%, 70%  { opacity: 1; }
+  80%, 100% { transform: translateX(200%); opacity: 0; }
+}
+.cat-blink-bar      { animation: cat-blink-bar 4.4s ease-in-out infinite; }
+.cat-blink-bar-duty { animation: cat-blink-bar 2.2s ease-in-out infinite; }
+
+/* ---- siren ring while on duty ----------------------------------------- */
+@keyframes cat-siren {
+  0%   { transform: translateX(-50%) scale(0.6); opacity: 0.9; }
+  100% { transform: translateX(-50%) scale(2.4); opacity: 0; }
+}
+.cat-siren { animation: cat-siren 2s ease-out infinite; }
+
+/* ---- ground shadow breathes with the body ----------------------------- */
+@keyframes cat-shadow {
+  0%, 100% { transform: scaleX(1); opacity: 0.8; }
+  50%      { transform: scaleX(0.84); opacity: 0.5; }
+}
+.cat-shadow { animation: cat-shadow 4.4s ease-in-out infinite; }
+
+/* ---- play balls --------------------------------------------------------- */
+@keyframes cat-ball-roll {
+  0%   { transform: translateX(-36px) rotate(0); opacity: 0; }
+  15%  { opacity: 1; }
+  50%  { transform: translateX(36px) rotate(540deg); }
+  85%  { opacity: 1; }
+  100% { transform: translateX(118px) rotate(1080deg); opacity: 0; }
+}
+.cat-ball-roll { animation: cat-ball-roll 2.2s cubic-bezier(0.3, 0, 0.7, 1) infinite; }
+
+@keyframes cat-ball-bounce {
+  0%, 100% { transform: translateY(0) scale(1.1, 0.9); }
+  45%      { transform: translateY(-46px) scale(0.95, 1.05); }
+}
+.cat-ball-bounce { animation: cat-ball-bounce 2.2s cubic-bezier(0.37, 0, 0.63, 1) infinite; }
+
+@keyframes cat-ball-flee {
+  0%, 30% { transform: translate(0, 0); opacity: 1; }
+  60%     { transform: translate(60px, -6px); opacity: 1; }
+  80%     { transform: translate(96px, 0); opacity: 0; }
+  100%    { transform: translate(0, 0); opacity: 0; }
+}
+.cat-ball-flee { animation: cat-ball-flee 4.4s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+
+@keyframes cat-ball-juggle {
+  0%   { transform: translate(-28px, 0); }
+  25%  { transform: translate(0, -46px); }
+  50%  { transform: translate(28px, 0); }
+  75%  { transform: translate(0, -14px); }
+  100% { transform: translate(-28px, 0); }
+}
+.cat-ball-juggle { animation: cat-ball-juggle 1s linear infinite; }
+.cat-ball { will-change: transform; }
+
+/* ---- snooze letters drift up and fade --------------------------------- */
+@keyframes cat-zzz {
+  0%   { transform: translate(0, 0) scale(0.7); opacity: 0; }
+  20%  { opacity: 1; }
+  100% { transform: translate(14px, -30px) scale(1.2); opacity: 0; }
+}
+.cat-zzz { animation: cat-zzz 2.4s ease-out infinite; }
+
+/* ---- comms terminal: typewriter per line, shake with the alarm -------- */
+@keyframes comms-type {
+  from { clip-path: inset(0 100% 0 0); }
+  to   { clip-path: inset(0 0 0 0); }
+}
+/* a whole sentence (~100 chars) types in 2.4 s so it is readable, not a blur */
+.comms-type { animation: comms-type 2.4s steps(60, end) both; }
+
+@keyframes comms-shake {
+  0%, 100% { transform: translateX(0); }
+  20%      { transform: translateX(-2px); }
+  40%      { transform: translateX(2px); }
+  60%      { transform: translateX(-1px); }
+  80%      { transform: translateX(1px); }
+}
+.comms-shake { animation: comms-shake 0.5s ease-in-out 3; }
+
+/* ---- the briefing overlay: a slow rise, then lines fade in one by one -- */
+@keyframes guide-enter {
+  from { opacity: 0; transform: translateY(18px) scale(0.985); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.guide-enter { animation: guide-enter 0.7s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+@keyframes guide-line {
+  from { opacity: 0; transform: translateX(-8px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+.guide-line { animation: guide-line 0.6s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+@keyframes guide-cat {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-6px); }
+}
+.guide-cat { animation: guide-cat 5s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-wander, .cat-wander-duty, .cat-face, .cat-face-duty, .cat-badge-upright,
+  [class*='cat-anim-'], .cat-blink-bar, .cat-blink-bar-duty, .cat-siren, .cat-shadow,
+  .cat-ball-roll, .cat-ball-bounce, .cat-ball-flee, .cat-ball-juggle, .cat-zzz,
+  .comms-type, .comms-shake, .guide-enter, .guide-line, .guide-cat,
+  .cat-face::before, .cat-face-duty::before {
     animation: none;
   }
 }

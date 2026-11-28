@@ -21,7 +21,13 @@
  * answer when the thread genuinely names nothing.
  */
 
-export interface PromptProduct { name: string }
+/**
+ * `aliases` are the other names the item goes by (product_aliases: ad names,
+ * old names, what customers type - "Arm Sleeves", "Mini Fer à Repasser"). A
+ * thread naming an alias in full brings the product in exactly as naming it
+ * would; the model is still shown, and must copy, the catalogue name.
+ */
+export interface PromptProduct { name: string; aliases?: string[] }
 
 const MAX_PROMPT_PRODUCTS = 40
 /** Words too common across the catalogue to select an item on their own. */
@@ -63,6 +69,55 @@ function sameWord(a: string, b: string): boolean {
   return edits + (a.length - i) + (b.length - j) <= 1
 }
 
+/**
+ * The one catalogue product a shared reel's caption is selling, or null.
+ *
+ * Deliberately stricter than the shortlist: this OVERRIDES the clicked ad, so a
+ * near-miss would pitch the wrong item with full confidence - worse than the
+ * stale hint it replaces. A product only wins when EVERY distinctive word of
+ * its name appears in the caption, so "Visual Ear Cleaner" needs both "visual"
+ * and "cleaner", and marketing prose mentioning "cleaning" alone matches
+ * nothing. Ties return null: two equally-named products means we do not know.
+ *
+ * Only the caption's HEADLINE is read - its first line, or the first 120
+ * characters. MEASURED and this is not a detail: against the whole caption the
+ * real "VISUAL EAR CLEANER - SEE BEFORE YOU CLEAN!" reel matched *Sticky
+ * Cleaning Gel*, because a few hundred words of sales prose contain every word
+ * of some unrelated product by chance. These ads all name the product on line
+ * one and then sell it, so the headline carries the signal and the body is
+ * noise.
+ */
+export function productNamedIn<T extends PromptProduct>(catalogue: T[], caption: string): T | null {
+  const headline = (caption.split('\n').map((l) => l.trim()).find(Boolean) ?? '').slice(0, 120)
+  const said = new Set(normaliseWords(headline))
+  if (!said.size) return null
+
+  const entries = catalogue.map((p) => ({ p, words: normaliseWords(p.name) })).filter((e) => e.words.length)
+  const freq = new Map<string, number>()
+  for (const e of entries) for (const w of new Set(e.words)) freq.set(w, (freq.get(w) ?? 0) + 1)
+
+  const hits: Array<{ p: T; score: number }> = []
+  for (const { p, words } of entries) {
+    const unique = [...new Set(words)]
+    // TWO words minimum. Generic-word stripping can reduce a name to a single
+    // weak token - "Stainless Steel Clean Wax" becomes just "clean" - and that
+    // lone word then matches any headline containing it: MEASURED, it claimed
+    // the "VISUAL EAR CLEANER ... SEE BEFORE YOU CLEAN" reel. One word is never
+    // enough evidence to overrule the ad the customer actually clicked.
+    if (unique.length < 2) continue
+    // Every word of the name must be present - no partial credit.
+    if (!unique.every((w) => [...said].some((s) => sameWord(s, w)))) continue
+    // At least one word must be distinctive, or "Cleaner" alone would win.
+    if (!unique.some((w) => (freq.get(w) ?? 0) <= 8)) continue
+    hits.push({ p, score: unique.length })
+  }
+  if (!hits.length) return null
+  // The most specific name wins: "Visual Ear Cleaner" over "Ear Cleaner".
+  hits.sort((a, b) => b.score - a.score || a.p.name.localeCompare(b.p.name))
+  if (hits.length > 1 && hits[0].score === hits[1].score) return null
+  return hits[0].p
+}
+
 export function shortlistForPrompt<T extends PromptProduct>(input: {
   catalogue: T[]
   productHint?: string | null
@@ -70,7 +125,11 @@ export function shortlistForPrompt<T extends PromptProduct>(input: {
   transcript: string
   orderProductNames?: Array<string | null | undefined>
 }): T[] {
-  const entries = input.catalogue.map((p) => ({ p, words: normaliseWords(p.name) }))
+  const entries = input.catalogue.map((p) => ({
+    p,
+    words: normaliseWords(p.name),
+    aliasWords: (p.aliases ?? []).map(normaliseWords).filter((w) => w.length),
+  }))
 
   // Word frequency across the catalogue: a word on <= 8 products is distinctive
   // enough to pick items by itself; "cleaner" (dozens) needs a second word.
@@ -84,17 +143,20 @@ export function shortlistForPrompt<T extends PromptProduct>(input: {
     ...normaliseWords(input.adName ?? ''),
     ...(input.orderProductNames ?? []).flatMap((n) => normaliseWords(n ?? '')),
   ])
+  const saidAll = (ws: string[]) => ws.every((w) => [...said].some((s) => sameWord(s, w)))
 
   const scored: Array<{ p: T; score: number }> = []
-  for (const { p, words } of entries) {
+  for (const { p, words, aliasWords } of entries) {
     let score = 0
     const hitSaid = words.filter((w) => [...said].some((s) => sameWord(s, w)))
     const hitAnchor = words.filter((w) => [...anchors].some((a) => sameWord(a, w)))
     if (input.productHint && normaliseWords(input.productHint).join(' ') === words.join(' ')) score += 100
     if (hitAnchor.length >= 2 || hitAnchor.some(distinctive)) score += 20 + hitAnchor.length * 5
     if (hitSaid.length >= 2 || hitSaid.some(distinctive)) score += 10 + hitSaid.length * 5
-    // A product fully named in the thread beats one sharing a single word.
-    if (words.length && hitSaid.length === words.length) score += 30
+    // A product fully named in the thread beats one sharing a single word -
+    // by its catalogue name or by any of its other names ("mini irom").
+    const namedInFull = (words.length && hitSaid.length === words.length) || aliasWords.some(saidAll)
+    if (namedInFull) score += 30 + (hitSaid.length ? 0 : 10)
     if (score) scored.push({ p, score })
   }
   scored.sort((a, b) => b.score - a.score || a.p.name.localeCompare(b.p.name))

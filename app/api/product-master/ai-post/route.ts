@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { openaiDirect } from '@/lib/ai/openai-direct'
 import { generateText } from 'ai'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
@@ -7,7 +8,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server'
 // Gemini directly via GOOGLE_AI_API_KEY so post generation never goes down.
 async function generateCopy(system: string, prompt: string): Promise<string> {
   try {
-    const { text } = await generateText({ model: 'openai/gpt-5.4-mini', system, prompt })
+    const { text } = await generateText({ model: openaiDirect('gpt-5.4-mini'), system, prompt })
     return text
   } catch (gatewayError) {
     const googleKey = process.env.GOOGLE_AI_API_KEY

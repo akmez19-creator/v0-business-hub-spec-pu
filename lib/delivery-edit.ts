@@ -49,7 +49,15 @@ export function readDeliveryEditSnapshot(value: unknown): DeliveryEditSnapshot {
 }
 
 export function deliveryEditForm(snapshot: DeliveryEditSnapshot): DeliveryEditForm {
-  return Object.fromEntries(deliveryEditFields.map(key => [key, snapshot[key] === null ? '' : String(snapshot[key])])) as DeliveryEditForm
+  const form = Object.fromEntries(deliveryEditFields.map(key => [key, snapshot[key] === null ? '' : String(snapshot[key])])) as DeliveryEditForm
+  // The box shows the day the order is DUE (rescheduled_to wins over the day it first went out).
+  form.delivery_date = snapshot.rescheduled_to ?? snapshot.delivery_date ?? ''
+  return form
+}
+
+/** The order already went out or was moved once: a new day is a POSTPONEMENT (rescheduled_to), the load day stays. */
+export function dateMovesAsReschedule(snapshot: DeliveryEditSnapshot): boolean {
+  return snapshot.stock_out === true || !!snapshot.van_confirmed_by || !!snapshot.rescheduled_to || !!snapshot.reschedule_requested_to
 }
 
 /** Compare against the displayed original first: untouched whitespace/nulls never become writes. */
@@ -64,9 +72,9 @@ export function deliveryDirtyPatch(snapshot: DeliveryEditSnapshot, form: Deliver
   return validateDeliveryEditPatch(patch, snapshot)
 }
 
+/** Any OPEN order can have its day moved from here (owner, 9 Nov: 'cannot change the delivery date' on a Monday with no deliveries). */
 export function canCorrectDeliveryDate(snapshot: DeliveryEditSnapshot): boolean {
-  return ['pending', 'assigned'].includes(snapshot.status) && snapshot.stock_out !== true &&
-    !snapshot.van_confirmed_by && !snapshot.rescheduled_to && !snapshot.reschedule_requested_to
+  return ['pending', 'assigned'].includes(snapshot.status)
 }
 
 export function validateDeliveryEditPatch(value: unknown, snapshot: DeliveryEditSnapshot): DeliveryEditPatch {
@@ -83,10 +91,10 @@ export function validateDeliveryEditPatch(value: unknown, snapshot: DeliveryEdit
     }
     if (!(val === null || typeof val === 'string')) throw new Error('Invalid delivery field value.')
     const normalized = typeof val === 'string' ? val.trim() || null : null
-    if (normalized === snapshot[key as Exclude<DeliveryEditField, 'qty'>]) continue
+    if (key === 'delivery_date' ? normalized === (snapshot.rescheduled_to ?? snapshot.delivery_date) : normalized === snapshot[key as Exclude<DeliveryEditField, 'qty'>]) continue
     if (key === 'delivery_date') {
       if (!isDateOnly(normalized)) throw new Error('Choose a valid delivery date.')
-      if (!canCorrectDeliveryDate(snapshot)) throw new Error('This order has dispatch or reschedule activity. Use the existing reschedule workflow.')
+      if (!canCorrectDeliveryDate(snapshot)) throw new Error('Only a pending or assigned order can have its delivery day moved.')
     }
     if (key === 'contact_1' && !normalized) throw new Error('Primary contact cannot be cleared here.')
     patch[key as Exclude<DeliveryEditField, 'qty'>] = normalized

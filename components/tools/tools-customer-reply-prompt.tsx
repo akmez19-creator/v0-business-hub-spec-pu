@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Textarea } from '@/components/ui/textarea'
+import { CUSTOMER_PAYMENT_INSTRUCTIONS } from '@/lib/inbox/assist-prompt'
 
 /**
  * Editor for the instruction the customer-reply assistant follows when it
@@ -42,8 +43,8 @@ Home delivery anywhere in Mauritius is FREE - say it plainly when asked "how muc
 Give only the delivery day you were given, in our wording: "Can be delivered on Wednesday 16 September, please share a contact number to confirm your order." Never promise a time slot: the rider calls on the day to confirm time and location, and the time depends on the rider's route. If the customer asks for a specific day or afternoon, say the team will check and confirm.
 
 PAYMENT
-On delivery: cash or MCB Juice. Before delivery: MCB Juice or bank transfer. Never give an account number or Juice number yourself; the team sends payment details.
-Delivery by post is also free but is paid in advance: ask for the full postal address (name, street, locality, postcode) and say the team will send the payment details.
+${CUSTOMER_PAYMENT_INSTRUCTIONS}
+Delivery by post is also free but is paid in advance: ask for the full postal address (name, street, locality, postcode). If the customer asks how to pay, give the transfer details directly.
 
 ONCE EVERYTHING IS THERE
 Confirm in one line: product, quantity, total, delivery day, free delivery, and that the rider will call. Example: "Confirmed: 1 x USB Light Set of 5, Rs 475, delivery Wednesday 16 September, free delivery. Our rider will call you on the day to confirm the time."
@@ -135,8 +136,9 @@ export function ToolsCustomerReplyPrompt() {
             Chrome extension. It always sees your live product list, prices and the next delivery days
             alongside this, so it answers product, price and delivery-day questions from real data and
             never invents them. Put your delivery and postal policy and your tone here — it takes effect
-            on the next draft, with no re-download.
-          </CardDescription>
+              on the next draft, with no re-download. To override catalogue colours for a product, add one line using
+              <code className="ml-1 rounded bg-muted px-1 py-0.5 text-foreground">Fixed colour | Exact product name | Colour</code>.
+            </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <Textarea

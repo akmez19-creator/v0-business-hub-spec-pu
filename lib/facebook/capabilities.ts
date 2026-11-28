@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import { FbGraphError, fbGet } from './graph'
+import { sharedLookup } from './shared-cache'
 
 /**
  * What the CURRENT token can actually do, read from Facebook rather than
@@ -90,24 +92,25 @@ function allChannels(scopes: string[]): Record<ChannelId, ChannelState> {
 }
 
 /**
- * Inspect the token via debug_token. Cached for 5 minutes: scopes only change
- * when the env var is replaced, and this is called by every channel.
+ * Inspect the token via debug_token. Scopes only change when the env var is
+ * replaced (which changes the cache key), so one answer serves every server
+ * instance for an hour. It used to be remembered per instance for 5 minutes:
+ * every open Lead Desk tab asks, and Meta counted 414 of these on 15 Nov.
  */
 export async function getCapabilities(token: string): Promise<TokenCapabilities> {
   const enc = encodeURIComponent(token)
   try {
-    const json = await fbGet<{
-      data?: { is_valid?: boolean; scopes?: string[]; expires_at?: number }
-    }>(`${GRAPH}/debug_token?input_token=${enc}&access_token=${enc}`, { cacheTtl: 5 * 60 * 1000 })
-
-    const data = json.data ?? {}
-    const scopes = data.scopes ?? []
-    return {
-      valid: data.is_valid !== false,
-      scopes,
-      expiresAt: data.expires_at ?? null,
-      channels: allChannels(scopes),
-    }
+    const data = await sharedLookup(
+      ['facebook-token-capabilities-v1', createHash('sha256').update(token).digest('hex')],
+      60 * 60,
+      async () => {
+        const json = await fbGet<{
+          data?: { is_valid?: boolean; scopes?: string[]; expires_at?: number }
+        }>(`${GRAPH}/debug_token?input_token=${enc}&access_token=${enc}`, { cacheTtl: 0, timeoutMs: 10_000 })
+        return { valid: json.data?.is_valid !== false, scopes: json.data?.scopes ?? [], expiresAt: json.data?.expires_at ?? null }
+      },
+    )
+    return { ...data, channels: allChannels(data.scopes) }
   } catch (e) {
     // Throttling is not a verdict about the token. Swallowing it here would
     // report every channel as missing its scopes and send the user off to

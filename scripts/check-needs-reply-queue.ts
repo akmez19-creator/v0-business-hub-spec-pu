@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { fromMessenger, fromWhatsApp } from '../lib/inbox/unified'
 import { clientSilentWithin, isAwaitingCustomer, isClosed, isWaitingOnUs, needsReplyWithin, newestConversations, NEEDS_REPLY_WINDOW_MS } from '../components/inbox/inbox-behavior'
-import { isClosingAcknowledgement } from '../lib/inbox/acknowledgement'
+import { answersOurQuestion, closesThread, isClosingAcknowledgement } from '../lib/inbox/acknowledgement'
 import { effectiveMark } from '../lib/inbox/thread-marks'
 
 const NOW = Date.parse('2026-09-15T12:00:00Z')
@@ -97,6 +97,34 @@ assert.deepEqual(all.map((r) => r.key), [reopened.key, waiting.key, done.key, st
   assert.equal(effectiveMark(mark, iso(0.5)), null, 'customer wrote after the mark -> reopened')
   assert.equal(isWaitingOnUs({ ...waiting, mark }), false)
   assert.equal(isWaitingOnUs({ ...waiting, mark: null }), true)
+}
+
+// 13. A short answer to OUR question is not a goodbye (Ganand Bhiwa, 11 Oct 22:10: "St saint
+//     julien d hotman?" - "Yes" - gone from Needs reply, order never taken).
+{
+  for (const ours of ['St saint julien d hotman?', 'Where do you want your products delivered?', 'Monday okay?', 'Fighter Jet Rs 1375. Free home delivery. Where to deliver?', 'Just to confirm, is it the Buy 1 Get 1 Free offer you want?']) {
+    assert.equal(answersOurQuestion(ours), true, `we asked: ${ours}`)
+    assert.equal(closesThread('Yes', ours), false, `"Yes" answers: ${ours}`)
+    assert.equal(closesThread('👍', ours), false, `👍 answers: ${ours}`)
+  }
+  for (const ours of ['Thank you for ordering with us!', 'Your order has been confirmed. Delivery Monday.', null, undefined, '']) {
+    assert.equal(answersOurQuestion(ours), false, `no question in: ${ours}`)
+    assert.equal(closesThread('Thanks', ours), true, `"Thanks" closes after: ${ours}`)
+  }
+  const confirmation = '1 x Sun Protection Sleeve - Set of 3 - Rs 475\n\n🎉 Order Confirmation 🎉\nYour order has been confirmed!\n\n📦 Delivery Date:\n✔️ Delivery is scheduled on Tuesday 13 October 2026\n\nThank you for ordering with us!\n\nWhich colour would you like for your set of 3?'
+  assert.equal(answersOurQuestion(confirmation), false, 'a confirmation closes even when the colour question rides on it')
+  assert.equal(closesThread('Thanks', confirmation), true)
+  assert.equal(closesThread('Ok but when?', 'Thank you!'), false, 'a real question from the customer is never a close')
+  // Through the row builders: the list reads it without opening the thread.
+  const answerWa = fromWhatsApp({ ...canonical, lastFromCustomer: true, lastMessageAt: iso(1), lastSnippet: 'Yes', lastOutboundText: 'St saint julien d hotman?' } as never)
+  assert.equal(answerWa.closingAck, false, 'WhatsApp "Yes" to our question stays in Needs reply')
+  assert.equal(isWaitingOnUs(answerWa), true)
+  const thanksWa = fromWhatsApp({ ...canonical, lastFromCustomer: true, lastMessageAt: iso(1), lastSnippet: 'Thanks', lastOutboundText: 'Delivered this morning, enjoy!' } as never)
+  assert.equal(thanksWa.closingAck, true)
+  const unknownWa = fromWhatsApp({ ...canonical, lastFromCustomer: true, lastMessageAt: iso(1), lastSnippet: 'Ok', lastOutboundText: null } as never)
+  assert.equal(unknownWa.closingAck, true, 'no record of our last message -> the old behaviour')
+  const answerFb = fromMessenger({ id: 't1', snippet: 'Yes', updatedTime: iso(1), messageCount: 7, lastFromCustomer: true, lastOutboundText: 'St saint julien d hotman?', customer: { id: 'u1', name: 'Ganand Bhiwa' }, pageId: 'p', pageName: 'Destockage By Moris' } as never)
+  assert.equal(answerFb.closingAck, false, 'Messenger "Yes" to our question stays in Needs reply')
 }
 // 13. Unread follows the same 24h window. History recovery back-fills months of never-read
 // messages, so an unwindowed Unread view buries today's customers under last month's.

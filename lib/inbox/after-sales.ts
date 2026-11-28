@@ -16,11 +16,25 @@
  */
 
 const RECEIVED = /\b(received|recieved|got (it|the|my)|ress?u|resevoir|resevwar|resevwar|gagn(e|é)|mo fin(n)? gagn|fin(n)? livr|delivered|livr(e|é)e?)\b/i
-const FAULT = /\b(not working|doesn'?t work|does not work|stopp?ed working|isn'?t working|no longer works?|faulty|defect(ive|ueux)?|broken|kase|cass(e|é)e?|damaged|ab[iî]m(e|é)e?|ne (marche|fonctionne) (pas|plus)|pa marche|pa fonctionn|pa pe marche|pa travay|pe fer probl[eè]m|probl[eè]me? avec|not charging|pa charge|wrong (item|product|colou?r|size)|pas le bon|mauvais (produit|article)|missing part|manque)\b/i
+// Heat / power / leak faults were missing: "mini Iron is not getting hot"
+// (Alia, 7 Oct) read as a fresh lead, the draft promised an exchange on its
+// own and the SALE row's date was moved instead of an exchange being raised.
+const FAULT = /\b(not working|doesn'?t work|does not work|stopp?ed working|isn'?t working|no longer works?|faulty|defect(ive|ueux)?|broken|kase|cass(e|é)e?|damaged|ab[iî]m(e|é)e?|ne (marche|fonctionne) (pas|plus)|pa marche|pa fonctionn|pa pe marche|pa travay|pe fer probl[eè]m|probl[eè]me? avec|not charging|pa charge|wrong (item|product|colou?r|size)|pas le bon|mauvais (produit|article)|missing part|manque|not (getting |becoming )?(hot|warm)|not heating|no heat|doesn'?t heat|won'?t heat|isn'?t heating|ne chauffe (pas|plus)|pa (pe )?(sof|sofe)|not (turning|switching|coming|powering) on|won'?t (turn|switch|power|come) on|does ?n'?t (turn|switch|power) on|pa (pe )?alime|ne s'?allume (pas|plus)|leak(s|ing)?|koule|fuit|pa pe (tini|tenir)|ne tient (pas|plus)|not sticking|pa (pe )?kole|ne colle (pas|plus))\b/i
 const REMEDY = /\b(exchange|[eé]chang(e|er|é)|swap|replace(ment)?|remplac(er|ement)|return(ing)?|retourn(er|e)|renvoy(er|e)|refund|rembours(er|ement)|warranty|garantie|report|reclamation|r[eé]clamation|complain(t)?|plainte)\b/i
 /** Our own side promising a swap: "we'll arrange an exchange", "replacement", "nou pou sanz li". */
 const OUR_EXCHANGE = /\b(exchange|replacement|replace|remplac|[eé]chang|sanz(e|é)?)\b/i
 const ORDER_CONFIRMATION_HEADER = /Order Confirmation/i
+/**
+ * Mauritian place names that carry a fault word. "need the mini hair
+ * straightener, at batterie cassee" (Sista Queen, 20 Oct) was read as a broken
+ * item and prefilled as an exchange - the "cassée" is the locality in Roche
+ * Bois. Scrubbed before any fault / remedy test.
+ */
+const PLACE_NAMES = /\b(batterie\s+cass[eé]e?|rivi[eè]re\s+(?:du\s+)?cass[eé]e?|pont\s+cass[eé]e?|cassis|camp\s+fouquereaux|la\s+retraite)\b/gi
+// Accents are folded first: `\b` does not treat "é" as a letter, so "li cassé"
+// and "je veux l'échanger" never matched the (e|é) alternatives at all.
+const scrub = (text: string) =>
+  text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').replace(PLACE_NAMES, ' ').trim()
 
 /**
  * True when the customer's latest words are about a product they already have
@@ -29,7 +43,7 @@ const ORDER_CONFIRMATION_HEADER = /Order Confirmation/i
  */
 export function isAfterSalesMessage(text: string | null | undefined): boolean {
   if (!text) return false
-  const t = text.replace(/\s+/g, ' ').trim()
+  const t = scrub(text)
   if (!t) return false
   return REMEDY.test(t) || FAULT.test(t) || DIFFERENT_ITEM.test(t)
 }
@@ -41,7 +55,7 @@ export function mentionsReceipt(text: string | null | undefined): boolean {
 
 /** A fault with the item they hold ("not working", "pa marche", "cassé") - they want the SAME item again. */
 export function reportsFault(text: string | null | undefined): boolean {
-  return Boolean(text && FAULT.test(text.replace(/\s+/g, ' ')))
+  return Boolean(text && FAULT.test(scrub(text)))
 }
 
 /**
@@ -53,7 +67,7 @@ export function reportsFault(text: string | null | undefined): boolean {
  */
 const DIFFERENT_ITEM = /\b(instead of|in place of|rather than|not what i ordered|not the (one|item|product) i ordered|wrong (item|product|article|model|colou?r|size)|sent me (the|a) (wrong|different)|(swap|change|exchange|replace) (it |this |them )?(for|with) (a |the |another |an )?(different|other|another|new model|bigger|smaller|larger)|swap (it )?for|(swap|change|exchange) (it |this )?(for|with) (a|an|the) |au lieu d|[aà] la place d|pas ce que j'?ai command|mauvais (produit|article|mod[eè]le)|autre (mod[eè]le|produit|article)|[eé]changer contre|pa sa mo ti komande|pa sa ki mo ti komande|dan plas|olie|sanz(e|é)? (li )?pou (enn )?lot)\b/i
 export function wantsDifferentItem(text: string | null | undefined): boolean {
-  return Boolean(text && DIFFERENT_ITEM.test(text.replace(/\s+/g, ' ')))
+  return Boolean(text && DIFFERENT_ITEM.test(scrub(text)))
 }
 
 /**
@@ -65,8 +79,20 @@ export function wantsDifferentItem(text: string | null | undefined): boolean {
  * total Rs 750" - the row state, not her words, had chosen the reply).
  */
 const ANOTHER_ITEM = /(\b(also|too|as well|additionally|on top)\b|\badd(?![^.?!]{0,20}\b(address|adress|locality|location|note|instruction)\b)\b|\b(send|bring|include|want|need|take|get|give)\b[^.?!]{0,40}\b(more|another|extra|second|one more|1 more|aussi|encore)\b|\b(one|1|two|2|three|3|another|an?)\b\s+more\b|\banother\b\s+(one|\w+)|\bencore\b|\bde plus\b|\ben plus\b|\baussi\b|\bajoute(r|z)?\b|\brajoute(r|z)?\b|\bousi\b|\bosi\b|\bencor\b|\bmet(e|é)? (enn|inn) lot\b|\bazout(e|é)?\b)/i
+/** "Merci encore", "thanks again", "mersi ankor" - gratitude, not a second item (Rajen Vayty, 12 Oct: thanked us for an exchange, got "1 x EMS Foot Massager added to your order"). */
+const THANKS_AGAIN = /\b(merci|mercie|mersi|thanks?|thank you)\b[^.?!]{0,12}\b(encore|encor|ankor|again)\b/gi
+/** "Do you have the butyl patch tape also?" asks whether we SELL something else - an availability question, not an order for it (Vickram, 14 Oct: answered "1 x Caulking Glue added to your order"). */
+const ASKS_AVAILABILITY = /^\s*(?:do|did|does|have|has|would|could|can)?\s*(?:you|u)\s*(?:have|got|sell|stock|do)\b|^\s*(?:avez[- ]vous|vous avez|est-ce que vous avez|ena|ou ena|eski ou ena|zot ena)\b|\b(?:in stock|available|disponible)\s*\?/i
+/** "add", "one more", "encore un" - an instruction, whatever question follows it ("Add this also 1 pair Size available?"). */
+const EXPLICIT_ADD = /\badd(?![^.?!]{0,20}\b(address|adress|locality|location|note|instruction)\b)\b|\b(?:ajoute|rajoute|azout)\w*|\b(?:one|1|two|2|three|3|another|an?)\s+more\b|\bencore\s+(?:un|une|enn|inn|\d)|\bde plus\b|\ben plus\b/i
 export function wantsAnotherItem(text: string | null | undefined): boolean {
-  return Boolean(text && ANOTHER_ITEM.test(text.replace(/\s+/g, ' ')))
+  if (!text) return false
+  const t = text.replace(/\s+/g, ' ').replace(THANKS_AGAIN, '$1')
+  if (!ANOTHER_ITEM.test(t)) return false
+  if (EXPLICIT_ADD.test(t)) return true
+  const sentences = t.split(/(?<=[.!?])\s+/)
+  // "also" / "as well" alone: a request, unless the sentence asks whether we have it.
+  return sentences.some((s) => ANOTHER_ITEM.test(s) && !(s.includes('?') && ASKS_AVAILABILITY.test(s)))
 }
 
 /**

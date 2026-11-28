@@ -1,4 +1,5 @@
 import { generateText, Output } from 'ai'
+import { openaiDirect } from '@/lib/ai/openai-direct'
 import { z } from 'zod'
 
 export const maxDuration = 300
@@ -126,7 +127,7 @@ async function aiMatchBatch(
     .join('\n\n')
 
   const { output } = await generateText({
-    model: 'openai/gpt-4o-mini',
+    model: openaiDirect('gpt-4o-mini'),
     output: Output.object({
       schema: z.object({
         matches: z.array(

@@ -150,7 +150,9 @@ export async function recordContractorPayout(contractorId: string, amount: numbe
 }
 
 // ── Set Rider Rate (contractor) ──
-export async function setRiderRate(riderId: string, ratePerDelivery: number) {
+/** `mode` 'daily' = the rider is paid a fixed amount per working day (Kheyur under Hishaam), else per delivery. */
+export async function setRiderRate(riderId: string, rate: number, mode: 'per_delivery' | 'daily' = 'per_delivery') {
+  const ratePerDelivery = rate
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { error: 'Not authenticated' }
@@ -161,8 +163,9 @@ export async function setRiderRate(riderId: string, ratePerDelivery: number) {
     .from('rider_payment_settings')
     .upsert({
       rider_id: riderId,
-      per_delivery_rate: ratePerDelivery,
-      payment_type: 'per_delivery',
+      per_delivery_rate: mode === 'daily' ? 0 : ratePerDelivery,
+      daily_rate: mode === 'daily' ? rate : 0,
+      payment_type: mode,
       effective_from: new Date().toISOString().split('T')[0],
       updated_at: new Date().toISOString(),
     }, { onConflict: 'rider_id' })

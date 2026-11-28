@@ -1,5 +1,7 @@
 import { createAdminClient } from '@/lib/supabase/server'
-import { getManageablePages } from '@/lib/facebook/pages'
+import { getManageablePage } from '@/lib/facebook/pages'
+import { fbGet, FbGraphError } from '@/lib/facebook/graph'
+import { clip } from '@/lib/text/well-formed'
 
 /** The public post (usually a Reel) an ad boosts, in the shape the AI prompt needs. */
 export type AdPostLink = {
@@ -31,37 +33,54 @@ export async function getAdPostLink(adId: string | null | undefined): Promise<Ad
     .maybeSingle()
   if (!row?.post_id) return null
 
+  // The answer of the last 24 hours stands, including "Meta would not show this post": asking again on every
+  // draft for a post that is not public was one wasted request per draft.
   const fresh = row.post_fetched_at && Date.now() - new Date(row.post_fetched_at).getTime() < REFRESH_AFTER_MS
-  if (row.permalink_url && fresh) {
-    return { adId, adName: row.ad_name, permalinkUrl: row.permalink_url, message: row.post_message, mediaType: row.media_type }
+  if (fresh) return row.permalink_url ? cached(adId, row) : null
+  const remember = () => supabase.from('page_post_ads').update({ post_fetched_at: new Date().toISOString() }).eq('ad_id', adId)
+
+  // Only the Page that owns the post - not the discovery of every Page and ad account.
+  const userToken = process.env.FACEBOOK_ACCESS_TOKEN
+  let token: string | undefined
+  try {
+    token = userToken && row.page_id ? (await getManageablePage(userToken, String(row.page_id)))?.access_token : undefined
+  } catch {
+    // Throttled or unreachable: no verdict about this ad.
+    return row.permalink_url ? cached(adId, row) : null
+  }
+  if (!token) {
+    // A Page this token cannot read stays unreadable today.
+    if (userToken) await remember()
+    return row.permalink_url ? cached(adId, row) : null
   }
 
-  const userToken = process.env.FACEBOOK_ACCESS_TOKEN
-  const pages = userToken ? await getManageablePages(userToken).catch(() => []) : []
-  const token = pages.find(p => p.id === row.page_id)?.access_token
-  if (!token) return row.permalink_url ? cached(adId, row) : null
-
   try {
-    const res = await fetch(
-      `${GRAPH}/${row.post_id}?fields=permalink_url,message,attachments{media_type}&access_token=${token}`,
-      { cache: 'no-store' },
-    )
-    const json = (await res.json()) as {
+    const json = await fbGet<{
       permalink_url?: string
       message?: string
       attachments?: { data?: Array<{ media_type?: string }> }
-      error?: { message: string }
+    }>(
+      `${GRAPH}/${row.post_id}?fields=permalink_url,message,attachments{media_type}&access_token=${encodeURIComponent(token)}`,
+      { cacheTtl: 0, timeoutMs: 8000 },
+    )
+    if (!json.permalink_url) {
+      await remember()
+      return row.permalink_url ? cached(adId, row) : null
     }
-    if (!res.ok || !json.permalink_url) return row.permalink_url ? cached(adId, row) : null
 
     const mediaType = json.attachments?.data?.[0]?.media_type ?? null
-    const message = json.message?.trim().slice(0, 600) || null
+    // Cut on a character boundary: a caption cut inside an emoji left a lone
+    // surrogate that broke every model request AND the cache write below, so
+    // this ad was re-fetched and re-broken on every draft (Floating Boat, 11 Oct).
+    const message = clip(json.message?.trim() ?? '', 600) || null
     await supabase
       .from('page_post_ads')
       .update({ permalink_url: json.permalink_url, post_message: message, media_type: mediaType, post_fetched_at: new Date().toISOString() })
       .eq('ad_id', adId)
     return { adId, adName: row.ad_name, permalinkUrl: json.permalink_url, message, mediaType }
-  } catch {
+  } catch (error) {
+    // Meta refusing the post itself is an answer for the day. A throttle or an outage is not: try on a later draft.
+    if (error instanceof FbGraphError && !error.isRateLimit && !error.isTransient) await remember()
     return row.permalink_url ? cached(adId, row) : null
   }
 }

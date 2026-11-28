@@ -5,13 +5,34 @@ import { validateWhatsAppScope, requireWhatsAppNumber, decodeWhatsAppCursor, enc
 import { persistWhatsAppMessage, persistWhatsAppStatus } from './persistence'
 import { createProductMatcher } from '@/lib/products/match'
 import { productFromAdName } from '@/lib/facebook/ad-product-name'
+import { describeWaError, WA_TRANSIENT_CODE, type WaApiError } from '@/lib/whatsapp/send-errors'
+import { describeNumberBlock, fetchNumberHealth } from '@/lib/whatsapp/number-health'
 
-/** First ad per contact, with the referral's ad name for ads the post cache lacks. */
-function adNamesById(rows: { first_ad_id: string | null; first_ad_name: string | null }[]): Map<string, string | null> {
+/** Every ad on this page of contacts (first, latest and history), with the best known name for each. */
+function adNamesById(rows: ContactRow[]): Map<string, string | null> {
   const out = new Map<string, string | null>()
-  for (const r of rows) if (r.first_ad_id && (!out.has(r.first_ad_id) || !out.get(r.first_ad_id))) out.set(r.first_ad_id, r.first_ad_name ?? null)
+  const add = (id: string | null | undefined, name: string | null | undefined) => {
+    if (id && (!out.has(id) || !out.get(id))) out.set(id, name ?? null)
+  }
+  for (const r of rows) {
+    add(r.first_ad_id, r.first_ad_name)
+    add(r.latest_ad_id, r.latest_ad_name)
+    for (const c of r.ad_history ?? []) add(c.ad_id, c.ad_name)
+  }
   return out
 }
+
+/**
+ * The distinct ads a contact clicked, newest first, each with the product it
+ * sold. Pulled with the contact row (`AD_HISTORY_SQL`) so the inbox shows
+ * "clicked Juicer today · Phone Holder in Sep (ordered)" without another query.
+ */
+const AD_HISTORY_SQL = `(SELECT COALESCE(json_agg(json_build_object('ad_id',h.ad_id,'ad_name',h.ad_name,'clicked_at',h.clicked_at) ORDER BY h.clicked_at DESC),'[]'::json)
+        FROM (SELECT DISTINCT ON (k.ad_id) k.ad_id,k.ad_name,k.clicked_at FROM inbox_ad_clicks k
+              WHERE k.channel='whatsapp' AND k.customer_id=c.wa_id AND k.phone_number_id=c.phone_number_id
+              ORDER BY k.ad_id,k.clicked_at DESC) h) AS ad_history`
+
+export type WaAdClick = { adId: string; adName: string | null; clickedAt: string; product: string | null; productId: string | null }
 
 /** WhatsApp content is persisted from webhooks, supported history imports and local sends.
  * Status webhooks contain delivery state, not the message body. */
@@ -33,6 +54,8 @@ export type WaContact = {
   lastMessageAt: string | null
   lastInboundAt: string | null
   lastSnippet: string | null
+  /** Text of our newest sent message, so a short "Yes" can be read against the question it answers. */
+  lastOutboundText: string | null
   unreadCount: number
   /** True when the 24h free-form window has closed. */
   outsideWindow: boolean
@@ -63,6 +86,15 @@ export type WaContact = {
   firstAdSourceUrl: string | null
   firstAdAt: string | null
   /**
+   * The newest ad they clicked - the thread's current subject. Equals the first
+   * ad for a one-ad customer. `product` below follows THIS ad.
+   */
+  latestAdId: string | null
+  latestAdName: string | null
+  latestAdAt: string | null
+  /** Distinct ads clicked, newest first, with the product each one sold. */
+  adHistory: WaAdClick[]
+  /**
    * Product the customer arrived for, resolved from the click-to-WhatsApp ad.
    *
    * WhatsApp stores no product of its own, but `page_post_ads` already maps
@@ -71,6 +103,10 @@ export type WaContact = {
    */
   product: string | null
   productId: string | null
+  /** Customer messages beyond Meta's prefilled ad-click greeting. 0 = a tap, never a real enquiry. Silent-list rows only. */
+  customerTextCount?: number
+  /** Newest non-cancelled delivery on this number around the enquiry. Set = already a client, the rider follows up. Silent-list rows only. */
+  orderOnFileAt?: string | null
 }
 
 export type WaMessage = {
@@ -88,7 +124,10 @@ export type WaMessage = {
   status: string | null
   error: string | null
   createdAt: string
-
+  /** For type='edit': the corrected text. This supersedes the original message. */
+  editedBody?: string | null
+  /** For type='reaction': the emoji the customer tapped. Empty string = reaction removed. */
+  reactionEmoji?: string | null
 }
 
 export function whatsappToken(): string | undefined {
@@ -119,18 +158,46 @@ type ContactRow = {
   last_message_at: string | null
   last_inbound_at: string | null
   last_snippet: string | null
+  last_outbound_text?: string | null
+  customer_text_count?: number | null
+  order_on_file_at?: string | null
   unread_count: number
   first_ad_id: string | null
   first_ad_name: string | null
   first_ad_headline: string | null
   first_ad_source_url: string | null
   first_ad_at: string | null
+  latest_ad_id?: string | null
+  latest_ad_name?: string | null
+  latest_ad_at?: string | null
+  ad_history?: { ad_id: string; ad_name: string | null; clicked_at: string }[] | null
+}
+
+type AdProducts = Map<string, { product: string | null; productId: string | null }>
+
+/** Builds the contact; the product is the LATEST ad's, falling back to the first. */
+function toContactWithAds(r: ContactRow, products: AdProducts): WaContact {
+  const latestId = r.latest_ad_id ?? r.first_ad_id ?? null
+  const product = (latestId ? products.get(latestId) : null) ?? (r.first_ad_id ? products.get(r.first_ad_id) : null) ?? null
+  // Two ads for the same product ("Eyebrow Trimmer - 1" and "- 2") are one
+  // line in the history; the newest click keeps the line.
+  const seen = new Set<string>()
+  const history: WaAdClick[] = []
+  for (const c of r.ad_history ?? []) {
+    const p = products.get(c.ad_id)
+    const key = p?.productId ?? p?.product ?? c.ad_id
+    if (seen.has(key)) continue
+    seen.add(key)
+    history.push({ adId: c.ad_id, adName: c.ad_name, clickedAt: c.clicked_at, product: p?.product ?? null, productId: p?.productId ?? null })
+  }
+  return toContact(r, r.message_count ?? 0, product, history)
 }
 
 function toContact(
   r: ContactRow,
   messageCount = 0,
   product: { product: string | null; productId: string | null } | null = null,
+  adHistory: WaAdClick[] = [],
 ): WaContact {
   const inbound = r.last_inbound_at ? new Date(r.last_inbound_at).getTime() : 0
   const latest = r.last_message_at ? new Date(r.last_message_at).getTime() : 0
@@ -146,6 +213,7 @@ function toContact(
     lastMessageAt: r.last_message_at,
     lastInboundAt: r.last_inbound_at,
     lastSnippet: r.last_snippet,
+    lastOutboundText: r.last_outbound_text ?? null,
     unreadCount: r.unread_count ?? 0,
     outsideWindow: !inbound || Date.now() - inbound > WA_WINDOW_MS,
     // Tolerate equal-or-newer rather than strict equality: the two columns are
@@ -158,8 +226,14 @@ function toContact(
     firstAdHeadline: r.first_ad_headline ?? null,
     firstAdSourceUrl: r.first_ad_source_url ?? null,
     firstAdAt: r.first_ad_at ?? null,
+    latestAdId: r.latest_ad_id ?? r.first_ad_id ?? null,
+    latestAdName: r.latest_ad_name ?? (r.latest_ad_id && r.latest_ad_id !== r.first_ad_id ? adHistory.find((c) => c.adId === r.latest_ad_id)?.adName ?? null : r.first_ad_name ?? null),
+    latestAdAt: r.latest_ad_at ?? r.first_ad_at ?? null,
+    adHistory,
     product: product?.product ?? null,
     productId: product?.productId ?? null,
+    ...(typeof r.customer_text_count === 'number' ? { customerTextCount: r.customer_text_count } : {}),
+    ...(r.order_on_file_at !== undefined ? { orderOnFileAt: r.order_on_file_at } : {}),
   }
 }
 
@@ -239,7 +313,10 @@ export async function listContacts(limit = 100, search?: string, phoneNumberId?:
   try {
     rows=(await db.query(`SELECT c.*,n.business_name,n.page_id,n.can_send,
       COALESCE(n.display_phone,c.display_phone) AS display_phone,
-      (SELECT count(*)::integer FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id) AS message_count
+      (SELECT count(*)::integer FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id) AS message_count,
+      (SELECT m.body FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id AND m.direction='out'
+        AND m.type<>'external' AND coalesce(m.status,'')<>'failed' AND m.body IS NOT NULL ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_outbound_text,
+      ${AD_HISTORY_SQL}
       FROM whatsapp_conversations c JOIN whatsapp_inbox_numbers n USING(phone_number_id)
       WHERE n.can_read AND ($1::text IS NULL OR c.phone_number_id=$1)
         AND ($2::text IS NULL OR c.profile_name ILIKE $2 OR c.wa_id ILIKE $2)
@@ -247,7 +324,7 @@ export async function listContacts(limit = 100, search?: string, phoneNumberId?:
       [phoneNumberId??null,search?.trim()?`%${search.trim()}%`:null,Math.min(200,Math.max(1,limit))])).rows
   } finally { await db.end().catch(()=>{}) }
   const products=await adProducts(createAdminClient(),adNamesById(rows))
-  return rows.map(r=>toContact(r,r.message_count??0,r.first_ad_id?products.get(r.first_ad_id)??null:null))
+  return rows.map(r=>toContactWithAds(r,products))
 }
 
 /**
@@ -268,7 +345,10 @@ export async function listWaitingContacts(limit = 600, phoneNumberId?: string): 
   try {
     rows = (await db.query(`SELECT c.*,n.business_name,n.page_id,n.can_send,
       COALESCE(n.display_phone,c.display_phone) AS display_phone,
-      (SELECT count(*)::integer FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id) AS message_count
+      (SELECT count(*)::integer FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id) AS message_count,
+      (SELECT m.body FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id AND m.direction='out'
+        AND m.type<>'external' AND coalesce(m.status,'')<>'failed' AND m.body IS NOT NULL ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_outbound_text,
+      ${AD_HISTORY_SQL}
       FROM whatsapp_conversations c JOIN whatsapp_inbox_numbers n USING(phone_number_id)
       WHERE n.can_read AND ($1::text IS NULL OR c.phone_number_id=$1)
         AND c.last_inbound_at IS NOT NULL AND c.last_inbound_at >= c.last_message_at
@@ -277,7 +357,42 @@ export async function listWaitingContacts(limit = 600, phoneNumberId?: string): 
       [phoneNumberId ?? null, Math.min(600, Math.max(1, limit))])).rows
   } finally { await db.end().catch(() => {}) }
   const products = await adProducts(createAdminClient(), adNamesById(rows))
-  return rows.map(r => toContact(r, r.message_count ?? 0, r.first_ad_id ? products.get(r.first_ad_id) ?? null : null))
+  return rows.map(r => toContactWithAds(r, products))
+}
+
+/**
+ * The inbox "To call" population: WE spoke last, 24 h to 3 days ago, and the
+ * customer never came back. Meta refuses free text to them now (#131047), so
+ * the only channel left is the phone - but the newest-100 page never reaches
+ * them and listWaitingContacts (customer-last) excludes them by definition,
+ * so without this widening the list was always empty.
+ */
+export async function listSilentContacts(limit = 400, phoneNumberId?: string): Promise<WaContact[]> {
+  if (phoneNumberId) await requireWhatsAppNumber(phoneNumberId)
+  const db = await connectInboxDatabase()
+  let rows: ContactRow[]
+  try {
+    rows = (await db.query(`SELECT c.*,n.business_name,n.page_id,n.can_send,
+      COALESCE(n.display_phone,c.display_phone) AS display_phone,
+      (SELECT count(*)::integer FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id) AS message_count,
+      (SELECT m.body FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id AND m.direction='out'
+        AND m.type<>'external' AND coalesce(m.status,'')<>'failed' AND m.body IS NOT NULL ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_outbound_text,
+      (SELECT count(*)::integer FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id AND m.direction='in'
+        AND (m.type<>'text' OR m.body !~* '(more info on this|interested in this|know more about this|plus d.?informations?|plus d.?infos?)')) AS customer_text_count,
+      (SELECT max(d.created_at)::text FROM deliveries d
+        WHERE d.status<>'cancelled' AND d.created_at >= c.last_inbound_at - interval '10 days'
+          AND (regexp_replace(coalesce(d.contact_1,''),'\\D','','g') LIKE '%' || right(c.wa_id,7)
+            OR regexp_replace(coalesce(d.contact_2,''),'\\D','','g') LIKE '%' || right(c.wa_id,7))) AS order_on_file_at,
+      ${AD_HISTORY_SQL}
+      FROM whatsapp_conversations c JOIN whatsapp_inbox_numbers n USING(phone_number_id)
+      WHERE n.can_read AND ($1::text IS NULL OR c.phone_number_id=$1)
+        AND c.last_inbound_at IS NOT NULL AND c.last_message_at > c.last_inbound_at
+        AND c.last_message_at BETWEEN now() - interval '3 days' AND now() - interval '24 hours'
+      ORDER BY c.last_message_at ASC,c.phone_number_id,c.wa_id LIMIT $2`,
+      [phoneNumberId ?? null, Math.min(600, Math.max(1, limit))])).rows
+  } finally { await db.end().catch(() => {}) }
+  const products = await adProducts(createAdminClient(), adNamesById(rows))
+  return rows.map(r => toContactWithAds(r, products))
 }
 
 /** Hydrate exact canonical pairs discovered through additional providers without losing stored read/send/ad state. */
@@ -291,14 +406,17 @@ export async function listContactsForScopes(scopes: { phoneNumberId: string; waI
   try {
     rows = (await db.query(`SELECT c.*,n.business_name,n.page_id,n.can_send,
       COALESCE(n.display_phone,c.display_phone) AS display_phone,
-      (SELECT count(*)::integer FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id) AS message_count
+      (SELECT count(*)::integer FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id) AS message_count,
+      (SELECT m.body FROM whatsapp_messages m WHERE m.wa_id=c.wa_id AND m.phone_number_id=c.phone_number_id AND m.direction='out'
+        AND m.type<>'external' AND coalesce(m.status,'')<>'failed' AND m.body IS NOT NULL ORDER BY m.created_at DESC,m.id DESC LIMIT 1) AS last_outbound_text,
+      ${AD_HISTORY_SQL}
       FROM whatsapp_conversations c JOIN whatsapp_inbox_numbers n USING(phone_number_id)
       JOIN jsonb_to_recordset($1::jsonb) AS requested(phone_number_id text,wa_id text)
         ON requested.phone_number_id=c.phone_number_id AND requested.wa_id=c.wa_id
       WHERE n.can_read`, [JSON.stringify(pairs.map(scope => ({ phone_number_id: scope.phoneNumberId, wa_id: scope.waId })))])).rows
   } finally { await db.end().catch(() => {}) }
   const products = await adProducts(createAdminClient(), adNamesById(rows))
-  return rows.map(row => toContact(row, row.message_count ?? 0, row.first_ad_id ? products.get(row.first_ad_id) ?? null : null))
+  return rows.map(row => toContactWithAds(row, products))
 }
 
 /** The revision and transcript share a read-only snapshot; read acknowledgement cannot erase a later arrival. */
@@ -315,6 +433,11 @@ export async function listMessages(waId:string,phoneNumberId:string,limit=100,be
     const rows=(await db.query(`SELECT id,wa_id,phone_number_id,direction,type,body,media_id,media_mime,status,error,created_at,
       CASE WHEN direction='out' THEN raw->>'mediaUrl' END AS media_url,
       (type='external' OR COALESCE(raw #>> '{_inbox,receiptOnly}','false')='true') AS receipt_only,
+      -- An edit carries the customer corrected words and a reaction carries its
+      -- emoji, both only inside raw. Without these two the row reaches the agent
+      -- blank and reads as nothing to read when there is plainly something to read.
+      raw #>> '{edit,message,text,body}' AS edited_body,
+      raw #>> '{reaction,emoji}' AS reaction_emoji,
       to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
       FROM whatsapp_messages WHERE wa_id=$1 AND phone_number_id=$2
         AND ($3::timestamptz IS NULL OR (created_at,id)<($3::timestamptz,$4::text))
@@ -328,6 +451,7 @@ export async function listMessages(waId:string,phoneNumberId:string,limit=100,be
     const messages:WaMessage[]=rows.map(r=>({
       id:r.id,waId:r.wa_id,phoneNumberId:r.phone_number_id,direction:r.direction,type:r.type,body:r.body,
       mediaId:r.media_id,mediaMime:r.media_mime,mediaUrl:r.media_url??null,status:r.status,error:r.error,createdAt:new Date(r.created_at).toISOString(),
+      editedBody:r.edited_body??null,reactionEmoji:r.reaction_emoji??null,
       cursor:encodeWhatsAppCursor({createdAt:r.cursor_time,id:r.id}),
     })).reverse()
     return {readVersion:String(contact.activity_version),messages,hasMore,nextCursor}
@@ -472,12 +596,21 @@ export async function saveIncoming(a: IncomingArgs): Promise<{ inserted: boolean
       try {
         const db = createAdminClient()
         const { data: contact, error } = await db.from('whatsapp_conversations')
-          .select('first_ad_id,first_ad_name').eq('wa_id', a.waId).eq('phone_number_id',a.phoneNumberId).maybeSingle()
-        if (error || !contact || contact.first_ad_id !== ad.ad_id || contact.first_ad_name) return
+          .select('first_ad_id,first_ad_name,latest_ad_id,latest_ad_name').eq('wa_id', a.waId).eq('phone_number_id',a.phoneNumberId).maybeSingle()
+        if (error || !contact) return
+        const needsFirst = contact.first_ad_id === ad.ad_id && !contact.first_ad_name
+        const needsLatest = contact.latest_ad_id === ad.ad_id && !contact.latest_ad_name
+        if (!needsFirst && !needsLatest) return
         const name = await resolveAdName(ad.ad_id)
-        if (name) await db.from('whatsapp_conversations')
+        if (!name) return
+        if (needsFirst) await db.from('whatsapp_conversations')
           .update({ first_ad_name: name }).eq('wa_id', a.waId).eq('phone_number_id',a.phoneNumberId)
           .eq('first_ad_id', ad.ad_id).is('first_ad_name', null)
+        if (needsLatest) await db.from('whatsapp_conversations')
+          .update({ latest_ad_name: name }).eq('wa_id', a.waId).eq('phone_number_id',a.phoneNumberId)
+          .eq('latest_ad_id', ad.ad_id).is('latest_ad_name', null)
+        await db.from('inbox_ad_clicks').update({ ad_name: name }).eq('channel','whatsapp')
+          .eq('customer_id', a.waId).eq('phone_number_id', a.phoneNumberId).eq('ad_id', ad.ad_id).is('ad_name', null)
       } catch { console.log('[inbox] WhatsApp ad label enrichment failed') }
     })
   }
@@ -540,21 +673,37 @@ async function sendOutbound(waId: string, phoneNumberId:string, body: string, me
     ? { type: media.kind, [media.kind]: { link: media.url, ...(body ? { caption: body } : {}) } }
     : { type: 'text', text: { preview_url: false, body } }
 
-  const res = await fetch(`${GRAPH}/${phoneNumberId}/messages`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({
-      messaging_product: 'whatsapp',
-      recipient_type: 'individual',
-      to: waId,
-      ...payload,
-    }),
-  })
-  const json = (await res.json().catch(() => ({}))) as {
-    messages?: { id: string }[]
-    error?: { message?: string }
+  const request = JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: waId, ...payload })
+  const post = async () => {
+    const res = await fetch(`${GRAPH}/${phoneNumberId}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: request,
+    })
+    const json = (await res.json().catch(() => ({}))) as { messages?: { id: string }[]; error?: WaApiError }
+    return { ok: res.ok && !json.error, json }
   }
-  if (!res.ok || json.error) throw new Error(json.error?.message || 'WhatsApp send failed')
+
+  let { ok, json } = await post()
+  if (!ok && json.error?.code === WA_TRANSIENT_CODE) {
+    // #131000 is Meta's own "unknown error, try again" - nothing about the
+    // customer, the window or our number (Fania, 15 Oct: refused at 19:37, the
+    // same text delivered at 19:38). No message id was issued, so one retry
+    // cannot double-send.
+    console.log(`[inbox] WhatsApp send refused with #${WA_TRANSIENT_CODE} on ${phoneNumberId} - retrying once (${json.error.fbtrace_id ?? 'no trace'})`)
+    await new Promise((r) => setTimeout(r, 1500))
+    ;({ ok, json } = await post())
+  }
+  if (!ok) {
+    // 131000 says nothing; Meta's health report for the number usually does
+    // (payment method, timezone, display name, account review).
+    const block = json.error?.code === WA_TRANSIENT_CODE
+      ? describeNumberBlock(await fetchNumberHealth(phoneNumberId, token))
+      : null
+    const message = block ? `${block} (Meta code ${json.error?.code}; trace ${json.error?.fbtrace_id ?? 'none'})` : describeWaError(json.error)
+    console.log(`[inbox] WhatsApp send refused on ${phoneNumberId}: ${message}`)
+    throw new Error(message)
+  }
 
   const id = json.messages?.[0]?.id ?? `local-${crypto.randomUUID()}`
   const now = new Date().toISOString()

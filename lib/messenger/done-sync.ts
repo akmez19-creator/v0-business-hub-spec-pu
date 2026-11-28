@@ -1,6 +1,7 @@
 import 'server-only'
 import { createAdminClient } from '@/lib/supabase/server'
 import { fbGet } from '@/lib/facebook/graph'
+import { metaPausedUntil } from '@/lib/facebook/rate-pause'
 import { getInboxPages } from '@/lib/facebook/messages'
 import type { FbPage } from '@/lib/facebook/pages'
 import { connectInboxDatabase } from './pg'
@@ -57,13 +58,24 @@ async function readDoneFolder(page: FbPage): Promise<{ rows: DoneConversation[];
 export async function syncDoneConversations(options: { force?: boolean } = {}): Promise<DoneSyncResult> {
   if (!process.env.FACEBOOK_ACCESS_TOKEN) return { ok: false, pages: [], skipped: 'unconfigured' }
   const admin = createAdminClient()
-  if (!options.force) {
-    const { data } = await admin.from('inbox_sync_state').select('last_run_at').eq('key', SYNC_KEY).maybeSingle()
-    const lastRun = data?.last_run_at ? Date.parse(data.last_run_at as string) : 0
-    if (Date.now() - lastRun < MIN_INTERVAL_MS) return { ok: true, pages: [], skipped: 'recent' }
-  }
   const startedAt = new Date().toISOString()
-  await admin.from('inbox_sync_state').upsert({ key: SYNC_KEY, last_run_at: startedAt, updated_at: startedAt }, { onConflict: 'key' })
+  if (!options.force) {
+    // Routine list loads never add to a blocked app's count.
+    if (await metaPausedUntil()) return { ok: true, pages: [], skipped: 'recent' }
+    // ONE winner per five minutes. Reading the time and then writing it let every tab whose 8-second poll
+    // landed in the same instant run the whole sync (6-18 Meta calls each); tabs opened together stay in step.
+    const threshold = new Date(Date.now() - MIN_INTERVAL_MS).toISOString()
+    const { error: createError } = await admin.from('inbox_sync_state').insert({ key: SYNC_KEY, last_run_at: startedAt, updated_at: startedAt })
+    if (createError) {
+      if (createError.code !== '23505') return { ok: true, pages: [], skipped: 'recent' }
+      const { data: lease, error: leaseError } = await admin.from('inbox_sync_state')
+        .update({ last_run_at: startedAt, updated_at: startedAt })
+        .eq('key', SYNC_KEY).or(`last_run_at.is.null,last_run_at.lt."${threshold}"`).select('key')
+      if (leaseError || !lease?.length) return { ok: true, pages: [], skipped: 'recent' }
+    }
+  } else {
+    await admin.from('inbox_sync_state').upsert({ key: SYNC_KEY, last_run_at: startedAt, updated_at: startedAt }, { onConflict: 'key' })
+  }
 
   const pages = await getInboxPages()
   const result: DoneSyncResult = { ok: true, pages: [] }

@@ -1,4 +1,5 @@
 import { generateText, Output } from 'ai'
+import { openaiDirect } from '@/lib/ai/openai-direct'
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { z } from 'zod'
@@ -21,7 +22,7 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await generateText({
-      model: 'openai/gpt-4o',
+      model: openaiDirect('gpt-4o'),
       output: Output.object({ schema: nicSchema }),
       messages: [
         {

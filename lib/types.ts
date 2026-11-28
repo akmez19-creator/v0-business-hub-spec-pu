@@ -1,6 +1,8 @@
-export type UserRole = 'admin' | 'manager' | 'marketing_agent' | 'marketing_back_office' | 'marketing_front_office' | 'contractor' | 'rider' | 'storekeeper'
+import type { DeliveryAddressFields } from './delivery-address'
 
-export type DeliveryStatus = 'pending' | 'assigned' | 'picked_up' | 'delivered' | 'nwd' | 'cms'
+export type UserRole = 'admin' | 'manager' | 'marketing_agent' | 'marketing_back_office' | 'marketing_front_office' | 'contractor' | 'rider' | 'storekeeper' | 'supplier'
+
+export type DeliveryStatus = 'pending' | 'assigned' | 'picked_up' | 'delivered' | 'nwd' | 'cms' | 'cancelled'
 
 /**
  * `free_item` is the Rs 0 gift row written beside a B1G1 sale. It is a real
@@ -34,7 +36,7 @@ export interface Profile {
   password_plain: string | null
 }
 
-export interface Delivery {
+export interface Delivery extends DeliveryAddressFields {
   id: string
   rte: string | null
   entry_date: string
@@ -65,6 +67,7 @@ export interface Delivery {
   order_code: string | null
   /** Why the order was moved. Shown on the preserved failed-attempt row. */
   reschedule_reason: string | null
+  reschedule_at?: string | null
   /**
    * Where the goods physically are. Declared because the deliveries table reads
    * them through `staysOnVan()`: the query is `select('*')` so they arrive at
@@ -123,6 +126,10 @@ export interface Delivery {
   rider?: Profile
   contractor?: Profile
   agent_name?: string | null
+  /** Filled by All Deliveries for cancelled rows: who, when, why, and which order replaced it. */
+  cancel_trail?: import('@/lib/orders/cancel-trail').CancelTrail | null
+  /** Order code of the cancelled entry this one was re-entered from. */
+  replaces?: string | null
 }
 
 export interface Rider {
@@ -393,7 +400,8 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   marketing_front_office: 'Marketing Front Office',
   contractor: 'Contractor',
   rider: 'Rider',
-  storekeeper: 'Storekeeper'
+  storekeeper: 'Storekeeper',
+  supplier: 'Supplier'
 }
 
 export const STATUS_LABELS: Record<DeliveryStatus, string> = {
@@ -402,7 +410,8 @@ export const STATUS_LABELS: Record<DeliveryStatus, string> = {
   picked_up: 'Picked Up',
   delivered: 'Delivered',
   nwd: 'NWD',
-  cms: 'CMS'
+  cms: 'CMS',
+  cancelled: 'Cancelled'
 }
 
 /** Full descriptions for delivery statuses - useful for tooltips and client-facing UI */
@@ -412,7 +421,8 @@ export const STATUS_DESCRIPTIONS: Record<DeliveryStatus, string> = {
   picked_up: 'Rider has picked up the order',
   delivered: 'Successfully delivered to customer',
   nwd: 'Next Working Day - delivery rescheduled',
-  cms: 'Customer Service Center - under CS care'
+  cms: 'Customer Service Center - under CS care',
+  cancelled: 'Order closed as cancelled'
 }
 
 /** Check if a status represents a failed/incomplete delivery attempt */
@@ -431,7 +441,8 @@ export const STATUS_COLORS: Record<DeliveryStatus, string> = {
   picked_up: 'bg-warning/10 text-warning-foreground',
   delivered: 'bg-success/10 text-success',
   nwd: 'bg-destructive/10 text-destructive',
-  cms: 'bg-accent text-accent-foreground'
+  cms: 'bg-accent text-accent-foreground',
+  cancelled: 'bg-destructive/10 text-destructive'
 }
 
 export const SALES_TYPE_LABELS: Record<SalesType, string> = {

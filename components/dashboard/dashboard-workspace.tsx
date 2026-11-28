@@ -7,9 +7,10 @@ import { createClient } from '@/lib/supabase/client'
 import type { Profile } from '@/lib/types'
 import { useEffectiveRole } from './role-switcher-context'
 import { RoleSwitcher } from './role-switcher'
+import { SwitchAccountMenuItem } from './switch-account'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { ArrowUpRight, ChevronDown, Command, Compass, Expand, Layers3, LogOut, Menu, Minimize2, PanelTopClose, PanelTopOpen, Search, SlidersHorizontal, Sparkles, Star, Tv, User, X } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, Command, Compass, Expand, Layers3, LogOut, Menu, Minimize2, PanelTopClose, PanelTopOpen, Search, SlidersHorizontal, Sparkles, Star, Truck, Tv, User, X } from 'lucide-react'
 import { findCurrentDestination, getDefaultPins, getNavigationDestinations, navigationGroups, type NavigationGroup } from './navigation-model'
 import styles from './dashboard-workspace.module.css'
 
@@ -95,7 +96,7 @@ export function DashboardWorkspace({ profile, children }: { profile: Profile; ch
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const visibleDestinations = destinations.filter(item => {
     // Typing searches every permitted page, even when opened from a group.
-    if (normalizedQuery) return `${item.label} ${item.section} ${item.href} ${navigationGroups.find(g => g.id === item.group)?.label}`.toLocaleLowerCase().includes(normalizedQuery)
+    if (normalizedQuery) return `${item.label} ${item.section} ${item.href} ${item.purpose} ${navigationGroups.find(g => g.id === item.group)?.label}`.toLocaleLowerCase().includes(normalizedQuery)
     return filter === 'all' || (filter === 'pinned' ? saved.pins.includes(item.href) : item.group === filter)
   })
 
@@ -155,6 +156,7 @@ export function DashboardWorkspace({ profile, children }: { profile: Profile; ch
                 <DropdownMenuSeparator />
                 <DropdownMenuItem asChild><Link href="/dashboard/profile" prefetch={false}><User aria-hidden="true" /> Profile settings</Link></DropdownMenuItem>
                 <DropdownMenuSeparator />
+                <SwitchAccountMenuItem scope={profile.id} />
                 <DropdownMenuItem onClick={handleSignOut} disabled={signingOut}><LogOut aria-hidden="true" />{signingOut ? 'Signing out…' : 'Sign out'}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -162,7 +164,8 @@ export function DashboardWorkspace({ profile, children }: { profile: Profile; ch
         </div>
         <nav className={styles.groupbar} aria-label="Workspace navigation">
           <button ref={menuRef} type="button" className={styles.menuButton} onClick={event => showMenu('all', event.currentTarget)} aria-haspopup="dialog"><Menu aria-hidden="true" /><span>All pages</span></button>
-          {destinations.some(item => item.href === '/dashboard/ads') && <Link href="/dashboard/ads?view=tv" prefetch={false} className={`${styles.groupButton} ${styles.tvLink}`} aria-label="Ads Manager TV Mode" title="Open Ads Manager in TV Mode"><Tv aria-hidden="true" /><span>TV Mode</span></Link>}
+          {destinations.some(item => item.href === '/dashboard/ads') && <Link href="/dashboard/ads?view=tv" prefetch={false} className={`${styles.groupButton} ${styles.tvLink}`} aria-label="Sales TV: Ads Manager wall" title="Open the Sales / Ads TV wall"><Tv aria-hidden="true" /><span>TV Sales</span></Link>}
+          {['admin', 'manager', 'storekeeper'].includes(effectiveRole) && <Link href="/dashboard/deliveries/tv" prefetch={false} className={`${styles.groupButton} ${styles.tvLink}`} aria-label="Operations TV" title="Open Operations TV"><Truck aria-hidden="true" /><span>Operations TV</span></Link>}
           {allowedGroups.map(item => <button key={item.id} type="button" className={styles.groupButton} data-active={current?.group === item.id} onClick={event => showMenu(item.id, event.currentTarget)} aria-haspopup="dialog"><item.icon className={styles.groupIcon} aria-hidden="true" /><span>{item.label}</span><ChevronDown aria-hidden="true" /></button>)}
           <button type="button" className={styles.viewToggle} onClick={() => updatePreferences({ ...saved, wide: !saved.wide })} aria-pressed={saved.wide} aria-label="Use wider workspace" title={saved.wide ? 'Switch to focused width' : 'More room for tables'}>{saved.wide ? <Minimize2 aria-hidden="true" /> : <Expand aria-hidden="true" />}<span>{saved.wide ? 'Wide' : 'Focus'}</span></button>
         </nav>
@@ -194,7 +197,7 @@ export function DashboardWorkspace({ profile, children }: { profile: Profile; ch
             <div className={styles.results}>
               <div className={styles.resultHeading}><span>{normalizedQuery ? `Results for “${query.trim()}”` : filter === 'all' ? 'Explore your workspace' : filter === 'pinned' ? 'Your everyday essentials' : navigationGroups.find(item => item.id === filter)?.description}</span><span role="status">{visibleDestinations.length} {visibleDestinations.length === 1 ? 'page' : 'pages'}</span></div>
               {visibleDestinations.length ? <div className={styles.resultGrid}>{visibleDestinations.map(item => <div className={styles.destination} key={item.href} data-active={current?.href === item.href}>
-                <Link href={item.href} prefetch={false} className={styles.destinationLink} aria-current={current?.href === item.href ? 'page' : undefined} onClick={() => setOpen(false)}><span className={styles.destinationIcon}><item.icon aria-hidden="true" /></span><span className={styles.destinationCopy}><strong>{item.label}</strong><span>{item.section === item.label ? navigationGroups.find(groupItem => groupItem.id === item.group)?.label : item.section}</span></span><ArrowUpRight className={styles.destinationArrow} aria-hidden="true" /></Link>
+                <Link href={item.href} prefetch={false} className={styles.destinationLink} aria-current={current?.href === item.href ? 'page' : undefined} onClick={() => setOpen(false)}><span className={styles.destinationIcon}><item.icon aria-hidden="true" /></span><span className={styles.destinationCopy}><span className={styles.destinationSection}>{item.section === item.label ? navigationGroups.find(groupItem => groupItem.id === item.group)?.label : item.section}</span><strong>{item.label}</strong>{item.purpose && <span>{item.purpose}</span>}</span><ArrowUpRight className={styles.destinationArrow} aria-hidden="true" /></Link>
                 <button type="button" className={styles.starButton} aria-pressed={pins.some(pin => pin.href === item.href)} onClick={() => togglePin(item.href)} aria-label={`${pins.some(pin => pin.href === item.href) ? 'Unpin' : 'Pin'} ${item.section === item.label ? item.label : item.section + ' ' + item.label}`}><Star aria-hidden="true" /></button>
               </div>)}</div> : <div className={styles.emptyState}><Sparkles aria-hidden="true" /><h3>{filter === 'pinned' && !query ? 'Make this space yours.' : 'No matching pages.'}</h3><p>{filter === 'pinned' && !query ? 'Explore All pages and select a star to keep your favorites close.' : 'Try a name like stock, collections or Blueprint.'}</p><button type="button" className={styles.menuButton} onClick={() => { setQuery(''); setFilter('all') }}>Explore all pages</button></div>}
             </div>

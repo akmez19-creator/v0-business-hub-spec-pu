@@ -32,8 +32,8 @@ export default async function CollectionsPage() {
   // Fetch today's deliveries
   const { data: deliveries } = await supabase
     .from('deliveries')
-    .select('id, customer_name, locality, amount, status, payment_method, payment_juice, payment_cash, payment_bank, payment_status, delivery_date, rider_id')
-    .eq('delivery_date', today)
+    .select('id, customer_name, locality, amount, status, payment_method, payment_juice, payment_cash, payment_bank, payment_status, delivery_date:active_date, rider_id')
+    .eq('active_date', today)
     .order('customer_name')
 
   const mapped = (deliveries || []).map(d => ({

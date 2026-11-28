@@ -53,7 +53,33 @@ export async function POST(request: Request) {
       )
     }
 
-    return NextResponse.json({ success: true, id: targetId, kind: targetKind, campaignId, adId, status })
+    // Facebook answers {success:true} before the change is applied everywhere.
+    // Read the object back so the wall shows what Facebook actually holds, and
+    // refuse to report success when the configured status did not land.
+    const backRes = await fetch(
+      `${FACEBOOK_GRAPH_URL}/${targetId}?fields=status,effective_status,updated_time&access_token=${accessToken}`,
+    )
+    const back = await backRes.json()
+    if (!backRes.ok || back.error || back.status !== status) {
+      return NextResponse.json(
+        {
+          error: `Facebook accepted the change but reads back ${back.status || 'unknown'} (${back.effective_status || '?'}). Check Ads Manager.`,
+          readBack: back,
+        },
+        { status: 502 },
+      )
+    }
+
+    return NextResponse.json({
+      success: true,
+      id: targetId,
+      kind: targetKind,
+      campaignId,
+      adId,
+      status,
+      effectiveStatus: back.effective_status,
+      updatedTime: back.updated_time,
+    })
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Failed to update campaign' },

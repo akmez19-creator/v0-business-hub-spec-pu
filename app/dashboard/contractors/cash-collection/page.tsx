@@ -78,23 +78,24 @@ export default async function ContractorCashCollectionRoute({
 
   const { data: cashDeliveries } = await adminDb
     .from('deliveries')
-    .select('id, index_no, customer_name, payment_cash, delivery_date, rider_id, cash_collected, contractor_cash_counted, contractor_cash_denoms, contractor_cash_counted_at')
+    .select('id, index_no, customer_name, payment_cash, delivery_date:active_date, rider_id, cash_collected, contractor_cash_counted, contractor_cash_denoms, contractor_cash_counted_at')
     .in('rider_id', riderIds)
-    .gt('payment_cash', '0')
+    .neq('payment_cash', 0)
     .eq('cash_collected', false) // Only deliveries not yet collected by store
-    .gte('delivery_date', startOfMonth.toISOString().split('T')[0])
-    .order('delivery_date', { ascending: false })
+    .gte('active_date', startOfMonth.toISOString().split('T')[0])
+    .order('active_date', { ascending: false })
 
   // Also get deliveries that HAVE been collected by store (to show in separate section)
   const { data: collectedByStore } = await adminDb
     .from('deliveries')
-    .select('id, index_no, customer_name, payment_cash, delivery_date, rider_id, cash_collected_at')
+    .select('id, index_no, customer_name, payment_cash, delivery_date:active_date, rider_id, cash_collected_at')
     .in('rider_id', riderIds)
-    .gt('payment_cash', '0')
+    .neq('payment_cash', 0)
     .eq('cash_collected', true)
-    .gte('delivery_date', startOfMonth.toISOString().split('T')[0])
+    .gte('active_date', startOfMonth.toISOString().split('T')[0])
     .order('cash_collected_at', { ascending: false })
 
+  const { data: adjustments } = await adminDb.from('payment_adjustments').select('id, round_date, kind, amount, reason, settled_at').in('rider_id', riderIds).eq('kind', 'cash').gte('round_date', startOfMonth.toISOString().split('T')[0])
   const deliveries = (cashDeliveries || []).map(d => ({
     ...d,
     payment_cash: Number(d.payment_cash || 0),
@@ -125,6 +126,7 @@ export default async function ContractorCashCollectionRoute({
         collectedByStore={collectedDeliveries}
         availableDates={availableDates}
         selectedDate={selectedDate}
+        adjustments={(adjustments ?? []).map((a) => ({ ...a, amount: Number(a.amount) }))}
       />
     </ContractorMobileLayout>
   )

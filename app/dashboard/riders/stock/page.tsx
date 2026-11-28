@@ -1,6 +1,7 @@
+import { planningDay } from '@/lib/planning-day'
 import { redirect } from 'next/navigation'
 import { muToday } from '@/lib/business-date'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { RiderMobileLayout } from '@/components/rider/mobile-layout'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -12,15 +13,9 @@ import {
   Clock,
   ShoppingBag,
 } from 'lucide-react'
-import { OnVanPanel } from '@/components/stock/on-van-panel'
-import { buildVanPiles } from '@/lib/van-stock'
-import { RescheduleStockPanel } from '@/components/stock/reschedule-stock-panel'
-import {
-  isPendingReattempt,
-  staysOnVan,
-  awaitingIssue,
-  buildReschedulePiles,
-} from '@/lib/reschedule-stock'
+import { CarryoverPanel } from '@/components/stock/carryover-panel'
+import { loadRiderCarryover } from '@/lib/stock-carryover-data'
+import { isPendingReattempt } from '@/lib/reschedule-stock'
 
 interface ProductStock {
   product: string
@@ -100,57 +95,11 @@ export default async function RiderStockPage() {
 
   const allDeliveries = deliveries || []
 
-  // NWD stays on the van, so it is NOT a today-only fact: unreconciled refusals
-  // from earlier days are still physically with the rider. Queried separately
-  // and NOT date-filtered, otherwise the panel shows 0 on any day he happens to
-  // have no fresh refusals while older units ride around unnoticed.
-  const { data: vanRows } = await supabase
-    .from('deliveries')
-    .select('id, products, qty, status, delivery_date, customer_name')
-    .eq('rider_id', rider.id)
-    .eq('status', 'nwd')
-    // `IS NOT TRUE`, never `= false`: in Postgres `stock_verified = false`
-    // silently DROPS a NULL, which would hide van stock rather than show it.
-    // No NULLs today, but that is luck and not a constraint.
-    .not('stock_verified', 'is', true)
-    .order('delivery_date', { ascending: false })
-
-  const vanPiles = buildVanPiles(
-    (vanRows || []).map(r => ({
-      id: r.id,
-      product: r.products,
-      qty: r.qty,
-      status: r.status,
-      deliveryDate: r.delivery_date,
-      customerName: r.customer_name,
-    })),
-    today,
-  )
-
-  // RESCHEDULED STOCK, split by where the goods physically are.
-  //
-  // `staysOnVan()` answers this from EITHER an agent's tick at reschedule time
-  // or - authoritatively - a storekeeper's confirmation at the shelf
-  // (`van_confirmed_by`). The agent's tick alone was never enough to rely on:
-  // it exists on 1 of 66 rescheduled orders, because the dialog left 38 blank
-  // and day-closure never asks. So when the storekeeper cannot find goods and
-  // records it, this panel moves them to "keep on your van" with no re-entry.
-  const reattempts = allDeliveries.filter(isPendingReattempt)
-  const toPileRow = (d: (typeof allDeliveries)[number]) => ({
-    product: d.products,
-    qty: d.qty,
-    customerName: d.customer_name,
-    deliveryDate: d.delivery_date,
-  })
-
-  const keepPiles = buildReschedulePiles(reattempts.filter(staysOnVan).map(toPileRow))
-  // Only what the store has NOT already handed over for THIS day. `stock_out`
-  // is one undated boolean, so a re-issue can carry a `true` left over from the
-  // attempt that failed - `awaitingIssue()` treats that as stale rather than
-  // telling him to collect something already in his hands.
-  const collectPiles = buildReschedulePiles(
-    reattempts.filter(d => awaitingIssue(d, today)).map(toPileRow),
-  )
+  // What he still carries vs his next round - the "stock left before the new
+  // opening stock" view. Same loader the contractor and storekeeper use; it
+  // already covers refused (NWD), CMS, postponed and not-taken units, so no
+  // separate NWD / reschedule queries are needed here anymore.
+  const carryover = await loadRiderCarryover(supabase, [rider.id], (await planningDay(supabase)).planDay, createAdminClient())
 
   // Build product stock map
   const productMap = new Map<string, ProductStock>()
@@ -354,15 +303,14 @@ export default async function RiderStockPage() {
           </div>
         )}
 
-        {/* STILL ON THE VAN - deliberately ABOVE the general list. This is
-            stock he is already carrying, so he must see it before reading
-            through the day's new orders. */}
-        <OnVanPanel piles={vanPiles} activeDate={today} />
-
-        {/* RESCHEDULED ORDERS - also above the general list, and for the same
-            reason: what to keep and what to collect both have to be settled
-            before he starts loading, not discovered afterwards. */}
-        <RescheduleStockPanel keepPiles={keepPiles} collectPiles={collectPiles} />
+        {/* STOCK LEFT VS NEXT ROUND - deliberately ABOVE the general list: this is
+            stock he is already carrying, so he must see it before the day's new
+            orders. One rule only (owner, 4 Nov 2026): not delivered = on the van;
+            units the next round needs stay, the rest goes back, the store issues
+            the gap. The former "Still on your van" (NWD) and "keep / collect"
+            reschedule panels described the same units with the old per-order rule
+            and were removed so the two could not disagree. */}
+        <CarryoverPanel riders={carryover} heading="Stock left vs your next round" showRiderName={false} />
 
         {/* Product Breakdown */}
         <div className="space-y-2">

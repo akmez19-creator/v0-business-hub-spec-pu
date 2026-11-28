@@ -61,12 +61,14 @@ export function BalancePage({ entries, deposits, totals, denomTotals, userId }: 
   const [refNumber, setRefNumber] = useState('')
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
+  const [depositError, setDepositError] = useState('')
 
   async function handleDeposit() {
     const amount = parseFloat(depositAmount)
     if (isNaN(amount) || amount <= 0) return
 
     setSaving(true)
+    setDepositError('')
     const supabase = createClient()
     const { error } = await supabase.from('bank_deposits').insert({
       amount,
@@ -79,7 +81,7 @@ export function BalancePage({ entries, deposits, totals, denomTotals, userId }: 
 
     if (error) {
       console.error('Failed to record deposit:', error)
-      alert('Failed to record deposit')
+      setDepositError(`The deposit was not saved: ${error.message}`)
     } else {
       setShowDepositDialog(false)
       setDepositAmount('')
@@ -331,6 +333,7 @@ export function BalancePage({ entries, deposits, totals, denomTotals, userId }: 
                 onChange={e => setNotes(e.target.value)}
               />
             </div>
+            {depositError && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{depositError}</p>}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowDepositDialog(false)}>Cancel</Button>

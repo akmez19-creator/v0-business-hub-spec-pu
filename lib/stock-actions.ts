@@ -235,11 +235,11 @@ export async function generateDailyStock(contractorId: string) {
   // still holds the day the goods first went out and never moves.
   const { data: mainDeliveries } = await supabase
     .from('deliveries')
-    .select('products, qty, sales_type, return_product')
+    .select('products, qty, sales_type, return_product, replacement_from_van')
     .in('rider_id', riderIds)
     .eq(STOCK_DATE_COLUMN, activeDate)
 
-  const productMap = new Map<string, { qty: number; source: string }>()
+  const productMap = new Map<string, { qty: number; source: string; onVan: number }>()
 
   for (const d of mainDeliveries || []) {
     const product = (d.products || '').trim()
@@ -247,9 +247,13 @@ export async function generateDailyStock(contractorId: string) {
     const qty = Number(d.qty || 1)
     const key = `main:${product}`
     if (!productMap.has(key)) {
-      productMap.set(key, { qty: 0, source: 'main' })
+      productMap.set(key, { qty: 0, source: 'main', onVan: 0 })
     }
     productMap.get(key)!.qty += qty
+    // Settled by the storekeeper as "already on the van" (owner's rule): part of
+    // the expected load, but NOT handed over this morning - the contractor
+    // validates only the difference.
+    if (d.replacement_from_van) productMap.get(key)!.onVan += qty
   }
 
   // Aggregate partner deliveries by product for the active date
@@ -266,7 +270,7 @@ export async function generateDailyStock(contractorId: string) {
     const qty = Number(d.qty || 1)
     const key = `partner:${product}`
     if (!productMap.has(key)) {
-      productMap.set(key, { qty: 0, source: 'partner' })
+      productMap.set(key, { qty: 0, source: 'partner', onVan: 0 })
     }
     productMap.get(key)!.qty += qty
   }
@@ -282,8 +286,10 @@ export async function generateDailyStock(contractorId: string) {
     product: key.replace(/^(main|partner):/, ''),
     expected_qty: val.qty,
     received_qty: val.qty, // default to expected
+    from_van_qty: val.onVan,
     is_validated: false,
     source: val.source,
+    notes: val.onVan > 0 ? `Already on van from previous round: ${val.onVan} - from store: ${val.qty - val.onVan}` : null,
   }))
 
   if (rows.length > 0) {

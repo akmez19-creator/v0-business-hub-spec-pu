@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback, Fragment, Suspense } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, Fragment, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -23,6 +23,7 @@ import { AdAttributionPanel } from '@/components/ads/ad-attribution-panel'
 import { AdvertisedPriceList, type AdvertisedProduct } from '@/components/ads/advertised-price-list'
 import { costPerResultRs, RESULT_LABEL, type ResultKind } from '@/lib/ads-conversions'
 import { USD_TO_RS } from '@/lib/ads/currency'
+import { type TvPeriod, type EntryWindow, periodFacebookRange, periodWindow, mruToday } from '@/lib/ads/tv-period'
 import { Tv } from 'lucide-react'
 import {
   Table,
@@ -49,6 +50,7 @@ import {
   Check,
   ExternalLink,
   Users,
+  AlertTriangle,
   ArrowUpDown,
   Pencil,
   History,
@@ -128,6 +130,8 @@ interface Product {
   bundle_prices?: Record<string, number | string> | null
   is_b1g1?: boolean | null
   sold_out?: boolean | null
+  /** Retired rows keep their campaign links but can never match a sale. */
+  is_active?: boolean | null
 }
 
 interface CampaignProductLink {
@@ -183,6 +187,8 @@ function AdsManagerContent() {
   // Per-page attribution: which page (deliveries.medium) each client came from.
   // productPages: { [productName]: { [page]: clients } }
   const [productPages, setProductPages] = useState<Record<string, Record<string, number>>>({})
+  // Repeat buyers per product: the ad's customers who bought other products
+  const [productCrossSell, setProductCrossSell] = useState<Record<string, { clientCount: number; orderCount: number; amountRs: number }>>({})
   // Campaign edit history from Facebook's Activities API
   const [activities, setActivities] = useState<AdActivity[]>([])
   const [lastEditByObject, setLastEditByObject] = useState<Record<string, AdActivity>>({})
@@ -211,6 +217,7 @@ function AdsManagerContent() {
   const AUTO_REFRESH_INTERVAL = 15 * 60 // 15 minutes in seconds
   // Latest client-stats refresher, callable from the []-deps interval
   const refreshClientStatsRef = useRef<(() => void) | null>(null)
+  const clientStatsSeqRef = useRef(0)
   
   // Keep the TV shortcut, reloads and browser history in sync with this view.
   const tvMode = searchParams.get('view') === 'tv'
@@ -223,6 +230,74 @@ function AdsManagerContent() {
     // Replace keeps Exit from adding a TV entry to the Back-button history.
     window.history.replaceState(null, '', url.pathname + url.search + url.hash)
   }, [])
+  // The period the wall looks at. Today = the live cached feed; anything else
+  // drives the same preset/range state the desktop date picker uses, so the
+  // Facebook fetch and the deliveries window always describe the same days.
+  const [tvPeriod, setTvPeriodState] = useState<TvPeriod>({ kind: 'today' })
+  const setTvPeriod = useCallback((period: TvPeriod) => {
+    setTvPeriodState(period)
+    const fb = periodFacebookRange(period)
+    if (fb.preset === 'today') {
+      setShowTodayOnly(true)
+      setDatePreset('today')
+      setDateRange(undefined)
+      return
+    }
+    setShowTodayOnly(false)
+    if (fb.preset !== 'custom') {
+      setDatePreset('lifetime')
+      setDateRange(undefined)
+      return
+    }
+    setDatePreset('custom')
+    const [fy, fm, fd] = fb.since.split('-').map(Number)
+    const [ty, tm, td] = fb.until.split('-').map(Number)
+    setDateRange({ from: new Date(fy, fm - 1, fd), to: new Date(ty, tm - 1, td) })
+  }, [])
+
+  // Deliveries window (entry_date) matching the spend currently on screen.
+  // Cl, cost/client, booked revenue and tagged % all read this one window, so
+  // a 7-day spend is never divided by today's clients.
+  const entryWindow: EntryWindow = useMemo(() => {
+    if (showTodayOnly) return periodWindow({ kind: 'today' })
+    const today = mruToday()
+    switch (datePreset) {
+      case 'today':
+        return periodWindow({ kind: 'today' }, today)
+      case 'yesterday':
+        return periodWindow({ kind: 'yesterday' }, today)
+      case 'lifetime':
+        return periodWindow({ kind: 'all' }, today)
+      case 'this_month':
+        return periodWindow({ kind: 'this_month' }, today)
+      case 'custom':
+        if (dateRange?.from && dateRange?.to) {
+          const from = format(dateRange.from, 'yyyy-MM-dd')
+          const to = format(dateRange.to, 'yyyy-MM-dd')
+          return { entryDate: from, entryTo: from === to ? null : to }
+        }
+        return periodWindow({ kind: 'today' }, today)
+      default: {
+        // Facebook's rolling presets (last_7d/14d/30d, last_month) end yesterday
+        const days = datePreset === 'last_7d' ? 7 : datePreset === 'last_14d' ? 14 : datePreset === 'last_30d' ? 30 : null
+        if (days) {
+          const y = periodWindow({ kind: 'yesterday' }, today).entryDate as string
+          const start = new Date(`${y}T00:00:00Z`)
+          start.setUTCDate(start.getUTCDate() - (days - 1))
+          return { entryDate: start.toISOString().slice(0, 10), entryTo: y }
+        }
+        const firstThis = new Date(`${today.slice(0, 7)}-01T00:00:00Z`)
+        const lastPrev = new Date(firstThis)
+        lastPrev.setUTCDate(0)
+        return { entryDate: `${lastPrev.toISOString().slice(0, 7)}-01`, entryTo: lastPrev.toISOString().slice(0, 10) }
+      }
+    }
+  }, [showTodayOnly, datePreset, dateRange])
+  const entryWindowKey = `${entryWindow.entryDate}|${entryWindow.entryTo}`
+  const entryWindowQuery = entryWindow.entryDate
+    ? `?entryDate=${entryWindow.entryDate}${entryWindow.entryTo ? `&entryTo=${entryWindow.entryTo}` : ''}`
+    : ''
+
   // Riders + their allocated regions + today's client counts (TV mode display)
   const [tvRiders, setTvRiders] = useState<{ id: string; name: string; regions: string[]; todayClients?: number }[]>([])
   const [tvRidersTodayTotal, setTvRidersTodayTotal] = useState(0)
@@ -275,15 +350,11 @@ function AdsManagerContent() {
       .catch(() => {})
   }, [tvMode, tvRidersDate])
 
-  // Per-ad revenue for the wall. Scoped to orders entered TODAY when the
-  // "Today's Spend" toggle is on, so revenue and spend cover the same window;
-  // all-time otherwise (an ad that ran last week still earned that money).
+  // Per-ad revenue for the wall, scoped to the same entry window as the spend
+  // on screen (today, one day, a week, a month, or everything).
   useEffect(() => {
     if (!tvMode) return
-    const entryDate = showTodayOnly
-      ? new Date().toLocaleDateString('en-CA', { timeZone: 'Indian/Mauritius' })
-      : null
-    fetch(`/api/ads/ad-revenue${entryDate ? `?entryDate=${entryDate}` : ''}`)
+    fetch(`/api/ads/ad-revenue${entryWindowQuery}`)
       .then((res) => res.json())
       .then((data) => {
         if (data?.success) {
@@ -295,7 +366,7 @@ function AdsManagerContent() {
 
     // Same window as the revenue call above, so "tagged %" describes exactly
     // the same set of clients the wall is costing.
-    fetch(`/api/ads/attribution-gaps${entryDate ? `?entryDate=${entryDate}` : ''}`)
+    fetch(`/api/ads/attribution-gaps${entryWindowQuery}`)
       .then((res) => res.json())
       .then((data) => {
         if (data?.success) {
@@ -304,7 +375,8 @@ function AdsManagerContent() {
         }
       })
       .catch(() => {})
-  }, [tvMode, showTodayOnly])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tvMode, entryWindowKey])
 
   // Product grouping view (a product can have multiple campaigns)
   const [groupByProduct, setGroupByProduct] = useState(true)
@@ -476,6 +548,29 @@ function AdsManagerContent() {
     }
   }
 
+  // The ads running behind each linked product: {"Genuine Slicer": ["1202..."]}.
+  // Sent with the client lookup so an order tagged with a product's ad id
+  // counts for that product even when the agent typed another catalogue name
+  // on it ("Mandoline Slicer V1" for the Genuine Slicer ad). Without it the
+  // row said 0 while the per-ad chip under it counted the client.
+  const adIdsByProduct = useMemo(() => {
+    const map: Record<string, string[]> = {}
+    for (const c of campaigns) {
+      const name = campaignLinks[c.id]?.products?.name
+      if (!name) continue
+      const ids = c.ads?.length ? c.ads.map((a) => a.id) : (c.adIds ?? [])
+      if (ids.length === 0) continue
+      ;(map[name] ??= []).push(...ids)
+    }
+    return map
+  }, [campaigns, campaignLinks])
+  // Stable signature so the effect below re-pulls only when the ad set
+  // actually changes (campaigns arrive after links on first load).
+  const adIdsKey = useMemo(
+    () => JSON.stringify(Object.entries(adIdsByProduct).sort(([a], [b]) => a.localeCompare(b))),
+    [adIdsByProduct],
+  )
+
   // Re-pull today's client counts for all linked products. Used by the
   // campaignLinks effect below AND by every refresh (manual + auto) so the
   // Cl column moves in lockstep with fresh ad spend as agents log entries.
@@ -487,16 +582,17 @@ function AdsManagerContent() {
           .filter((n): n is string => !!n)
       )
     )
-    fetchProductClientStats(names)
+    fetchProductClientStats(names, adIdsByProduct)
   }
   // Keep a ref to the latest version for the []-deps auto-refresh interval
   refreshClientStatsRef.current = refreshClientStats
 
-  // Refresh per-product client counts whenever the set of linked products changes
+  // Refresh per-product client counts whenever the set of linked products,
+  // the ads behind them, or the period on screen changes
   useEffect(() => {
     refreshClientStats()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [campaignLinks])
+  }, [campaignLinks, adIdsKey, entryWindowKey])
 
   async function fetchCachedData(forceRefresh = false) {
     // Initial loading starts true. Later refreshes keep the dashboard mounted.
@@ -643,25 +739,31 @@ function AdsManagerContent() {
     }
   }
   
-  async function fetchProductClientStats(names: string[]) {
+  async function fetchProductClientStats(names: string[], adIds: Record<string, string[]> = {}) {
     if (names.length === 0) {
       setProductClientStats({})
       setProductPages({})
+      setProductCrossSell({})
       return
     }
+    // On first load the links land before the campaigns, so two requests go
+    // out back to back (without, then with the ad ids). Only the newest one
+    // may write, or the ad-less answer can overwrite the right one.
+    const seq = ++clientStatsSeqRef.current
     try {
-      // Cl counts = clients ENTERED today (Mauritius time), pairing with
-      // today's ad spend. The Riders panel intentionally differs: it groups
-      // by delivery date (the batch riders deliver today).
-      const entryDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Indian/Mauritius' })
+      // Cl counts = clients ENTERED (Mauritius time) in the same window as the
+      // spend on screen - today by default. The Riders panel intentionally
+      // differs: it groups by delivery date (the batch riders deliver today).
       const res = await fetch('/api/product-client-stats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ names, entryDate }),
+        body: JSON.stringify({ names, entryDate: entryWindow.entryDate, entryTo: entryWindow.entryTo, adIds }),
       })
       const data = await res.json()
+      if (seq !== clientStatsSeqRef.current) return
       setProductClientStats(data.stats || {})
       setProductPages(data.productPages || {})
+      setProductCrossSell(data.crossSell || {})
     } catch {
       console.error('[v0] Failed to fetch product client stats')
     }
@@ -854,6 +956,11 @@ function AdsManagerContent() {
         productName: product?.name || 'Unlinked Campaigns',
         productPrice: product?.price,
         productImage: product?.image_url || null,
+        // Clients are counted by the product's ad ids, then by matching this
+        // name against the order text, so a link to a retired row reports
+        // only what its ads were tagged on. Flag it, never imply the ad sold
+        // nothing.
+        productRetired: product ? product.is_active === false : false,
         campaigns: [],
         totalSpend: 0,
       }
@@ -861,7 +968,7 @@ function AdsManagerContent() {
     acc[key].campaigns.push(campaign)
     acc[key].totalSpend += parseFloat(campaign.spend || '0')
     return acc
-  }, {} as Record<string, { key: string; productId: string | null; productName: string; productPrice?: number; productImage?: string | null; campaigns: Campaign[]; totalSpend: number }>)
+  }, {} as Record<string, { key: string; productId: string | null; productName: string; productPrice?: number; productImage?: string | null; productRetired: boolean; campaigns: Campaign[]; totalSpend: number }>)
 
   // Products on air today: linked to a campaign that spent today or is ACTIVE.
   // Account filter applies, the Today toggle does not - this list is about
@@ -1116,6 +1223,7 @@ function AdsManagerContent() {
     isUnlinked: g.key === UNLINKED_KEY,
     clients: productClientStats[g.productName]?.clientCount ?? 0,
     cac: groupCac(g),
+    crossSell: productCrossSell[g.productName] ?? null,
     campaigns: g.campaigns,
     // Conversions rolled up from this product's campaigns, so the group can
     // show what one message costs across all of its ads.
@@ -1229,10 +1337,20 @@ function AdsManagerContent() {
   }
 
   if (tvMode) {
+    // Today shows every ACTIVE campaign (a fresh one has Rs 0 and still needs
+    // checking). A past period is a picture of what RAN: the history pull
+    // returns every campaign ever created, so products that neither spent nor
+    // sold in the window would bury the ones that did.
+    const wallGroups = showTodayOnly
+      ? tvGroups
+      : tvGroups.filter((g) => g.totalSpend > 0 || g.clients > 0)
+    const wallCampaignCount = showTodayOnly
+      ? filteredCampaigns.length
+      : wallGroups.reduce((n, g) => n + g.campaigns.filter((c) => parseFloat(c.spend || '0') > 0).length, 0)
     return (
       <TvDashboard
-        groups={tvGroups}
-        campaignCount={filteredCampaigns.length}
+        groups={wallGroups}
+        campaignCount={wallCampaignCount}
         totalSpend={totalSpend}
         activeCampaigns={activeCampaigns}
         campaignsWithSpendCount={campaignsWithSpendCount}
@@ -1249,6 +1367,8 @@ function AdsManagerContent() {
         attributionGaps={attributionGaps}
         attributionTotals={attributionTotals}
         showTodayOnly={showTodayOnly}
+        period={tvPeriod}
+        onPeriodChange={setTvPeriod}
         countdown={countdown}
         lastRefresh={lastRefresh}
         formatSpend={formatSpend}
@@ -1736,6 +1856,20 @@ function AdsManagerContent() {
                                 {group.campaigns.length} campaign{group.campaigns.length !== 1 ? 's' : ''}
                               </Badge>
                               {!isUnlinked && (() => {
+                                // A retired product can never match an order, so its
+                                // client count is meaningless rather than zero.
+                                if (group.productRetired) {
+                                  return (
+                                    <Badge
+                                      variant="outline"
+                                      className="px-2 py-0 text-xs bg-amber-500/10 text-amber-600 border-amber-500/30 dark:text-amber-400"
+                                      title="This campaign is linked to a retired product, so its sales cannot be counted. Re-link it to the product actually being sold."
+                                    >
+                                      <AlertTriangle className="w-3 h-3 mr-1" />
+                                      linked to a retired product
+                                    </Badge>
+                                  )
+                                }
                                 const stat = productClientStats[group.productName]
                                 const clients = stat?.clientCount ?? 0
                                 return (
@@ -1747,6 +1881,18 @@ function AdsManagerContent() {
                                     <Users className="w-3 h-3 mr-1" />
                                     {clients.toLocaleString()} client{clients !== 1 ? 's' : ''}
                                   </Badge>
+                                )
+                              })()}
+                              {!isUnlinked && (() => {
+                                const cs = productCrossSell[group.productName]
+                                if (!cs || cs.clientCount <= 0) return null
+                                return (
+                                  <span
+                                    className="inline-flex items-center rounded bg-sky-500/10 px-1.5 py-0 text-[11px] text-sky-500"
+                                    title={`${cs.clientCount} repeat buyer${cs.clientCount !== 1 ? 's' : ''} from this product's ad bought other products \u00b7 ${cs.orderCount} order${cs.orderCount !== 1 ? 's' : ''} \u00b7 Rs ${Math.round(cs.amountRs).toLocaleString('en-US')} (counted on those products)`}
+                                  >
+                                    {'\u21a9'} {cs.clientCount} repeat
+                                  </span>
                                 )
                               })()}
                               {renderTodayEditChip(group)}

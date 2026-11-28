@@ -6,6 +6,7 @@ import { recordMessengerMessage } from '@/lib/messenger/store'
 import { markCommentDeleted, markCommentHidden, upsertComment } from '@/lib/facebook/comment-store'
 import { createAdminClient } from '@/lib/supabase/server'
 import { createAutopilotWake } from '@/lib/inbox-autopilot/wake'
+import { createAiAgentWake } from '@/lib/inbox-ai-agent/wake'
 
 /**
  * Messenger + Page feed webhook.
@@ -160,6 +161,7 @@ export async function POST(request: Request) {
   if (body.object !== 'page') return NextResponse.json({ received: true })
 
   const autopilotWake = createAutopilotWake()
+  const aiAgentWake = createAiAgentWake()
   let failed = false
   for (const entry of body.entry ?? []) {
     // entry.id is the PAGE id: the same person messaging two of the six pages
@@ -225,7 +227,7 @@ export async function POST(request: Request) {
           createdAt: new Date(event.timestamp ?? Date.now()).toISOString(),
           raw: event,
         })
-        if (!isEcho) autopilotWake.add('messenger', pageId)
+        if (!isEcho) { autopilotWake.add('messenger', pageId); aiAgentWake.add('messenger', pageId) }
       } catch (error) {
         entryFailed = true
         console.log('[v0] messenger webhook: message persistence failed')
@@ -279,5 +281,6 @@ export async function POST(request: Request) {
 
   if (failed) return NextResponse.json({ received: false, retryable: true }, { status: 503 })
   autopilotWake.schedule()
+  aiAgentWake.schedule()
   return NextResponse.json({ received: true })
 }

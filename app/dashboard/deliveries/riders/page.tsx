@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { RidersOverview } from '@/components/deliveries/riders-overview'
 import { AddRiderDialog } from '@/components/admin/add-rider-dialog'
 import type { Rider } from '@/lib/types'
+import { riderStars } from '@/lib/rider-rating'
 
 export default async function RidersManagementPage() {
   const supabase = await createClient()
@@ -66,21 +67,8 @@ export default async function RidersManagementPage() {
     const undelivered = uniqueList.filter(d => ['nwd', 'cms'].includes(d.status)).length
     const postponed = uniqueList.filter(d => d.entry_date && d.delivery_date && d.entry_date !== d.delivery_date).length
     
-    // Calculate rating (0-5 stars)
-    // Base: 100% delivered = 5 stars
-    // Deduct for undelivered and postponed
-    let rating = 5
-    if (total > 0) {
-      const deliveryRate = delivered / total
-      const undeliveredRate = undelivered / total
-      const postponedRate = postponed / total
-      
-      rating = Math.max(0, Math.min(5, 
-        (deliveryRate * 5) - (undeliveredRate * 2) - (postponedRate * 0.5)
-      ))
-    } else {
-      rating = 0 // No deliveries = no rating
-    }
+    // 0-5 stars, shared with the Deliveries TV (lib/rider-rating.ts)
+    const rating = riderStars({ total, delivered, undelivered, postponed })
 
     return {
       ...rider,
@@ -90,7 +78,7 @@ export default async function RidersManagementPage() {
         undelivered,
         postponed,
         deliveryRate: total > 0 ? ((delivered / total) * 100).toFixed(1) : '0',
-        rating: Math.round(rating * 10) / 10
+        rating
       }
     }
   })

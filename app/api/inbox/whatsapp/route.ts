@@ -1,12 +1,16 @@
 import { NextResponse } from 'next/server'
 import { requireWhatsAppInboxUser, validateWhatsAppScope, WhatsAppScopeError } from '@/lib/whatsapp/number-scope'
 import { getCapabilities } from '@/lib/facebook/capabilities'
-import { listContacts, listContactsForScopes, listMessages, listWaitingContacts, markRead, sendMedia, sendText, whatsappToken, type OutboundWaMedia } from '@/lib/whatsapp/store'
+import { listContacts, listContactsForScopes, listMessages, listSilentContacts, listWaitingContacts, markRead, sendMedia, sendText, whatsappToken, type OutboundWaMedia } from '@/lib/whatsapp/store'
 import { validOutboundMedia } from '@/lib/inbox/outbound-media'
 import { listWhatsAppNumbers } from '@/lib/whatsapp/accounts'
 import { pauseForHumanReply } from '@/lib/inbox-autopilot/runtime'
 import { loadStars } from '@/lib/inbox/thread-stars'
 import { createAdminClient } from '@/lib/supabase/server'
+import { parseReplyAudit } from '@/lib/inbox/reply-audit'
+import { recordReplyAudit } from '@/lib/inbox/reply-audit-store'
+import { whatsappConversationKey } from '@/lib/inbox/whatsapp-identity'
+import { recordAgentActivity } from '@/lib/agent-activity'
 
 /**
  * WhatsApp conversations, served from Postgres rather than Graph.
@@ -54,6 +58,13 @@ async function withMissedContacts(
     add(await listWaitingContacts(600, phoneNumberId ?? undefined))
   } catch (e) {
     console.log('[v0] waiting whatsapp widening failed:', e instanceof Error ? e.message : e)
+  }
+
+  // Silent leads (we spoke last, 24 h-3 d ago) feed the To call list.
+  try {
+    add(await listSilentContacts(400, phoneNumberId ?? undefined))
+  } catch (e) {
+    console.log('[v0] silent whatsapp widening failed:', e instanceof Error ? e.message : e)
   }
 
   try {
@@ -160,11 +171,12 @@ export async function POST(request: Request) {
   try {
     const user=await requireWhatsAppInboxUser()
 
-    const { waId, phoneNumberId, message, media } = (await request.json()) as {
-      waId?: string; phoneNumberId?: string; message?: string; media?: OutboundWaMedia | null
+    const { waId, phoneNumberId, message, media, audit: auditInput } = (await request.json()) as {
+      waId?: string; phoneNumberId?: string; message?: string; media?: OutboundWaMedia | null; audit?: unknown
     }
     validateWhatsAppScope(waId,phoneNumberId)
     const text = typeof message==='string'?message.trim():''
+    const audit = parseReplyAudit(auditInput)
     const attachment = validOutboundMedia(media)
     if (media && !attachment) return NextResponse.json({ success: false, error: 'The attachment is not one this inbox prepared.' }, { status: 400 })
     if (!waId || (!text && !attachment)) {
@@ -179,6 +191,9 @@ export async function POST(request: Request) {
 
     await pauseForHumanReply(user.id,'whatsapp',phoneNumberId!,waId)
     const res = attachment ? await sendMedia(waId, phoneNumberId!, attachment, text) : await sendText(waId, phoneNumberId!, text)
+    const threadKey = whatsappConversationKey({ waId, phoneNumberId: phoneNumberId ?? null })
+    void recordAgentActivity({ userId: user.id, kind: 'inbox_reply', channel: 'whatsapp', threadKey })
+    if (audit && text) await recordReplyAudit({ userId: user.id, channel: 'whatsapp', threadKey, sentText: text, audit })
     return NextResponse.json({ success: true, ...res })
   } catch (e) {
     if(e instanceof WhatsAppScopeError) return NextResponse.json({success:false,error:e.message},{status:e.status})

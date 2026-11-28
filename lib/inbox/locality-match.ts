@@ -8,8 +8,9 @@
  *
  * Order: exact -> shorthand -> unique prefix/contains (a base name wins over
  * its own extensions, "Ebene" over "Ebene Cybercity") -> one-typo fuzzy with a
- * UNIQUE best. Anything ambiguous still returns null: a confidently wrong
- * locality routes the parcel to the wrong contractor, an empty one gets fixed.
+ * UNIQUE best -> full-address pass (see matchLocality). Anything ambiguous
+ * still returns null: a confidently wrong locality routes the parcel to the
+ * wrong contractor, an empty one gets fixed.
  */
 
 export function normaliseLocality(s: string): string {
@@ -20,11 +21,141 @@ export function normaliseLocality(s: string): string {
     // "Trou d'Eau Douce" and the customer's "Trou deau douce" must land on the same string.
     .replace(/[''`]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
+    // "no.1vacoas", "48loretto", "no2": a house number glued to a word is two tokens.
+    .replace(/(\d)([a-z])/g, '$1 $2')
+    .replace(/([a-z])(\d)/g, '$1 $2')
     .trim()
+    // "Saint Pierre", "Sainte Croix", "Ste Croix" and "St Croix" are one word to a
+    // customer; the catalogue spells it both ways ("Saint Pierre", "St Paul").
+    .replace(/\b(saint|sainte|ste)\b/g, 'st')
 }
 
-/** Street / house-number words that follow a locality in a full address. */
-const ADDRESS_NOISE = new Set(['road', 'rd', 'street', 'st', 'rue', 'avenue', 'ave', 'av', 'lane', 'morcellement', 'morc', 'mrc', 'cite', 'residence', 'res', 'apt', 'appt', 'flat', 'no', 'num', 'lot', 'house', 'near', 'opposite', 'behind', 'next', 'to', 'the'])
+/**
+ * Road words. English order puts the name BEFORE them ("Labourdonnais
+ * street", "Geoffroy road", "Jhugroo lane"), French order AFTER ("rue Velore",
+ * "route des Pamplemousses", "chemin Bassin", "ecole Notre Dame"); avenue goes
+ * both ways ("Wellington Avenue Rose Hill" vs "Avenue Telfair") and is read
+ * from what precedes it. A name on the street side of one of these is a
+ * street, never the locality: Avenue Telfair is in Quatre Bornes, Telfair the
+ * locality is in Moka (another contractor); Labourdonnais Street is in Port
+ * Louis, Labourdonnais the locality is in the north; Pamplemousses Street is
+ * in Port Louis.
+ */
+const ROAD_AFTER_NAME = new Set(['road', 'rd', 'street', 'str', 'lane', 'ln'])
+const ROAD_BEFORE_NAME = new Set(['rue', 'route', 'rte', 'chemin', 'impasse', 'allee', 'boulevard', 'bd', 'ecole', 'eglise', 'lycee'])
+const ROAD_EITHER_SIDE = new Set(['avenue', 'ave', 'av'])
+/** Articles between a French road word and its name: "route des Pamplemousses", "rue la Reine", "route vers Pointe aux Piments". */
+const ARTICLES = new Set(['de', 'des', 'du', 'd', 'la', 'le', 'les', 'l', 'vers'])
+/**
+ * The name BEFORE these is a landmark. Landmarks are usually named after the
+ * place they stand in ("Candos hospital", "Cascavelle Mall", "Mont Ida school
+ * lane", "cite martial market") so the name still counts - just below a plain
+ * locality written next to it: "near Plaisance Shopping mall (Gros Billot)" is
+ * Gros Billot. Some landmarks are locality rows themselves ("Victoria
+ * Hospital", "Bagatelle Mall") and match as a whole run before this applies.
+ */
+const LANDMARK_AFTER_NAME = new Set(['school', 'college', 'hospital', 'clinic', 'church', 'temple', 'mosque', 'kovil', 'mall', 'shopping', 'market', 'bazaar', 'station', 'supermarket', 'garage', 'pharmacy', 'hotel', 'stadium', 'cemetery'])
+/**
+ * Words that are never a locality on their own: an address window made only
+ * of these (or of numbers) gets no typo search. They may still sit INSIDE a
+ * row name ("Couvent De Lorette Road", "Morcellement St Andre", "Cite La
+ * Cure", "S.S.R.N.Hospital"), so they are not stripped from the text and exact
+ * windows still see them.
+ */
+const FILLER = new Set([
+  ...ROAD_AFTER_NAME, ...ROAD_BEFORE_NAME, ...ROAD_EITHER_SIDE, ...ARTICLES, ...LANDMARK_AFTER_NAME,
+  'at', 'a', 'in', 'on', 'dans', 'lor', 'kot', 'cot', 'pres', 'near', 'nr', 'opp', 'opposite', 'behind', 'next', 'to', 'the', 'and', 'or', 'ou',
+  'no', 'num', 'lot', 'plot', 'bk', 'blk', 'block', 'apt', 'appt', 'flat', 'house', 'add', 'address', 'adresse', 'cite', 'morcellement', 'morc', 'mrc', 'residence', 'res', 'camp',
+])
+
+/**
+ * Towns and large villages that customers append as the CONTAINER of the place
+ * they actually live in: "Glen Park Vacoas", "Palma Quatre Bornes", "Riche
+ * Mare Flacq", "Port Louis - Tranquebar", "Flacq Bramsthan". When an address
+ * names one of these next to another known locality, the other one is where
+ * the rider goes; alone, the town is the answer as before. Normalised names
+ * (so "st pierre", "lescalier").
+ */
+export const CONTAINER_TOWNS = new Set([
+  'port louis', 'beau bassin', 'rose hill', 'quatre bornes', 'vacoas', 'phoenix', 'curepipe', 'ebene', 'flacq', 'central flacq', 'centre de flacq',
+  'mahebourg', 'pamplemousses', 'triolet', 'goodlands', 'riviere du rempart', 'grand bay', 'terre rouge', 'baie du tombeau', 'moka', 'st pierre',
+  'rose belle', 'new grove', 'plaine magnien', 'chemin grenier', 'souillac', 'surinam', 'riviere des anguilles', 'bel ombre', 'bambous',
+  'quartier militaire', 'black river', 'tamarin', 'flic en flac', 'albion', 'petite riviere', 'pointe aux sables', 'bel air', 'bel air riviere seche',
+  'lescalier', 'camp de masque pave', 'lalmatie', 'bon accueil', 'brisee verdiere',
+])
+
+/**
+ * Towns so large that the bare name leaves the rider guessing. "Curepipe"
+ * alone was booked on 198 orders in 30 days (22 Oct) and only 10 carried a
+ * note saying where; S@b (22 Oct) said "Curepipe", was confirmed, then wrote
+ * "working hours - Forest Side". The AI asks ONCE where exactly; an answer
+ * that is one of these areas becomes the locality, anything else keeps the
+ * town and goes to notes. Keys normalised, values are catalogue row names.
+ */
+export const BROAD_TOWN_AREAS: Record<string, string[]> = {
+  curepipe: ['Forest Side', 'Eau Coulee', 'Floreal', 'Wooton', 'Camp Fouquereaux', 'Malherbes', 'Cite Malherbes', 'Les Casernes Curepipe'],
+}
+
+const foldText = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+const wholePhrase = (haystack: string, needle: string) => new RegExp(`(?:^| )${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?: |$)`).test(haystack)
+
+/** "Where exactly in Curepipe?", "Ou exactement a Curepipe?", "Ki kote dan Curepipe?" - our own area question. */
+const AREA_QUESTION = /\b(?:where|which (?:part|area|side)|ou|quel(?:le)? (?:partie|quartier|zone|cote)|ki (?:kote|landrwa|zone))\b[^?\n]{0,40}?\b(?:exactly|exactement|precisement|in|dans|a|dan)\b/
+
+/**
+ * The customer's locality is a broad town: the areas to ask about, and whether
+ * we already asked (one of OUR lines named the town with an area question, or
+ * listed two of its areas). Null for any other locality.
+ */
+export function broadTownAsk<T>(input: { named: T | null | undefined; nameOf: (r: T) => string; businessTexts: readonly string[] }): { name: string; options: string[]; asked: boolean } | null {
+  if (!input.named) return null
+  const name = input.nameOf(input.named)
+  const key = normaliseLocality(name)
+  const options = BROAD_TOWN_AREAS[key]
+  if (!options) return null
+  const asked = input.businessTexts.some((t) => {
+    const f = foldText(t)
+    if (!wholePhrase(f, key)) return false
+    const listed = options.filter((o) => wholePhrase(f, foldText(o))).length
+    return AREA_QUESTION.test(f) || listed >= 2
+  })
+  return { name, options, asked }
+}
+
+const WORK_HOURS = /\b(?:(?:working|work|office|business) ?(?:hours?|time|days?)|daytime|during the day|in the day|heures? de (?:travail|bureau)|ler travay|lor travay|at work|au travail|la journee)\b/
+const AFTER_HOURS = /\b(?:after(?: the)? (?:work|working ?hours?|office|job|\d{1,2}(?:[:.h]\d{2})? ?(?:pm|h|hrs)?)|after$|evening|soir|apres(?: le| les)? (?:travail|boulot|heures)|apre travay|week ?end|night|lanwit)\b/
+
+/**
+ * Two places, one for the day and one for the evening: "Working hours - Forest
+ * Side / After working hours - Eau Coulee" (S@b, 22 Oct). Riders deliver in
+ * the day, so the working-hours place is where the parcel goes; the other is
+ * a note. Returns that one row name, or null when the text does not split its
+ * places by hours (a single place, or no hours at all, is for the normal path).
+ */
+export function workingHoursLocality(text: string | null | undefined, names: readonly string[]): string | null {
+  if (!text) return null
+  const byLength = [...names].filter(Boolean).sort((a, b) => b.length - a.length)
+  const named = (segment: string) => {
+    const hits: string[] = []
+    for (const n of byLength) {
+      const f = foldText(n)
+      if (f && wholePhrase(segment, f) && !hits.some((h) => foldText(h).includes(f))) hits.push(n)
+    }
+    return hits
+  }
+  const work = new Set<string>()
+  const all = new Set<string>()
+  for (const raw of text.split(/\n+|[|;,]|(?<=[.!?])\s+/)) {
+    const segment = foldText(raw)
+    if (!segment) continue
+    const places = named(segment)
+    for (const p of places) all.add(p)
+    if (!places.length || AFTER_HOURS.test(segment) || !WORK_HOURS.test(segment)) continue
+    for (const p of places) work.add(p)
+  }
+  if (all.size < 2 || work.size !== 1) return null
+  return [...work][0]
+}
 
 /** Mauritian shorthand -> full name, all in normalised form. */
 export const LOCALITY_SHORTHAND: Record<string, string> = {
@@ -38,6 +169,11 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
   pl: 'port louis',
   'p louis': 'port louis',
   'port lwi': 'port louis',
+  // The mall is spelt Tribeca; the row is "Tribecca Mall". 31 texts in 60 days
+  // wrote one of these, 10 of them "tribeca" alone - typo search is off for
+  // whole messages, so the spelling is an alias, not a near-miss.
+  tribeca: 'tribecca mall',
+  'tribeca mall': 'tribecca mall',
   bb: 'beau bassin',
   'b bassin': 'beau bassin',
   gb: 'grand bay',
@@ -57,12 +193,59 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
   rdr: 'riviere du rempart',
   'r du rempart': 'riviere du rempart',
   gdl: 'goodlands',
-  'st pierre': 'saint pierre',
-  'st julien': 'saint julien village',
+  'st julien': 'st julien village',
+  'riviere noire': 'black river',
   fs: 'forest side',
   'f side': 'forest side',
   'petit riviere': 'petite riviere',
   pointe: 'pointe aux sables',
+  // Names of several places (see AMBIGUOUS_LOCALITIES): written WITH their
+  // area they are that area's row; written alone they resolve to nothing.
+  'reunion maurel': 'petit raffray',
+  'reunion moral': 'petit raffray',
+  'reunion vacoas': 'reunion',
+  'riverside phoenix': 'phoenix',
+  'riverside riviere du rempart': 'riverside',
+}
+
+/**
+ * One name, several places. The catalogue has ONE "Reunion" row, on the
+ * Vacoas route (VAC09), but Reunion Maurel is near Petit Raffray in the north;
+ * ONE "Riverside" row (Riviere du Rempart) but customers write "Riverside
+ * Phoenix" and "Riverside Lane, Pamplemousses". Riders found Petit Raffray
+ * parcels on the Vacoas route (Reunion Maurel, 16 Oct). Written alone, these
+ * names match no row: the AI asks which one (`options`, shown to the customer)
+ * and never confirms an order on them. Written next to an area, `via` sends
+ * the parcel to that area's row. Keys and `via` names are normalised.
+ */
+export const AMBIGUOUS_LOCALITIES: Record<string, { options: string[]; via: Record<string, string> }> = {
+  reunion: {
+    options: ['Reunion Maurel (Petit Raffray)', 'Reunion Vacoas'],
+    via: { vacoas: 'reunion', 'petit raffray': 'petit raffray', 'trois bras': 'petit raffray', 'belle vue maurel': 'petit raffray' },
+  },
+  riverside: {
+    options: ['Riverside (Riviere du Rempart)', 'Riverside Phoenix', 'Riverside Lane, Pamplemousses'],
+    via: { 'riviere du rempart': 'riverside', phoenix: 'phoenix', pamplemousses: 'pamplemousses' },
+  },
+}
+
+/** A match that landed on a bare ambiguous name ("Reunion" alone), not on a qualified one ("Reunion Vacoas" = shorthand). */
+function isBareAmbiguous<T>(m: LocalityMatch<T> | null, nameOf: (r: T) => string): boolean {
+  return Boolean(m && m.how !== 'shorthand' && AMBIGUOUS_LOCALITIES[normaliseLocality(nameOf(m.row))])
+}
+
+/**
+ * The customer named a place that has several namesakes and nothing in the
+ * text says which: the options to ask about. Null when the text resolves to
+ * a row (or names no such place).
+ */
+export function ambiguousLocalityIn<T>(text: string | null | undefined, rows: readonly T[], nameOf: (r: T) => string): { name: string; options: string[] } | null {
+  if (matchAddress(text, rows, nameOf, { fuzzy: false })) return null
+  const loose = matchAddress(text, rows, nameOf, { fuzzy: false, allowAmbiguous: true })
+  if (!loose) return null
+  const key = normaliseLocality(nameOf(loose.row))
+  const entry = AMBIGUOUS_LOCALITIES[key]
+  return entry ? { name: nameOf(loose.row), options: entry.options } : null
 }
 
 /** Human-readable list for the AI prompt, so the reply spells the full name. */
@@ -91,41 +274,207 @@ function typoBudget(len: number): number {
 
 export type LocalityMatch<T> = { row: T; how: 'exact' | 'shorthand' | 'prefix' | 'contains' | 'fuzzy' | 'address' }
 
-export function matchLocality<T>(guess: string | null | undefined, rows: readonly T[], nameOf: (r: T) => string): LocalityMatch<T> | null {
+/**
+ * `allowAmbiguous` only for an address an order ALREADY carries (the open
+ * order, the delivered one being exchanged): re-reading it must not lose it.
+ */
+export function matchLocality<T>(
+  guess: string | null | undefined,
+  rows: readonly T[],
+  nameOf: (r: T) => string,
+  { allowAmbiguous = false }: { allowAmbiguous?: boolean } = {},
+): LocalityMatch<T> | null {
   const direct = matchLocalityText(guess, rows, nameOf)
-  if (direct) return direct
+  if (direct && (allowAmbiguous || !isBareAmbiguous(direct, nameOf))) return direct
+  return matchAddress(guess, rows, nameOf, { allowAmbiguous })
+}
 
-  // A full address: "Trou deau douce beline road", "Beline road, Trou d'Eau Douce",
-  // "Morc Swan, Flic en Flac". The locality is the longest run of words at the
-  // start or the end that resolves on its own once street words are dropped.
-  const words = normaliseLocality(guess ?? '').split(' ').filter((w) => w && !ADDRESS_NOISE.has(w) && !/^\d+[a-z]?$/.test(w))
-  if (words.length < 2) return null
-  for (let k = words.length - 1; k >= 1; k--) {
-    const head = matchLocalityText(words.slice(0, k).join(' '), rows, nameOf, true)
-    if (head) return { row: head.row, how: 'address' }
-    const tail = matchLocalityText(words.slice(words.length - k).join(' '), rows, nameOf, true)
-    if (tail) return { row: tail.row, how: 'address' }
+/** What a place named in an address turned out to be. Lower wins; a street is never returned. */
+const PLAIN = 0
+const LANDMARK = 1
+const TOWN = 2
+/** "Reunion" alone: loses to any other place written beside it, and alone resolves to nothing. */
+const AMBIGUOUS = 2.5
+const STREET = 3
+
+/**
+ * A full address, often naming more than one known place: "7 cascades
+ * Henrietta Vacoas", "Am in Port Louis, Les Salines", "Labourdonnais street
+ * Port Louis", "Rte des Pamplemousses, St Croix". Measured over 30 days of
+ * customer messages (8 Oct), three rules decide which one the rider needs:
+ *
+ * 1. Exact runs before fuzzy ones. "Donatella Cassia ... ville noire" is
+ *    Ville Noire; a surname one typo from Cassis is not an address. Fuzzy
+ *    runs are only consulted when no exact run is usable.
+ * 2. A name on the street side of a road word is a street, never the
+ *    locality: "Avenue Telfair, Quatre Bornes" is Quatre Bornes, "Geoffroy
+ *    road, Bambous" is Bambous, "route Bassin ... Ste Croix" is St Croix.
+ *    Alone ("Palma rd", "Route Bois Cheri") it yields nothing and the agent
+ *    picks - Port Louis names its streets after half the island's towns.
+ * 3. The village or suburb beats the town it sits in, in EITHER order: "Glen
+ *    Park Vacoas" and "Vacoas Glen Park" are both Glen Park (CONTAINER_TOWNS);
+ *    a landmark's namesake sits between the two. Same rank: the first one
+ *    written (Mauritians write small to large).
+ *
+ * Anjita, 8 Oct: "7 cascades Henrietta vacoas" was read as Vacoas because
+ * only the first and last runs were tried and the town sat last.
+ */
+export function matchAddress<T>(
+  guess: string | null | undefined,
+  rows: readonly T[],
+  nameOf: (r: T) => string,
+  // `fuzzy: false` for a whole message rather than an address the model
+  // extracted: over 14 days of customer texts (11 Oct) the typo pass read
+  // "let me the amount" as The Mount. A place the customer actually typed is
+  // spelled closely enough to match exactly after normalisation.
+  { fuzzy = true, allowAmbiguous = false }: { fuzzy?: boolean; allowAmbiguous?: boolean } = {},
+): LocalityMatch<T> | null {
+  const tokens = normaliseLocality(guess ?? '').split(' ').filter(Boolean)
+  // One word is still an address when it is a row ("Trianon", "Tribeca"):
+  // the single window below gets the exact and shorthand passes only.
+  if (tokens.length < 1) return null
+
+  // Windows of filler, numbers and initials are not worth a typo search; they
+  // can still match a row exactly ("s,s,r,n hospital" is S.S.R.N.Hospital).
+  const isFillerOnly = (from: number, to: number) => tokens.slice(from, to).every((w) => FILLER.has(w) || /^\d/.test(w) || w.length === 1)
+  const rowStartsAt = (p: number) => {
+    for (let k = tokens.length - p; k >= 1; k--) {
+      if (matchLocalityText(tokens.slice(p, p + k).join(' '), rows, nameOf, { strict: true, fuzzy: false })) return true
+    }
+    return false
   }
-  return null
+  // "st" is Saint in "Balgobin lane st paul" and Street in "Labourdonnais st
+  // Port Louis". It is Street when no row starts with it and what follows is a
+  // town, a number, filler or nothing; an unknown word after it ("st luis") is
+  // read as a saint, the far more common Mauritian use.
+  const stIsStreet = (i: number) => !rowStartsAt(i) && (i + 1 >= tokens.length || /^\d/.test(tokens[i + 1]) || FILLER.has(tokens[i + 1]) || rowStartsAt(i + 1))
+
+  // streetBy[i] = index of the road word that makes token i a street name, -1 if none.
+  const streetBy = tokens.map(() => -1)
+  const landmarkSide = tokens.map(() => false)
+  tokens.forEach((t, i) => {
+    const prev = i > 0 ? tokens[i - 1] : null
+    const prevIsName = prev !== null && prev.length > 1 && !FILLER.has(prev) && !/^\d/.test(prev)
+    if (ROAD_AFTER_NAME.has(t) || (ROAD_EITHER_SIDE.has(t) && prevIsName) || (t === 'st' && prevIsName && stIsStreet(i))) {
+      if (prev !== null) streetBy[i - 1] = i
+    } else if (ROAD_BEFORE_NAME.has(t) || ROAD_EITHER_SIDE.has(t)) {
+      let j = i + 1
+      while (j < tokens.length && ARTICLES.has(tokens[j])) j++
+      if (j < tokens.length) streetBy[j] = i
+    }
+    if (LANDMARK_AFTER_NAME.has(t) && prev !== null) landmarkSide[i - 1] = true
+  })
+
+  const scan = (fuzzy: boolean) => {
+    const found: { row: T; start: number; rank: number }[] = []
+    for (let start = 0; start < tokens.length; ) {
+      let hit: { row: T; len: number; bare: boolean } | null = null
+      for (let k = tokens.length - start; k >= 1 && !hit; k--) {
+        if (fuzzy && isFillerOnly(start, start + k)) continue
+        const run = matchLocalityText(tokens.slice(start, start + k).join(' '), rows, nameOf, { strict: true, fuzzy })
+        if (run) hit = { row: run.row, len: k, bare: isBareAmbiguous(run, nameOf) }
+      }
+      if (!hit) {
+        start++
+        continue
+      }
+      const last = start + hit.len - 1
+      // A road word INSIDE the matched run is part of the row's own name
+      // ("Chemin Grenier", "Allee Brillant", "Couvent De Lorette Road").
+      const streetFrom = (p: number) => streetBy[p] >= 0 && (streetBy[p] < start || streetBy[p] > last)
+      const rank = streetFrom(start) || streetFrom(last) ? STREET : hit.bare ? AMBIGUOUS : CONTAINER_TOWNS.has(normaliseLocality(nameOf(hit.row))) ? TOWN : landmarkSide[last] ? LANDMARK : PLAIN
+      found.push({ row: hit.row, start, rank })
+      start += hit.len
+    }
+    return found.filter((f) => f.rank !== STREET)
+  }
+
+  const exactRuns = scan(false)
+  const found = exactRuns.length ? exactRuns : fuzzy ? scan(true) : []
+  if (!found.length) return null
+  // "Reunion ... Vacoas" is Reunion Vacoas, "Reunion ... Trois Bras" is the
+  // north: an area written beside an ambiguous name decides which namesake.
+  const ambiguous = found.find((f) => f.rank === AMBIGUOUS)
+  if (ambiguous) {
+    const via = AMBIGUOUS_LOCALITIES[normaliseLocality(nameOf(ambiguous.row))].via
+    for (const f of found) {
+      const target = f !== ambiguous ? via[normaliseLocality(nameOf(f.row))] : undefined
+      const row = target ? normalisedCatalogue(rows, nameOf).find((s) => s.n === target)?.row : undefined
+      if (row) return { row, how: 'address' }
+    }
+  }
+  const best = found.reduce((a, b) => (b.rank < a.rank || (b.rank === a.rank && b.start < a.start) ? b : a))
+  if (best.rank === AMBIGUOUS && !allowAmbiguous) return null
+  return { row: best.row, how: 'address' }
+}
+
+// The address pass tries every window of a text against the catalogue;
+// normalising ~2,000 names once per rows array instead of once per window.
+const catalogueCache = new WeakMap<readonly unknown[], { row: unknown; n: string }[]>()
+/**
+ * A landmark row answers to its name without the landmark word: customers
+ * write "Tribecca", "Jeetoo", "Hilton", never "Tribecca Mall" (31 Tribeca
+ * texts in 60 days, 0 matched). The head is an alias only when no plain row
+ * owns it ("Bagatelle" exists beside "Bagatelle Mall", so the plain row keeps
+ * it) and no other row uses any of its words ("Victoria Hospital" must not
+ * swallow every Victoria). A long last word stands alone too: "jeetoo" for
+ * "Dr. A. G. Jeetoo Hospital". Aliases sit AFTER the real rows so an exact
+ * search finds the row first; a tie in the typo search is one row, not two.
+ */
+export function landmarkAliases<T>(entries: readonly { row: T; n: string }[]): { row: T; n: string }[] {
+  const names = new Set(entries.map((e) => e.n))
+  const rowsUsing = new Map<string, number>()
+  for (const e of entries) for (const t of new Set(e.n.split(' '))) rowsUsing.set(t, (rowsUsing.get(t) ?? 0) + 1)
+  const unique = (t: string) => (rowsUsing.get(t) ?? 0) === 1
+  const out: { row: T; n: string }[] = []
+  for (const e of entries) {
+    const toks = e.n.split(' ')
+    let end = toks.length
+    while (end > 1 && LANDMARK_AFTER_NAME.has(toks[end - 1])) end--
+    if (end === toks.length) continue
+    const head = toks.slice(0, end)
+    const headText = head.join(' ')
+    if (headText.replace(/ /g, '').length >= 5 && !names.has(headText) && head.every(unique)) out.push({ row: e.row, n: headText })
+    const last = head[head.length - 1]
+    if (head.length > 1 && last.length >= 6 && !names.has(last) && unique(last)) out.push({ row: e.row, n: last })
+  }
+  return out
+}
+
+function normalisedCatalogue<T>(rows: readonly T[], nameOf: (r: T) => string): { row: T; n: string }[] {
+  const hit = catalogueCache.get(rows)
+  if (hit) return hit as { row: T; n: string }[]
+  const real = rows.map((r) => ({ row: r, n: normaliseLocality(nameOf(r)) })).filter((s) => s.n)
+  const scored = [...real, ...landmarkAliases(real)]
+  catalogueCache.set(rows, scored)
+  return scored
 }
 
 /**
  * One string against the catalogue. `strict` (address windows) skips the
  * prefix/contains passes: a two-word window like "douce beline" must not pick
- * a locality just because it shares a fragment with one.
+ * a locality just because it shares a fragment with one. `fuzzy: false` keeps
+ * the typo pass out of the way while exact runs are being collected.
  */
-function matchLocalityText<T>(guess: string | null | undefined, rows: readonly T[], nameOf: (r: T) => string, strict = false): LocalityMatch<T> | null {
+function matchLocalityText<T>(
+  guess: string | null | undefined,
+  rows: readonly T[],
+  nameOf: (r: T) => string,
+  { strict = false, fuzzy = true }: { strict?: boolean; fuzzy?: boolean } = {},
+): LocalityMatch<T> | null {
   if (!guess?.trim()) return null
   let g = normaliseLocality(guess)
   if (!g) return null
 
-  const scored = rows.map((r) => ({ row: r, n: normaliseLocality(nameOf(r)) })).filter((s) => s.n)
+  const scored = normalisedCatalogue(rows, nameOf)
   const exactOf = (needle: string) => scored.find((s) => s.n === needle)
 
   const exact = exactOf(g)
   if (exact) return { row: exact.row, how: 'exact' }
 
-  const short = LOCALITY_SHORTHAND[g]
+  // Inside a sentence (strict) a two-letter shorthand is more often a word:
+  // "2 pl" is "2 please", not Port Louis; "1 tab" is a tablet.
+  const short = strict && (g.length <= 2 || g === 'tab') ? undefined : LOCALITY_SHORTHAND[g]
   if (short) {
     const hit = exactOf(short)
     if (hit) return { row: hit.row, how: 'shorthand' }
@@ -139,15 +488,21 @@ function matchLocalityText<T>(guess: string | null | undefined, rows: readonly T
     return cands.every((c) => c.n.startsWith(shortest.n)) ? shortest : null
   }
 
+  // Only the "text is a fragment of a name" direction lives here ("quatre" ->
+  // Quatre Bornes, "aux biches" -> Trou Aux Biches), on whole words: "in beau
+  // bassin" is not a fragment of "st martIN BEAU BASSIN". Text LONGER than a
+  // name is an address and goes through matchAddress, which weighs every place
+  // it names.
   if (g.length >= 3 && !strict) {
-    const prefix = pickBase(scored.filter((s) => s.n.startsWith(g) || g.startsWith(s.n)))
+    const prefix = pickBase(scored.filter((s) => s.n.startsWith(g)))
     if (prefix) return { row: prefix.row, how: 'prefix' }
   }
   if (g.length >= 4 && !strict) {
-    const contains = pickBase(scored.filter((s) => s.n.includes(g) || g.includes(s.n)))
+    const contains = pickBase(scored.filter((s) => ` ${s.n} `.includes(` ${g} `)))
     if (contains) return { row: contains.row, how: 'contains' }
   }
 
+  if (!fuzzy) return null
   const budget = typoBudget(g.length)
   if (budget > 0) {
     let best: { row: T; d: number }[] = []
@@ -156,7 +511,7 @@ function matchLocalityText<T>(guess: string | null | undefined, rows: readonly T
       const d = levenshtein(g, s.n)
       if (d > budget) continue
       if (!best.length || d < best[0].d) best = [{ row: s.row, d }]
-      else if (d === best[0].d) best.push({ row: s.row, d })
+      else if (d === best[0].d && !best.some((b) => b.row === s.row)) best.push({ row: s.row, d })
     }
     if (best.length === 1) return { row: best[0].row, how: 'fuzzy' }
   }

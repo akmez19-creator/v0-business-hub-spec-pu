@@ -1,4 +1,5 @@
 import { generateText, Output } from 'ai'
+import { openaiDirect } from '@/lib/ai/openai-direct'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 
@@ -25,7 +26,7 @@ async function analyzeBatch(
 ): Promise<SimilarGroup[]> {
   // For each batch, we compare against ALL products to catch cross-batch duplicates
   const { output } = await generateText({
-    model: 'openai/gpt-4o-mini',
+    model: openaiDirect('gpt-4o-mini'),
     output: Output.object({
       schema: z.object({
         similar_groups: z.array(z.object({

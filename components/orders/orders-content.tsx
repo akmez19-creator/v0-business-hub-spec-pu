@@ -48,10 +48,21 @@ import { DraggableRegionList } from '@/components/orders/draggable-region-list'
 import { ReorderCard } from '@/components/orders/reorder-card'
 import { BatchContactRow } from '@/components/orders/batch-contact-row'
 import { ModifyOrderSheet } from '@/components/delivery-map/modify-order-sheet'
+import { AddressDetail } from '@/components/deliveries/delivery-address'
+import { verifiedAddress } from '@/lib/delivery-address'
+import { muToday } from '@/lib/business-date'
+import { useActiveRoundRefresh } from '@/lib/use-active-round-refresh'
 
 // Map view temporarily disabled
 
 // ── Types ──
+type ListedDelivery = Pick<Delivery,
+  'id' | 'customer_name' | 'contact_1' | 'contact_2' | 'locality' | 'delivery_verified_addresses' | 'address_pin_recheck' |
+  'status' | 'delivery_date' | 'active_date' | 'rider_id' | 'index_no' | 'qty' | 'products' | 'amount' |
+  'payment_method' | 'payment_juice' | 'payment_cash' | 'payment_bank' | 'payment_status' | 'delivery_notes' |
+  'client_response' | 'delivery_sequence' | 'sales_type' | 'return_product'
+> & Partial<Pick<Delivery, 'is_modified' | 'original_amount'>>
+
 interface ClientOrder {
   key: string
   customerName: string
@@ -62,7 +73,7 @@ interface ClientOrder {
   riderId: string | null
   status: DeliveryStatus
   indexNo: string | null
-  items: Delivery[]
+  items: ListedDelivery[]
   totalAmount: number
   totalQty: number
   clientResponse: string | null
@@ -76,7 +87,7 @@ interface ClientOrder {
 }
 
 interface OrdersContentProps {
-  deliveries: Delivery[]
+  deliveries: ListedDelivery[]
   availableDates: string[]
   selectedDate: string
   riders?: { id: string; name: string }[]
@@ -221,10 +232,10 @@ const DEFAULT_TEMPLATES: Record<string, { label: string; text: string }> = {
 }
 
 // ── Helpers ──
-function groupByClient(deliveries: Delivery[]): ClientOrder[] {
+function groupByClient(deliveries: ListedDelivery[]): ClientOrder[] {
   const map = new Map<string, ClientOrder>()
   for (const d of deliveries) {
-    const key = `${(d.customer_name || '').trim().toLowerCase()}|${(d.contact_1 || '').trim()}|${d.delivery_date}|${d.rider_id || ''}`
+    const key = `${(d.customer_name || '').trim().toLowerCase()}|${(d.contact_1 || '').trim()}|${d.active_date || d.delivery_date}|${d.rider_id || ''}`
     if (!map.has(key)) {
       const region = d.locality?.trim() || 'Unassigned'
       map.set(key, {
@@ -263,6 +274,18 @@ function groupByClient(deliveries: Delivery[]): ClientOrder[] {
   if (d.payment_method) order.paymentMethod = d.payment_method
   if (d.payment_status && d.payment_status !== 'unpaid') order.paymentStatus = d.payment_status
   }
+  for (const order of map.values()) {
+    if (order.items.some((item) => item.address_pin_recheck)) {
+      const withoutMapLinks = (text: string | null) => {
+        if (!text) return null
+        let result = text
+        for (const { start, end } of extractMapsLinks(text).reverse()) result = result.slice(0, start) + result.slice(end)
+        return result.trim() || null
+      }
+      order.clientResponse = withoutMapLinks(order.clientResponse)
+      order.deliveryNotes = withoutMapLinks(order.deliveryNotes)
+    }
+  }
   return Array.from(map.values())
 }
 
@@ -295,6 +318,7 @@ export function OrdersContent({
   const [batchReorder, setBatchReorder] = useState(false)
   const [mounted, setMounted] = useState(false)
   useEffect(() => { setMounted(true) }, [])
+  useActiveRoundRefresh(selectedDate >= muToday() || deliveries.some((order) => order.status === 'pending' || order.status === 'assigned'))
   const [expandedRegions, setExpandedRegions] = useState<Set<string>>(new Set(['__all__']))
   const [riderFilter, setRiderFilter] = useState<string>(searchParams.get('rider') || contractorAsRiderId || 'all')
   const [searchQuery, setSearchQuery] = useState('')
@@ -1236,6 +1260,9 @@ export function OrdersContent({
                                 <span className="text-[11px] text-muted-foreground">{order.locality}</span>
                               </div>
                             )}
+
+                            {[...new Set(order.items.map((item) => verifiedAddress(item)?.detail).filter(Boolean))].map((detail) => <AddressDetail key={detail} detail={detail} />)}
+                            <AddressDetail pinRecheck={order.items.some((item) => item.address_pin_recheck)} />
 
                             {/* Contact + quick actions */}
                             {order.contact1 && (

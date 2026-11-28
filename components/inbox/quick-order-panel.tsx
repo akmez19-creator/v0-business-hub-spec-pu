@@ -26,13 +26,16 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useToast } from '@/hooks/use-toast'
-import { deliveryDayLabel, isNonWorkingDay, offerLabel, priceFor, unitPrice, upcomingDeliveryDates, type Holiday, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { deliveryDayLabel, isNonWorkingDay, MAX_QUICK_ORDER_QTY, offerLabel, priceFor, unitPrice, upcomingDeliveryDates, type Holiday, type QuickOrderProduct } from '@/lib/orders/quick-order'
 import type { UnifiedThread } from '@/lib/inbox/unified'
 import { todayInMauritius, mauritiusNow } from '@/lib/business-date'
 import { composeReturnLine, settle } from '@/lib/orders/follow-up'
 import { Checkbox } from '@/components/ui/checkbox'
-import { amendmentLabel, describeAmendments, detectAmendments, type AmendableField, type Amendment } from '@/lib/inbox/order-amendment'
+import { amendmentLabel, customerWordsSince, describeAmendments, detectAmendments, type AmendableField, type Amendment } from '@/lib/inbox/order-amendment'
+import { wantsDifferentItem } from '@/lib/inbox/after-sales'
+import { amendableOrders } from '@/lib/inbox/ride-with'
 import { CustomerOrderHistory } from './customer-order-history'
+import { OrderProductSelect } from './order-product-select'
 import { localMobile, prefillFromLastDelivery, prefillFromOpenOrder, primaryOpenOrder, useCustomerRecord } from './use-customer-record'
 
 const fetcher = readInbox
@@ -81,7 +84,7 @@ export type QuickOrderController = {
   created: boolean
   /** What the form still lacks, for the message shown when Send is refused. */
   missing: string[]
-  submit: () => Promise<{ ok: boolean; error?: string }>
+  submit: () => Promise<{ ok: boolean; error?: string; dateMoved?: { from: string; to: string } }>
   /** Changes to an EXISTING open order that this reply promises and the agent kept ticked. */
   pendingAmendments: Amendment[]
   /** Writes those changes to the open order; called just before the reply goes out. */
@@ -101,9 +104,22 @@ export function QuickOrderPanel({
   onOperationChange,
   controller,
   messageText,
+  customerMessages,
+  readOnly = false,
+  readOnlyReason = null,
   onAmendmentsChange,
+  salesTypeConfirmed = true,
 }: {
   thread: UnifiedThread
+  /**
+   * The agent picked the order type with their own click. An exchange or trade-in the AI filled in is never
+   * booked on its own (owner, 15 Nov: Bisson Deepaksingh's Electric Grinder was a Rs 875 sale, the AI set
+   * "exchange", the order went out at Rs 0 and the rider had to change it at the door).
+   */
+  salesTypeConfirmed?: boolean
+  /** Another agent holds this lead, so this tab must not raise an order on it. */
+  readOnly?: boolean
+  readOnlyReason?: string | null
   /** Which existing-order fields this send will change, for the composer's button. */
   onAmendmentsChange?: (labels: string) => void
   /**
@@ -111,6 +127,8 @@ export function QuickOrderPanel({
    * for the fields this text actually promises - see lib/inbox/order-amendment.
    */
   messageText: string
+  /** The thread: a note the customer asked for since the order was created is ticked even when the reply only says "Noted". */
+  customerMessages?: ReadonlyArray<{ fromBusiness: boolean; text: string | null; createdAt: string | null }>
   controller?: MutableRefObject<QuickOrderController | null>
   operation: OrderOperation
   onOperationChange: (update: (value: OrderOperation) => OrderOperation) => void
@@ -154,13 +172,21 @@ export function QuickOrderPanel({
 
   // The same delivery-day rules the AI draft quotes to the customer, so the
   // chips and the draft can never offer different days.
+  // The panel stays open for hours: the clock is re-read every 30 s so the cut-off (20:11 on 25 Nov) is
+  // noticed while the agent is typing, not only when the server lifts the day at creation.
+  const [clockTick, setClockTick] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setClockTick((n) => n + 1), 30_000)
+    return () => clearInterval(timer)
+  }, [])
   const deliveryOptions = useMemo(() => {
     const s = data?.settings
     if (!s) return []
     // Mauritius, not the agent's device clock: a laptop left on another
     // timezone must not offer a different day from the server.
     return upcomingDeliveryDates(mauritiusNow(), s.cutoffTime || '20:00', s.deliveryDayScheme || {}, s.holidays || [], 4, s.pinnedDeliveryDate)
-  }, [data?.settings])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data?.settings, clockTick])
 
   const product = useMemo(
     () => products.find((p) => p.id === draft.productId) ?? null,
@@ -217,11 +243,14 @@ export function QuickOrderPanel({
   // and the locality list are both here. Keyed on the delivery id so a re-render
   // never re-applies; the session helper is a no-op for anything already filled.
   const lookup = localMobile(draft.contact1) ?? (thread.channel === 'whatsapp' ? localMobile(thread.recipientId) : null)
-  const { data: record, mutate: mutateRecord } = useCustomerRecord(lookup)
+  const { data: record, mutate: mutateRecord } = useCustomerRecord(lookup, draft.customerName?.trim() || thread.name)
   const lastDelivery = record?.lastDelivery ?? null
+  // Found by name alone (no number on the thread): their number comes along
+  // with the address, so a returning Messenger customer is not asked for it.
+  const phoneOnFile = record?.matchedByName ? record.phone ?? null : null
   const prefill = useMemo(
-    () => (lastDelivery && regions.length ? prefillFromLastDelivery(lastDelivery, regions) : null),
-    [lastDelivery, regions],
+    () => (lastDelivery && regions.length ? prefillFromLastDelivery(lastDelivery, regions, phoneOnFile) : null),
+    [lastDelivery, regions, phoneOnFile],
   )
   const appliedFor = useRef<string | null>(null)
   useEffect(() => {
@@ -243,6 +272,16 @@ export function QuickOrderPanel({
   // A trade-in comes back FROM a different item, so its source is the AI's pick,
   // else the newest past-dated order on this number (the one they are holding).
   const today = todayInMauritius()
+  // MANUAL TRADE-IN (owner, 8 Nov): when no past order is found on this number (bought under another number, walk-in,
+  // before the system), the agent names the item coming back and what the client paid; the door figure is the
+  // difference. The server applies the same rule.
+  // The last refused creation, shown under the button: the toast sits at the bottom of the screen and was half
+  // hidden behind the panel on the agents' laptops ('cannot create, only a warning', 8 Nov).
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [manualReturnItem, setManualReturnItem] = useState('')
+  const [manualCredit, setManualCredit] = useState('')
+  const noteTradeIn = /trade[\s-]*in\s*:\s*([^|\n]+)/i.exec(draft.notes ?? '')?.[1]?.trim() ?? ''
+  const returnItem = manualReturnItem.trim() || noteTradeIn
   const exchangeOf = isExchange
     ? openOrders.find(o => o.id === draft.sourceDeliveryId)
       ?? (product ? openOrders.find(o => (o.products ?? '').trim().toLowerCase() === product.name.trim().toLowerCase()) : undefined)
@@ -258,7 +297,10 @@ export function QuickOrderPanel({
   const tradeIn = isTradeIn && exchangeOf
     ? settle({ kind: 'trade_in', orderAmount: exchangeOf.amount, orderQty: exchangeOf.qty, returnQty: Math.max(1, exchangeOf.qty ?? 1), outValue, allowance: 0 })
     : null
-  const amount = isTradeIn ? tradeIn?.amount ?? 0 : outValue
+  const manualTradeIn = isTradeIn && !exchangeOf
+    ? settle({ kind: 'trade_in', orderAmount: Math.max(0, Number(manualCredit) || 0), orderQty: 1, returnQty: 1, outValue, allowance: 0 })
+    : null
+  const amount = isTradeIn ? (exchangeOf ? tradeIn?.amount ?? 0 : manualTradeIn?.amount ?? outValue) : outValue
   const addOnTarget = created || isFollowUp ? null : primaryOpenOrder(openOrders, today, orderBusiness)
   const addOnPrefill = useMemo(
     () => (addOnTarget && regions.length ? prefillFromOpenOrder(addOnTarget, regions) : null),
@@ -272,43 +314,63 @@ export function QuickOrderPanel({
     addOnAppliedFor.current = key
     onPrefill(addOnPrefill)
   }, [addOnPrefill, addOnTarget, thread.key, onPrefill])
-  // Same product as an open line is the duplicate case, not an add-on.
+  // Only orders this chat can still be about: ahead, or missed within the last
+  // week. A pending row weeks past its day was delivered and never marked, so
+  // it is neither a duplicate of what is being ordered now nor the order this
+  // reply changes (Marie-Ange, 9 Oct: new Sun Protection Sleeves were going to
+  // "update" her 31 Aug Spatula Tongs).
+  const liveOrders = amendableOrders(openOrders, today)
+  const staleOpen = openOrders.filter(o => !liveOrders.includes(o) && !o.parentDeliveryId)
+  // Same product as a live open line is the duplicate case, not an add-on.
   // (An exchange is the same product by definition, so it is never a duplicate.)
-  const sameAsOpen = !isFollowUp && Boolean(product) && openOrders.some(o => (o.products ?? '').trim().toLowerCase() === product!.name.trim().toLowerCase())
+  const sameAsOpen = !isFollowUp && Boolean(product) && liveOrders.some(o => (o.products ?? '').trim().toLowerCase() === product!.name.trim().toLowerCase())
   const addingTo = addOnTarget && product && !sameAsOpen ? addOnTarget : null
 
   // --- Changing an order that already exists ------------------------------
-  // The order this conversation is about: the open row carrying the same
-  // product, else the only open root order on the number. Past-dated pending
-  // rows count here (rescheduling one is exactly the point), unlike the
+  // The order this conversation is about: the live row carrying the same
+  // product, else the only live root order on the number. Rows missed in the
+  // last week count here (rescheduling one is exactly the point), unlike the
   // add-on target which must still be ahead.
   const amendTarget = created || isFollowUp
     ? null
-    : (product ? openOrders.find(o => (o.products ?? '').trim().toLowerCase() === product.name.trim().toLowerCase()) : undefined)
+    : (product ? liveOrders.find(o => (o.products ?? '').trim().toLowerCase() === product.name.trim().toLowerCase()) : undefined)
       ?? (() => {
-        // No product match (the item itself may be what is changing), so fall
-        // back to the one open order this chat can only mean. Add-ons follow
+        // A DIFFERENT product the customer asks for is a new order (or an add-on
+        // riding with an order still ahead) - never a change to the open row,
+        // unless they say "instead of / change it to". Vimla (21 Oct): "Need one
+        // navy blue" Card Holder Wallet was going to reschedule her missed Sun
+        // Protection Sleeve to Pamplemousses.
+        const roots = liveOrders.filter(o => !o.parentDeliveryId && (!orderBusiness || !o.business || o.business === orderBusiness))
+        if (roots.length !== 1) return null
+        const swapAsked = wantsDifferentItem(messageText)
+          || wantsDifferentItem(customerMessages ? customerWordsSince(customerMessages, roots[0].createdAt) : null)
+        if (product && !addingTo && !swapAsked) return null
+        // No product named (the item itself may be what is changing), so fall
+        // back to the one live order this chat can only mean. Add-ons follow
         // their root, and the other business's orders are not this chat's.
-        const roots = openOrders.filter(o => !o.parentDeliveryId && (!orderBusiness || !o.business || o.business === orderBusiness))
-        return roots.length === 1 ? roots[0] : null
+        return roots[0]
       })()
       ?? null
   // While adding a SECOND item, the quantity and product describe that new
   // item, not the open row - only the shared day and address may move.
   const amendments = useMemo(() => amendTarget ? detectAmendments({
-    open: { deliveryDate: amendTarget.deliveryDate, qty: amendTarget.qty, locality: amendTarget.locality, products: amendTarget.products },
+    open: { deliveryDate: amendTarget.deliveryDate, qty: amendTarget.qty, locality: amendTarget.locality, products: amendTarget.products, notes: amendTarget.notes },
     next: {
       deliveryDate: draft.deliveryDate,
       qty: addingTo ? Number(amendTarget.qty ?? 0) : draft.qty,
       region: draft.region,
       productName: addingTo ? null : product?.name ?? null,
+      notes: draft.notes,
     },
     text: messageText,
     regions,
-  }) : [], [amendTarget, addingTo, draft.deliveryDate, draft.qty, draft.region, product, messageText, regions])
+    addingItem: Boolean(addingTo),
+    customerText: customerMessages ? customerWordsSince(customerMessages, amendTarget.createdAt) : null,
+  }) : [], [amendTarget, addingTo, draft.deliveryDate, draft.qty, draft.region, draft.notes, product, messageText, regions, customerMessages])
 
-  // Fields the message states are ticked for the agent; the rest are theirs to
-  // decide. Keyed by what is on offer so a new draft re-proposes cleanly.
+  // Fields the message (or, for a note, the customer's own words) states are
+  // ticked for the agent; the rest are theirs to decide. Keyed by what is on
+  // offer so a new draft re-proposes cleanly.
   const [amendChoice, setAmendChoice] = useState<Partial<Record<AmendableField, boolean>>>({})
   const amendKey = `${thread.key}|${amendTarget?.id ?? ''}|${amendments.map(a => `${a.field}:${a.to}:${a.confirmed}`).join(',')}`
   const amendKeyRef = useRef(amendKey)
@@ -330,6 +392,7 @@ export function QuickOrderPanel({
       if (a.field === 'qty') payload.qty = a.value
       if (a.field === 'region') payload.region = a.value
       if (a.field === 'product') payload.products = a.value
+      if (a.field === 'notes') payload.notes = a.value
     }
     try {
       const res = await fetch('/api/inbox/order-amendment', {
@@ -368,8 +431,10 @@ export function QuickOrderPanel({
   }, [isFollowUp, exchangeOfId, draft.sourceDeliveryId])
 
   const missing: string[] = []
+  const followUpUnconfirmed = isFollowUp && !salesTypeConfirmed
+  if (followUpUnconfirmed) missing.push(`your confirmation that this is really ${isExchange ? 'an exchange' : 'a trade-in'} (the AI set it)`)
   // Without the order the item came from there is no paid figure to credit.
-  if (isTradeIn && !exchangeOf) missing.push('the past order the item comes from')
+  if (isTradeIn && !exchangeOf && !returnItem) missing.push('the item coming back (type it below, or "TRADE IN : item" in the notes)')
   if (!draft.customerName.trim()) missing.push('name')
   if (!draft.contact1.trim()) missing.push('phone')
   if (!draft.region.trim()) missing.push('locality')
@@ -387,7 +452,7 @@ export function QuickOrderPanel({
   })()
   if (closedDay) missing.push(`another delivery date (${deliveryDayLabel(draft.deliveryDate)} is ${closedDay})`)
 
-  const submit = async (): Promise<{ ok: boolean; error?: string }> => {
+  const submit = async (): Promise<{ ok: boolean; error?: string; dateMoved?: { from: string; to: string } }> => {
     if (created) return { ok: true }
     if (missing.length || !product) return { ok: false, error: `Still need: ${missing.join(', ')}` }
     if (saving || submitting.current) return { ok: false, error: 'An order is already being created.' }
@@ -414,7 +479,9 @@ export function QuickOrderPanel({
           salesType: draft.salesType,
           // The faulty unit the rider collects, and the delivered order it came
           // from; the server re-checks that order belongs to this phone.
-          returnProduct: isExchange ? product.name : isTradeIn && exchangeOf ? composeReturnLine(exchangeOf.products ?? '', Math.max(1, exchangeOf.qty ?? 1)) : undefined,
+          returnProduct: isExchange ? product.name : isTradeIn ? (exchangeOf ? composeReturnLine(exchangeOf.products ?? '', Math.max(1, exchangeOf.qty ?? 1)) : returnItem) : undefined,
+          // Manual trade-in (no past order on this number): the credit the agent typed; the server settles with it.
+          tradeInCredit: isTradeIn && !exchangeOf ? Math.max(0, Number(manualCredit) || 0) : undefined,
           sourceDeliveryId: isFollowUp ? draft.sourceDeliveryId ?? exchangeOf?.id ?? undefined : undefined,
           // Trade-in: the server reads the credit off the source row and settles
           // against this catalogue value; the amount above is display only.
@@ -429,8 +496,11 @@ export function QuickOrderPanel({
         success: boolean
         error?: string
         proformaLink?: string | null
+        deliveryDate?: string
+        deliveryDateLifted?: string | null
       }
       if (!json.success) {
+        setSubmitError(json.error ?? 'Unknown error')
         toast({
           title: 'Order not created',
           description: json.error ?? 'Unknown error',
@@ -438,9 +508,20 @@ export function QuickOrderPanel({
         })
         return { ok: false, error: json.error ?? 'Unknown error' }
       }
+      setSubmitError(null)
       const result = { proformaLink: json.proformaLink ?? null }
       setCreated(result)
       onOrderCreated(result)
+      // The server lifted a stale / too-early date to the rule's first delivery day: the agent must tell the client.
+      const dateMoved = typeof json.deliveryDateLifted === 'string' && typeof json.deliveryDate === 'string'
+        ? { from: json.deliveryDateLifted, to: json.deliveryDate } : undefined
+      if (dateMoved) {
+        toast({
+          title: `Delivery moved to ${dateMoved.to}`,
+          description: `${dateMoved.from} is before the first delivery day the rule allows (the cut-off has passed or the vans had left). The confirmation now says ${dateMoved.to}.`,
+          variant: 'destructive',
+        })
+      }
       toast({
         title: isExchange ? 'Exchange created' : isTradeIn ? 'Trade-in created' : addingTo ? 'Added to order' : 'Order created',
         description: isExchange
@@ -449,7 +530,7 @@ export function QuickOrderPanel({
             ? `${draft.qty} × ${product.name} for ${draft.customerName} - the rider collects ${exchangeOf?.products?.trim() || 'the delivered item'}; ${amount > 0 ? `collects Rs ${amount.toLocaleString('en-GB')}` : amount < 0 ? `pays back Rs ${Math.abs(amount).toLocaleString('en-GB')}` : 'nothing to collect'}`
             : addingTo ? `${product.name} rides with ${addingTo.products?.trim() || 'the open order'} for ${draft.customerName}` : `${product.name} for ${draft.customerName}`,
       })
-      return { ok: true }
+      return { ok: true, dateMoved }
     } catch (e) {
       const error = e instanceof Error ? e.message : 'Network error'
       toast({ title: 'Order not created', description: error, variant: 'destructive' })
@@ -532,6 +613,17 @@ export function QuickOrderPanel({
           </div>
         ) : null}
 
+        {/* An order weeks past its day is still "pending" only because nobody
+            marked it delivered. Say so, so the agent knows this reply does not
+            rewrite it - and that Deliveries needs a tick. */}
+        {!created && !isFollowUp && staleOpen.length ? (
+          <p className="text-xs leading-relaxed text-muted-foreground text-pretty">
+            {staleOpen.length === 1
+              ? `${staleOpen[0].deliveryDate ? `The ${deliveryDayLabel(staleOpen[0].deliveryDate)} order` : 'An undated order'} (${staleOpen[0].products ?? 'no product'}) is still marked pending but is over a week old, so this reply starts a new order and leaves it as it is.`
+              : `${staleOpen.length} orders over a week old are still marked pending; this reply starts a new order and leaves them as they are.`}
+          </p>
+        ) : null}
+
         {/* Say plainly what the AI could not resolve. A blank field with no
             explanation reads as a bug; this reads as a decision to confirm. */}
         {unmatched?.product || unmatched?.locality ? (
@@ -597,6 +689,21 @@ export function QuickOrderPanel({
               </Button>
             ))}
           </div>
+          {followUpUnconfirmed ? (
+            <div role="alert" className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5">
+              <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                {`The AI set this as ${isExchange ? 'an EXCHANGE (Rs 0, faulty unit comes back)' : 'a TRADE-IN'}. Held until you confirm.`}
+              </p>
+              <div className="flex gap-1.5">
+                <Button type="button" size="sm" variant="outline" onClick={() => onChange({ ...draft, salesType: 'sale', sourceDeliveryId: null }, 'salesType')}>
+                  {"No, it's a sale"}
+                </Button>
+                <Button type="button" size="sm" onClick={() => onChange({ ...draft }, 'salesType')}>
+                  {isExchange ? 'Yes, exchange' : 'Yes, trade-in'}
+                </Button>
+              </div>
+            </div>
+          ) : null}
           {isExchange ? (
             <p className="text-xs text-muted-foreground">Replacement at no charge; the rider brings the new unit and takes the faulty one back.</p>
           ) : null}
@@ -604,28 +711,26 @@ export function QuickOrderPanel({
             <p className="text-xs text-muted-foreground">
               {exchangeOf
                 ? `A different item goes out; the rider collects ${exchangeOf.products?.trim() || 'the delivered item'} and Rs ${exchangeOf.amount.toLocaleString('en-GB')} they paid for it is credited.`
-                : 'A different item goes out in place of one already delivered. No past order found on this number yet to read the credit from.'}
+                : 'A different item goes out in place of one already delivered. No past order found on this number - name the item coming back and what the client paid for it.'}
             </p>
+          ) : null}
+          {isTradeIn && !exchangeOf ? (
+            <div className="grid grid-cols-[1fr_7rem] gap-2">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="qo-return-item" className="text-xs">Item coming back</Label>
+                <Input id="qo-return-item" value={manualReturnItem || noteTradeIn} onChange={(e) => setManualReturnItem(e.target.value)} placeholder="e.g. Geemy nose trimmer" className="h-9" />
+              </div>
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="qo-credit" className="text-xs">Paid before (Rs)</Label>
+                <Input id="qo-credit" type="number" inputMode="numeric" min={0} value={manualCredit} onChange={(e) => setManualCredit(e.target.value)} placeholder="0" className="h-9" />
+              </div>
+            </div>
           ) : null}
         </div>
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="qo-product">Product</Label>
-          <Select
-            value={draft.productId ?? ''}
-            onValueChange={(v) => set('productId', v)}
-          >
-            <SelectTrigger id="qo-product">
-              <SelectValue placeholder="Choose a product" />
-            </SelectTrigger>
-            <SelectContent className="max-h-[320px]">
-              {products.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <OrderProductSelect id="qo-product" products={products} value={draft.productId ?? ''} onChange={(id) => set('productId', id)} />
           {product && offerLabel(product) ? (
             <p className="text-xs text-primary">{offerLabel(product)}</p>
           ) : null}
@@ -638,9 +743,9 @@ export function QuickOrderPanel({
               id="qo-qty"
               type="number"
               min={1}
-              max={50}
+              max={MAX_QUICK_ORDER_QTY}
               value={draft.qty}
-              onChange={(e) => set('qty', Math.min(50, Math.max(1, Number(e.target.value) || 1)))}
+              onChange={(e) => set('qty', Math.min(MAX_QUICK_ORDER_QTY, Math.max(1, Number(e.target.value) || 1)))}
             />
           </div>
           <div className="flex flex-1 flex-col gap-1.5">
@@ -802,7 +907,7 @@ export function QuickOrderPanel({
         ) : (
           <>
             {previousCreated?.proformaLink ? <a href={previousCreated.proformaLink} target="_blank" rel="noopener noreferrer" className="text-center text-xs underline">View previous order confirmation</a> : null}
-            <Button onClick={submit} disabled={missing.length > 0 || saving}>
+            <Button onClick={submit} disabled={missing.length > 0 || saving || readOnly}>
               {saving ? (
                 <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
@@ -810,7 +915,15 @@ export function QuickOrderPanel({
               )}
               {saving ? (addingTo ? 'Adding...' : 'Creating...') : isExchange ? 'Create exchange' : isTradeIn ? 'Create trade-in' : addingTo ? 'Add to open order' : 'Create order'}
             </Button>
-            {missing.length ? (
+            {readOnly ? (
+              <p role="status" className="text-center text-xs text-amber-600 dark:text-amber-400">
+                {readOnlyReason || 'Another agent has this lead.'} Take over the lead to raise the order.
+              </p>
+            ) : submitError ? (
+              <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-center text-xs font-medium text-destructive">
+                Not created: {submitError}
+              </p>
+            ) : missing.length ? (
               <p className="text-center text-xs text-muted-foreground">
                 Still need: {missing.join(', ')}
               </p>

@@ -66,7 +66,7 @@ const navItems: NavItem[] = [
   },
   {
     href: '/dashboard/inbox',
-    label: 'Inbox',
+    label: 'Lead Desk',
     icon: MessageSquare,
     roles: ['admin', 'manager', 'marketing_agent'],
   },
@@ -97,6 +97,7 @@ const navItems: NavItem[] = [
       { href: '/dashboard/purchasing/suppliers', label: 'Foreign Suppliers', icon: Building2 },
       { href: '/dashboard/purchasing/reorders', label: 'Reorders', icon: ClipboardList },
       { href: '/dashboard/purchasing/local', label: 'Local Purchases', icon: ClipboardList },
+      { href: '/dashboard/purchasing/supplier-listings', label: 'Supplier Listings', icon: Building2 },
     ],
   },
   {
@@ -190,6 +191,7 @@ export function DashboardHeader({ profile }: { profile: Profile }) {
     // Check for specific pages first
     if (pathname.includes('/ads')) return 'Ads Manager'
     if (pathname.includes('/inventory')) return 'Products'
+    if (pathname.startsWith('/dashboard/purchasing/supplier-listings')) return 'Supplier Listings'
     if (pathname.startsWith('/dashboard/purchasing/suppliers')) return 'Foreign Suppliers'
     if (pathname.startsWith('/dashboard/purchasing/local/orders')) return 'Local Supplier Orders'
     if (pathname.startsWith('/dashboard/purchasing/local/history')) return 'Saved Local Purchases'

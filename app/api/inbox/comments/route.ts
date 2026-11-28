@@ -22,6 +22,8 @@ import {
 import { markCommentDeleted, markCommentHidden } from '@/lib/facebook/comment-store'
 import { createAdminClient } from '@/lib/supabase/server'
 import { recordAgentActivity } from '@/lib/agent-activity'
+import { parseReplyAudit } from '@/lib/inbox/reply-audit'
+import { recordReplyAudit } from '@/lib/inbox/reply-audit-store'
 
 /**
  * Page comments as an inbox channel.
@@ -203,8 +205,10 @@ export async function POST(request: Request) {
         const sent = isInstagram
           ? await sendInstagramPrivateReply(page, commentId, message)
           : await sendPrivateReply(page, commentId, message)
-        void recordAgentActivity({ userId: user.id, kind: 'inbox_reply', channel: 'comment', threadKey: `comment:${commentId}` })
-        let publicNote: string | null = null
+      void recordAgentActivity({ userId: user.id, kind: 'inbox_reply', channel: 'comment', threadKey: `comment:${commentId}` })
+      const audit = parseReplyAudit((body as { audit?: unknown }).audit)
+      if (audit) await recordReplyAudit({ userId: user.id, channel: 'comment', threadKey: `comment:${commentId}`, sentText: message, audit })
+      let publicNote: string | null = null
         try {
           publicNote = isInstagram
             ? (await replyToInstagramComment(page, commentId, PUBLIC_INBOX_NOTE)).id ?? null

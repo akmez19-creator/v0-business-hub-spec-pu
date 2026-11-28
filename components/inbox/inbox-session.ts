@@ -1,6 +1,7 @@
 import type { OrderDraft } from './quick-order-panel'
 import type { UnifiedThread } from '@/lib/inbox/unified'
 import { whatsappConversationKey } from '@/lib/inbox/whatsapp-identity'
+import type { SpecGap } from '@/lib/inbox/product-facts'
 
 export type AssistResult = {
   success: boolean
@@ -10,6 +11,8 @@ export type AssistResult = {
   reply?: string
   /** Set when a standby model produced the draft; shown beside the AI label. */
   notice?: string | null
+  /** The customer asked for a specification nothing on file answers; the composer offers to put it on file. */
+  specGap?: SpecGap | null
   order?: OrderDraft
   unmatched?: { product: string | null; locality: string | null } | null
 }
@@ -34,6 +37,11 @@ export type LeadSession = {
   assistRequest: number
   assistError: string | null
   assistNotice: string | null
+  assistSpecGap: SpecGap | null
+  /** The AI's reply for this turn exactly as produced, kept even after the agent edits the box, so the send can be measured against it. */
+  aiDraft: string | null
+  /** The order fields the AI read from the conversation, before seeds and agent edits. */
+  aiOrder: Partial<OrderDraft> | null
   unmatched: AssistResult['unmatched']
   sending: boolean
   /** The server tried to read the latest customer photo/video and could not (expired link, reader down). */
@@ -47,7 +55,8 @@ export function newLeadSession(): LeadSession {
     draft: '', draftVersion: 0, draftTouched: false, draftOrigin: 'manual',
     order: { customerName: '', contact1: '', contact2: '', region: '', productId: null, qty: 1, notes: '', deliveryDate: '', salesType: 'sale', sourceDeliveryId: null },
     orderTouched: {}, orderOperation: { saving: false, created: null, previousCreated: null, business: '' },
-    assisting: false, assisted: false, assistRequest: 0, assistError: null, assistNotice: null,
+    assisting: false, assisted: false, assistRequest: 0, assistError: null, assistNotice: null, assistSpecGap: null,
+    aiDraft: null, aiOrder: null,
     unmatched: null, sending: false, attachmentsUnread: false, attachment: null,
   }
 }
@@ -92,7 +101,7 @@ export function seedOrderFromThread(state: LeadSession, thread: Pick<UnifiedThre
 
 /** What the customer's last delivery recorded fills only EMPTY, untouched fields and never marks them touched,
  * so what the agent types and what the AI reads in THIS conversation both still win. */
-export type RecordSeedFields = Partial<Pick<OrderDraft, 'customerName' | 'contact2' | 'region' | 'notes' | 'deliveryDate'>>
+export type RecordSeedFields = Partial<Pick<OrderDraft, 'customerName' | 'contact1' | 'contact2' | 'region' | 'notes' | 'deliveryDate'>>
 
 export function seedOrderFromRecord(state: LeadSession, fields: RecordSeedFields): LeadSession {
   const next = { ...state.order }
@@ -111,7 +120,7 @@ export function beginAnotherOrder(state: OrderOperation): OrderOperation {
 /** An answer belongs to one request; edits made while it ran always win. */
 export function applyAssistResult(state: LeadSession, request: number, draftVersion: number, force: boolean, result: AssistResult): LeadSession {
   if (state.assistRequest !== request) return state
-  const next = { ...state, assisting: false, assistError: result.success ? null : result.error || 'Could not draft a reply', assistNotice: result.success ? result.notice ?? null : null }
+  const next = { ...state, assisting: false, assistError: result.success ? null : result.error || 'Could not draft a reply', assistNotice: result.success ? result.notice ?? null : null, assistSpecGap: result.success ? result.specGap ?? null : null }
   if (!result.success) {
     // Drafting no longer waits on unreadable media, so this should not come back;
     // if it ever does, remember the unread media AND keep the error visible,
@@ -123,8 +132,12 @@ export function applyAssistResult(state: LeadSession, request: number, draftVers
     next.draft = result.reply ?? ''
     next.draftOrigin = 'ai'
   }
+  // Remembered even when the agent's own typing kept the box: the send is
+  // still measured against what the AI would have said.
+  next.aiDraft = result.reply?.trim() ? result.reply : null
   next.unmatched = result.unmatched ?? null
   if (result.order) {
+    next.aiOrder = { ...result.order }
     next.order = { ...state.order }
     for (const key of Object.keys(result.order) as (keyof OrderDraft)[]) {
       const value = result.order[key]
@@ -140,7 +153,8 @@ export function applyAssistResult(state: LeadSession, request: number, draftVers
 export function completeSend(state: LeadSession, sentText: string, draftVersion: number): LeadSession {
   // The attachment went out with this send whatever happened to the text since.
   if (state.draftVersion !== draftVersion || state.draft !== sentText) return { ...state, sending: false, attachment: null }
-  return { ...state, sending: false, draft: '', draftVersion: state.draftVersion + 1, draftTouched: true, draftOrigin: 'manual', attachment: null }
+  // The AI draft was answered by this send; a second message typed right after it is the agent's own.
+  return { ...state, sending: false, draft: '', draftVersion: state.draftVersion + 1, draftTouched: true, draftOrigin: 'manual', attachment: null, aiDraft: null }
 }
 
 /** Failed refreshes throw so SWR keeps its last successful cached value. */

@@ -65,10 +65,17 @@ async function updateSummary(db: Db, a: WhatsAppWrite, previous: any, contact: a
     first_ad_id=COALESCE(first_ad_id,$10),
     first_ad_headline=CASE WHEN first_ad_id IS NULL THEN $11 ELSE first_ad_headline END,
     first_ad_source_url=CASE WHEN first_ad_id IS NULL THEN $12 ELSE first_ad_source_url END,
-    first_ad_at=CASE WHEN first_ad_id IS NULL AND $10::text IS NOT NULL THEN $13 ELSE first_ad_at END
+    first_ad_at=CASE WHEN first_ad_id IS NULL AND $10::text IS NOT NULL THEN $13 ELSE first_ad_at END,
+    latest_ad_id=CASE WHEN $10::text IS NOT NULL AND ($13::timestamptz>=COALESCE(latest_ad_at,'epoch')) THEN $10 ELSE latest_ad_id END,
+    latest_ad_name=CASE WHEN $10::text IS NOT NULL AND ($13::timestamptz>=COALESCE(latest_ad_at,'epoch')) THEN CASE WHEN latest_ad_id=$10 THEN latest_ad_name WHEN first_ad_id=$10 THEN first_ad_name END ELSE latest_ad_name END,
+    latest_ad_at=CASE WHEN $10::text IS NOT NULL AND ($13::timestamptz>=COALESCE(latest_ad_at,'epoch')) THEN $13 ELSE latest_ad_at END
     WHERE wa_id=$1 AND phone_number_id=$2`,[a.waId,a.phoneNumberId,latestAt??null,inboundAt??null,snippet??null,unread,
     a.direction==='out'?null:a.profileName||null,a.displayPhone??null,newContent?1:0,
     a.ad?.ad_id??null,a.ad?.ad_headline??null,a.ad?.ad_source_url??null,a.timestamp])
+  // Every click, not just the first: the thread's subject is the LATEST ad and
+  // the earlier ones (with what was ordered) are its history.
+  if(a.ad?.ad_id) await db.query(`INSERT INTO inbox_ad_clicks(channel,phone_number_id,customer_id,ad_id,source,clicked_at)
+    VALUES('whatsapp',$1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,[a.phoneNumberId,a.waId,a.ad.ad_id,a.ad.ad_source_type??null,a.timestamp])
 }
 
 /** Unknown but signed webhook numbers remain stored/readable; this never grants permission to send. */

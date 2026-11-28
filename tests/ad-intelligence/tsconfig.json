@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "strict": true, "noEmit": true, "incremental": false },
+  "include": [
+    "../../next-env.d.ts",
+    "../../lib/ad-intelligence/**/*.ts",
+    "../../components/ad-intelligence/**/*.tsx",
+    "../../app/api/ad-intelligence/**/*.ts",
+    "../../app/api/cron/ad-intelligence/route.ts",
+    "../../app/dashboard/ad-intelligence/**/*.tsx",
+    "./**/*.ts",
+    "./**/*.tsx",
+    "../../scripts/vitest-ad-intelligence.config.mts",
+    "../../scripts/vite-ad-intelligence.config.mts"
+  ],
+  "exclude": ["../../node_modules"]
+}

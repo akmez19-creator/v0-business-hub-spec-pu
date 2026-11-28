@@ -35,6 +35,10 @@ export async function GET(request: Request) {
     const url = new URL(request.url)
     const raw = url.searchParams.get('entryDate')
     const entryDate = raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null
+    // Optional ?entryTo= turns the single day into an inclusive range (the TV
+    // wall's week / month views).
+    const rawTo = url.searchParams.get('entryTo')
+    const entryTo = entryDate && rawTo && /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : null
 
     const adminDb = createAdminClient()
 
@@ -44,7 +48,8 @@ export async function GET(request: Request) {
     const rows: Row[] = []
     for (let from = 0; ; from += PAGE) {
       let q = adminDb.from('deliveries').select('ad_id, products').range(from, from + PAGE - 1)
-      if (entryDate) q = q.eq('entry_date', entryDate)
+      if (entryDate && entryTo) q = q.gte('entry_date', entryDate).lte('entry_date', entryTo)
+      else if (entryDate) q = q.eq('entry_date', entryDate)
       const { data, error } = await q
       if (error) {
         console.error('[v0] attribution-gaps query error:', error)

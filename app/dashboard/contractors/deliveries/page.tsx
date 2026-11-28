@@ -1,5 +1,8 @@
+import { compareRte } from '@/lib/allocation/rte'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { muToday } from '@/lib/business-date'
+import { filterRiderRound } from '@/lib/rider-round-roster'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { OrdersContent } from '@/components/orders/orders-content'
 
@@ -53,7 +56,7 @@ export default async function ContractorOrdersPage({
   // Get riders under this contractor
   const { data: allRiders } = await supabase
     .from('riders')
-    .select('id, name, juice_policy')
+    .select('id, name, juice_policy, profile_id')
     .eq('contractor_id', contractor.id)
     .order('name')
 
@@ -67,11 +70,10 @@ export default async function ContractorOrdersPage({
   }
 
   // Check if contractor also acts as rider
-  const contractorAsRider = riders.find(r =>
-    r.name?.toLowerCase() === contractor.name?.toLowerCase()
-  ) || null
+  const contractorAsRider = riders.find(r => (r as { profile_id?: string | null }).profile_id && (r as { profile_id?: string | null }).profile_id === contractor.profile_id) || null
 
-  // Get validated stock dates (only show orders for dates where stock is validated)
+  // Past rounds keep the stock-validation requirement; live rounds can be previewed here read-only.
+  const today = muToday()
   let availableDates: string[] = []
   const { data: validatedStockDates } = await supabase
     .from('contractor_stock_validation')
@@ -84,29 +86,20 @@ export default async function ContractorOrdersPage({
     (validatedStockDates || []).map((v: any) => v.stock_date)
   )
 
-  if (riderIds.length > 0 && validatedDateSet.size > 0) {
-    // Only include dates that have validated stock AND deliveries
-    const { data: dateRows } = await supabase
-      .from('deliveries')
-      .select('active_date')
-      .in('rider_id', riderIds)
-      // Still intersected with VALIDATED stock dates - that gate is deliberate
-      // and unchanged. Only the delivery side moves to the due day, so an order
-      // rescheduled onto an already-validated day shows up on that day.
-      .in('active_date', Array.from(validatedDateSet))
-      .order('active_date', { ascending: false })
-
-    const dateSet = new Set<string>()
-    for (const row of dateRows || []) {
-      if (row.active_date) dateSet.add(row.active_date)
-    }
-    availableDates = Array.from(dateSet).sort().reverse()
+  if (riderIds.length) {
+    const [{ data: upcoming, error: upcomingError }, { data: history, error: historyError }] = await Promise.all([
+      supabase.from('deliveries').select('active_date').in('rider_id', riderIds).gte('active_date', today).neq('status', 'cancelled').order('active_date'),
+      validatedDateSet.size
+        ? supabase.from('deliveries').select('active_date').in('rider_id', riderIds).in('active_date', [...validatedDateSet]).order('active_date', { ascending: false })
+        : Promise.resolve({ data: [], error: null }),
+    ])
+    if (upcomingError || historyError) throw new Error('Could not load your delivery dates.')
+    availableDates = [...new Set([...(upcoming ?? []), ...(history ?? [])].flatMap((row) => row.active_date ? [row.active_date as string] : []))].sort().reverse()
   }
 
-  // Selected date
   const selectedDate = params.date && availableDates.includes(params.date)
     ? params.date
-    : availableDates[0] || ''
+    : availableDates.findLast((date) => date >= today) ?? availableDates[0] ?? ''
 
   // Fetch all deliveries for the selected date (by rider_ids + by contractor_id for unassigned)
   let deliveries: any[] = []
@@ -116,11 +109,11 @@ export default async function ContractorOrdersPage({
     if (riderIds.length > 0) {
       const { data } = await supabase
         .from('deliveries')
-        .select('id, customer_name, contact_1, contact_2, locality, status, delivery_date, active_date, rescheduled_to, reschedule_requested_to, rider_id, index_no, qty, products, amount, payment_method, payment_juice, payment_cash, payment_bank, payment_status, notes, delivery_notes, client_response, created_at, latitude, longitude, delivery_sequence, sales_type, return_product')
+        .select('id, customer_name, contact_1, contact_2, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, status, delivery_date, active_date, rescheduled_to, reschedule_requested_to, rider_id, index_no, qty, products, amount, payment_method, payment_juice, payment_cash, payment_bank, payment_status, notes, delivery_notes, client_response, created_at, latitude, longitude, delivery_sequence, sales_type, return_product, rte')
         .in('rider_id', riderIds)
         .eq('active_date', selectedDate)
-        .order('locality', { ascending: true })
-        .order('created_at', { ascending: true })
+        .order('customer_name', { ascending: true })
+        .order('rte', { ascending: true })
 
       for (const d of data || []) {
         if (!seen.has(d.id)) {
@@ -132,11 +125,12 @@ export default async function ContractorOrdersPage({
     // 2. Unassigned deliveries linked to this contractor
     const { data: unassigned } = await supabase
       .from('deliveries')
-      .select('id, customer_name, contact_1, contact_2, locality, status, delivery_date, active_date, rescheduled_to, reschedule_requested_to, rider_id, index_no, qty, products, amount, payment_method, payment_juice, payment_cash, payment_bank, payment_status, notes, delivery_notes, client_response, created_at, latitude, longitude, delivery_sequence, sales_type, return_product')
+      .select('id, customer_name, contact_1, contact_2, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, status, delivery_date, active_date, rescheduled_to, reschedule_requested_to, rider_id, index_no, qty, products, amount, payment_method, payment_juice, payment_cash, payment_bank, payment_status, notes, delivery_notes, client_response, created_at, latitude, longitude, delivery_sequence, sales_type, return_product, rte')
       .eq('contractor_id', contractor.id)
       .eq('active_date', selectedDate)
       .is('rider_id', null)
-      .order('locality', { ascending: true })
+      .order('customer_name', { ascending: true })
+      .order('rte', { ascending: true })
 
     for (const d of unassigned || []) {
       if (!seen.has(d.id)) {
@@ -144,6 +138,9 @@ export default async function ContractorOrdersPage({
         deliveries.push(d)
       }
     }
+    deliveries = await filterRiderRound(deliveries, selectedDate)
+    // Client name A-Z, then RTE (same order as the Results page and the rider PDF).
+    deliveries.sort((a, b) => String(a.customer_name ?? '').localeCompare(String(b.customer_name ?? ''), undefined, { sensitivity: 'base' }) || compareRte((a as { rte?: string | null }).rte, (b as { rte?: string | null }).rte))
   }
 
   // Group by unique client to get correct counts
@@ -207,8 +204,9 @@ export default async function ContractorOrdersPage({
         isAlsoRider={!!contractorAsRider}
         hasPartners={contractor?.has_partners ?? false}
       >
+        {!validatedDateSet.has(selectedDate) && <p className="mx-4 mt-4 rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">Planned deliveries. Stock for this round has not been validated yet.</p>}
         <OrdersContent
-        deliveries={deliveries}
+          deliveries={deliveries}
         availableDates={availableDates}
         selectedDate={selectedDate}
         riders={riders}

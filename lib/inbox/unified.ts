@@ -8,9 +8,11 @@
  */
 
 import { deriveStage, STAGE_PRIORITY, type LeadStage } from './stage'
-import { isClosingAcknowledgement } from './acknowledgement'
+import { closesThread } from './acknowledgement'
 import type { ThreadMark } from './thread-marks'
 import type { ThreadStar } from './thread-stars'
+import type { CallRecord } from './call-list'
+import { isOrderConfirmationMessage } from './assist-prompt'
 import { whatsappConversationKey } from './whatsapp-identity'
 
 export type UnifiedChannel = 'messenger' | 'whatsapp' | 'comment'
@@ -21,6 +23,7 @@ export type UnifiedThread = {
   channel: UnifiedChannel
   /** Native id, used to preselect the thread in its own channel view. */
   nativeId: string
+  commentPostId?: string
   name: string
   snippet: string
   /** ISO timestamp of the last activity, or null when never contacted. */
@@ -47,9 +50,13 @@ export type UnifiedThread = {
    * id, in which case the UI must not offer a reply box.
    */
   recipientId: string | null
-  /** Click-to-WhatsApp attribution. Messenger threads never carry this. */
+  /** The LATEST ad they clicked (Messenger via the page webhook, WhatsApp via the referral). */
   adId: string | null
   adName: string | null
+  /** When the latest ad was clicked, so the UI can say "today" vs "in September". */
+  adClickedAt?: string | null
+  /** Every distinct ad they clicked, newest first, with the product each sold. */
+  adHistory?: ThreadAdClick[]
 
   /** Display label for what they are asking about. */
   product: string | null
@@ -79,6 +86,14 @@ export type UnifiedThread = {
   mark?: ThreadMark | null
   /** Escalation flag with the agent's written explanation. Merged client-side. */
   star?: ThreadStar | null
+  /** Outcome of the last phone call to this lead (WhatsApp To call list). Merged client-side. */
+  call?: CallRecord | null
+  /** WhatsApp: our last message was the order confirmation - booked, nothing left to chase by phone. */
+  orderConfirmedLast?: boolean
+  /** WhatsApp: a non-cancelled delivery exists on this number around the enquiry - already a client, the rider calls. */
+  orderOnFile?: boolean
+  /** WhatsApp: the customer only sent Meta's prefilled ad-click greeting - a tap, not an enquiry. */
+  adClickOnly?: boolean
   /**
    * WhatsApp only: Meta's record says the customer spoke last, but the phone
    * (GREEN-API) saw a later outgoing message. Someone answered from the
@@ -117,8 +132,18 @@ export type ChannelFilter = 'all' | UnifiedChannel
 /** 'ads' means any ad-sourced thread; any other string is a specific ad id. */
 export type AdFilter = 'all' | 'ads' | string
 
+export type ThreadAdClick = {
+  adId: string
+  adName: string | null
+  clickedAt: string
+  product: string | null
+  productId: string | null
+}
+
 /** Attribution fields the API attaches to every channel row alike. */
 type AttributedRow = {
+  adClickedAt?: string | null
+  adHistory?: ThreadAdClick[]
   product?: string | null
   productId?: string | null
   productCategory?: string | null
@@ -127,6 +152,8 @@ type AttributedRow = {
   campaignActive?: boolean
   messageCount?: number
   lastFromCustomer?: boolean
+  /** Text of our newest message, so a short "Yes" can be read against the question it answers. Null when unknown. */
+  lastOutboundText?: string | null
 }
 
 export type MessengerRow = AttributedRow & {
@@ -160,6 +187,8 @@ export function effectiveDone(doneAt: string | null | undefined, updatedAt: stri
 
 export type WhatsAppRow = AttributedRow & {
   waId: string
+  customerTextCount?: number
+  orderOnFileAt?: string | null
   phoneNumberId?: string | null
   pageId?: string | null
   businessName?: string | null
@@ -174,6 +203,10 @@ export type WhatsAppRow = AttributedRow & {
   firstAdId?: string | null
   firstAdName?: string | null
   firstAdHeadline?: string | null
+  firstAdAt?: string | null
+  latestAdId?: string | null
+  latestAdName?: string | null
+  latestAdAt?: string | null
 }
 
 export function fromMessenger(c: MessengerRow): UnifiedThread {
@@ -181,7 +214,7 @@ export function fromMessenger(c: MessengerRow): UnifiedThread {
   const done = effectiveDone(c.doneAt, updatedAt)
   return {
     done,
-    closingAck: !done && c.lastFromCustomer === true && (c.messageCount ?? 0) > 1 && isClosingAcknowledgement(c.snippet),
+    closingAck: !done && c.lastFromCustomer === true && (c.messageCount ?? 0) > 1 && closesThread(c.snippet, c.lastOutboundText),
     lastReplyBasis: done ? 'business-suite-done' : 'meta',
     key: `messenger:${c.id}`,
     channel: 'messenger',
@@ -198,6 +231,8 @@ export function fromMessenger(c: MessengerRow): UnifiedThread {
     // thread that predates the subscription - Graph cannot backfill it.
     adId: c.adId ?? null,
     adName: c.adName ?? null,
+    adClickedAt: c.adClickedAt ?? null,
+    adHistory: c.adHistory ?? [],
     ...attribution(done ? { ...c, lastFromCustomer: false } : c, updatedAt, c.product ? 'ad' : null),
   }
 }
@@ -209,7 +244,10 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
   const lastFromCustomer = c.lastFromCustomer ?? false
   return {
     answeredByPhone: false,
-    closingAck: lastFromCustomer && (c.messageCount ?? 0) > 1 && isClosingAcknowledgement(c.lastSnippet),
+    closingAck: lastFromCustomer && (c.messageCount ?? 0) > 1 && closesThread(c.lastSnippet, c.lastOutboundText),
+    orderConfirmedLast: !lastFromCustomer && isOrderConfirmationMessage(c.lastOutboundText),
+    orderOnFile: Boolean(c.orderOnFileAt),
+    adClickOnly: c.customerTextCount === 0,
     lastReplyBasis: 'meta',
     key: whatsappConversationKey(c),
     channel: 'whatsapp',
@@ -225,16 +263,20 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
     canSend: c.canSend,
     unreadStateKnown: c.unreadStateKnown,
     recipientId: c.waId,
-    adId: c.firstAdId ?? null,
+    // The thread is about the ad they clicked LAST; the first one lives in adHistory.
+    adId: c.latestAdId ?? c.firstAdId ?? null,
     // The headline Meta sends is the PAGE name on every ad, so it is only a
     // last resort - never preferred over the resolved ad name.
-    adName: c.firstAdName ?? c.firstAdHeadline ?? null,
+    adName: (c.latestAdId && c.latestAdId !== c.firstAdId ? c.latestAdName : c.latestAdName ?? c.firstAdName) ?? c.firstAdHeadline ?? null,
+    adClickedAt: c.latestAdAt ?? c.firstAdAt ?? null,
+    adHistory: c.adHistory ?? [],
     ...attribution({ ...c, lastFromCustomer }, updatedAt, c.product ? 'ad' : null),
   }
 }
 
 export type CommentRow = AttributedRow & {
   id: string
+  postId?: string
   message?: string | null
   createdTime?: string | null
   authorName?: string | null
@@ -256,6 +298,7 @@ export function fromComment(c: CommentRow): UnifiedThread {
     key: `comment:${c.id}`,
     channel: 'comment',
     nativeId: c.id,
+    commentPostId: c.postId,
     name: c.authorName?.trim() || 'Facebook user',
     snippet: c.message ?? '',
     updatedAt,
@@ -346,6 +389,58 @@ export function filterThreads(
   return words.every((w) => haystack.includes(w) || matchesPhone(w, digits))
   })
   }
+
+/**
+ * The threads behind a delivery row ("View client messages" on All Deliveries).
+ *
+ * A delivery knows the customer's phones and name, never the Messenger id, so
+ * the phones are tried first (WhatsApp threads carry them; Messenger ones do
+ * not) and the name is the fallback for Messenger buyers. Every contact on
+ * the row is tried: contact_1 is sometimes our own business line copied from
+ * the thread header, with the real customer in contact_2. Newest thread first
+ * so the one that gets opened is the live conversation, not a 2024 enquiry.
+ * Returns which field matched so the caller can put that word in the search
+ * box and the queue shows exactly the threads that were found.
+ */
+export function findCustomerThreads(
+  rows: UnifiedThread[],
+  customer: { phones?: (string | null | undefined)[]; name?: string | null },
+): { threads: UnifiedThread[]; matchedOn: 'phone' | 'name' | null; query: string } {
+  const needles = phoneNeedles(customer.phones ?? [])
+  for (const needle of needles) {
+    const threads = rows.filter((r) => {
+      if (r.channel !== 'whatsapp') return false
+      const digits = (r.recipientId ?? r.nativeId).replace(/\D/g, '')
+      return digits.endsWith(needle)
+    })
+    if (threads.length) return { threads: newestFirst(threads), matchedOn: 'phone', query: needle }
+  }
+  const name = foldText(customer.name ?? '')
+  if (name) {
+    const threads = rows.filter((r) => foldText(r.name) === name)
+    if (threads.length) return { threads: newestFirst(threads), matchedOn: 'name', query: customer.name!.trim() }
+  }
+  return { threads: [], matchedOn: null, query: needles[0] ?? (customer.name ?? '').trim() }
+}
+
+/**
+ * Local Mauritian numbers are 8 digits; a stored "+230 5250 0684" and a
+ * WhatsApp waId "23052500684" must meet, so each phone becomes its last 7
+ * digits. Anything shorter is not a phone and is dropped.
+ */
+export function phoneNeedles(phones: (string | null | undefined)[]): string[] {
+  const out: string[] = []
+  for (const raw of phones) {
+    const digits = (raw ?? '').replace(/\D/g, '')
+    const needle = digits.length > 7 ? digits.slice(-7) : digits
+    if (needle.length >= 7 && !out.includes(needle)) out.push(needle)
+  }
+  return out
+}
+
+function newestFirst(rows: UnifiedThread[]): UnifiedThread[] {
+  return [...rows].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+}
 
 /** A word made only of digits and phone punctuation ("+230", "5250-1972") is compared on its digits. */
 export function matchesPhone(word: string, digits: string): boolean {

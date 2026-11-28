@@ -74,7 +74,7 @@ describe('middleware route boundaries', () => {
     '/auth/login', '/auth/sign-up', '/auth/sign-up-success', '/auth/error', '/auth/callback',
     '/shop', '/shop/products', '/api/shop/media', '/api/webhooks/messenger',
     '/api/cron/inbox-reconcile',
-    '/api/cron/inbox-autopilot', '/api/cron/inbox-followups',
+    '/api/cron/inbox-autopilot', '/api/cron/inbox-followups', '/api/cron/ad-intelligence',
   ])('%s does not refresh an expired staff cookie', async path => {
     const { fetcher } = stalledFetch()
     const response = await middleware(request(path, { expired: true }))
@@ -90,7 +90,7 @@ describe('middleware route boundaries', () => {
     expect(fetcher).not.toHaveBeenCalled()
   })
 
-  it.each(['/api/private', '/api/cron/inbox-followups/extra', '/api/extension-other'])('does not exempt %s from the session gate', async path => {
+  it.each(['/api/private', '/api/cron/inbox-followups/extra', '/api/cron/ad-intelligence/extra', '/api/ad-intelligence', '/api/extension-other'])('does not exempt %s from the session gate', async path => {
     const { fetcher } = stalledFetch()
     const response = await middleware(request(path, { anonymous: true, bearer: 'Bearer not-a-session' }))
     expect(response.status).toBe(401)

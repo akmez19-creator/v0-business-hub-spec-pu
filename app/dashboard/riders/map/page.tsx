@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation'
 import { muToday } from '@/lib/business-date'
 import { createClient } from '@/lib/supabase/server'
+import { filterRiderRound, findRiderMapDate } from '@/lib/rider-round-roster'
 import { RiderMobileLayout } from '@/components/rider/mobile-layout'
 import { MapPageContent } from '@/app/dashboard/contractors/map/map-content'
 
@@ -56,41 +57,15 @@ export default async function RiderMapPage() {
   const level = Math.floor(deliveryCount / 50) + 1
   const xpInCurrentLevel = deliveryCount % 50
 
-  // Get today's date
-  const today = muToday()
-
-  // Fetch rider's deliveries for today
-  let deliveries: any[] = []
-  const { data: todayData } = await supabase
+  const roundDate = await findRiderMapDate(supabase, [rider.id], muToday())
+  const { data, error } = await supabase
     .from('deliveries')
-    .select('id, customer_name, contact_1, locality, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, sales_type, return_product, is_modified, modification_count, delivered_at')
+    .select('id, customer_name, contact_1, locality, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, address_pin_recheck, delivery_verified_addresses(detail, locality, verified_at), sales_type, return_product, is_modified, modification_count, delivered_at')
     .eq('rider_id', rider.id)
-    // The day it is TO BE delivered - see riders/stock/page.tsx. Filtering the
-    // immutable `delivery_date` kept a rescheduled stop off the rider's map on
-    // the very day he had to drive to it.
-    .eq('active_date', today)
+    .eq('active_date', roundDate)
     .order('delivery_sequence', { ascending: true })
-
-  if (todayData && todayData.length > 0) {
-    deliveries = todayData
-  } else {
-    // Fall back to latest date with deliveries
-    const { data: latestData } = await supabase
-      .from('deliveries')
-      .select('id, customer_name, contact_1, locality, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, sales_type, return_product, is_modified, modification_count, delivered_at')
-      .eq('rider_id', rider.id)
-      // Ordered and grouped by `active_date` to match the primary query above.
-      // Mixing the two would pick a "latest day" by one date and then filter by
-      // the other, which can return an empty map on a day that has work.
-      .order('active_date', { ascending: false })
-      .limit(100)
-
-    const latestDate = latestData?.[0]?.active_date
-    if (latestDate) {
-      deliveries = latestData!.filter(d => d.active_date === latestDate)
-    }
-  }
-
+  if (error) throw new Error('Could not load your delivery map.')
+  const deliveries = await filterRiderRound(data ?? [], roundDate)
   const riderMap = { [rider.id]: rider.name }
 
   return (
@@ -103,7 +78,7 @@ export default async function RiderMapPage() {
       <MapPageContent
         deliveries={deliveries}
         riderMap={riderMap}
-        deliveryDate={deliveries[0]?.delivery_date || today}
+        deliveryDate={roundDate}
         apiKey={process.env.MAPBOX_TOKEN || ''}
         userName={profile.name || rider.name || 'Rider'}
         userPhoto={rider.photo_url || null}

@@ -1,5 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { muToday } from '@/lib/business-date'
+import { filterRiderRound } from '@/lib/rider-round-roster'
 import { RiderMobileLayout } from '@/components/rider/mobile-layout'
 import { OrdersContent } from '@/components/orders/orders-content'
 
@@ -73,6 +75,7 @@ export default async function RiderOrdersPage({
     // out as 12 Sep, and there is deliberately no upper bound so a future
     // re-attempt day is reachable rather than silently absent.
     .gte('active_date', sixtyDaysAgo.toISOString().split('T')[0])
+    .neq('status', 'cancelled')
     .order('active_date', { ascending: false })
 
   const dateSet = new Set<string>()
@@ -82,20 +85,24 @@ export default async function RiderOrdersPage({
   const availableDates = Array.from(dateSet).sort().reverse()
 
   // Selected date
-  const selectedDate = params.date && availableDates.includes(params.date)
+  const today = muToday()
+  const selectedDate = params.date && /^\d{4}-\d{2}-\d{2}$/.test(params.date) && new Date(`${params.date}T00:00:00Z`).toJSON()?.slice(0, 10) === params.date
     ? params.date
-    : availableDates[0] || new Date().toISOString().split('T')[0]
+    : availableDates.findLast((date) => date >= today) ?? availableDates[0] ?? today
+  if (!availableDates.includes(selectedDate)) availableDates.push(selectedDate)
+  availableDates.sort().reverse()
 
   // Fetch all deliveries for the selected date
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('deliveries')
-    .select('id, customer_name, contact_1, contact_2, locality, status, delivery_date, active_date, rescheduled_to, reschedule_requested_to, rider_id, index_no, qty, products, amount, payment_method, payment_juice, payment_cash, payment_bank, payment_status, notes, delivery_notes, client_response, created_at, latitude, longitude, delivery_sequence, sales_type, return_product')
+    .select('id, customer_name, contact_1, contact_2, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, status, delivery_date, active_date, rescheduled_to, reschedule_requested_to, rider_id, index_no, qty, products, amount, payment_method, payment_juice, payment_cash, payment_bank, payment_status, notes, delivery_notes, client_response, created_at, latitude, longitude, delivery_sequence, sales_type, return_product')
     .eq('rider_id', rider.id)
     .eq('active_date', selectedDate)
     .order('locality', { ascending: true })
     .order('created_at', { ascending: true })
 
-  const deliveries = data || []
+  if (error) throw new Error('Could not load your delivery round.')
+  const deliveries = await filterRiderRound(data ?? [], selectedDate)
 
   // Group by unique client to get correct counts
   const clientMap = new Map<string, { status: string }>()

@@ -32,6 +32,7 @@ interface EarningsContentProps {
     totalPaidOut: number
     balanceOwed: number
     riderRate: number
+    payMode?: 'daily' | 'per_delivery'
   }
   recentPayouts: any[]
   riderId?: string
@@ -55,7 +56,9 @@ export function RiderEarningsContent({
   const current = periodData[selectedPeriod]
 
   // Weekly goal
-  const weeklyGoal = stats.riderRate * 50 // 50 deliveries a week goal
+  const daily = stats.payMode === 'daily'
+  const unit = daily ? 'day' : 'del'
+  const weeklyGoal = daily ? stats.riderRate * 6 : stats.riderRate * 50 // 6 days or 50 deliveries a week
   const goalProgress = weeklyGoal > 0 ? Math.min((stats.weeklyEarnings / weeklyGoal) * 100, 100) : 0
 
   return (
@@ -82,12 +85,12 @@ export function RiderEarningsContent({
           <div className="p-3 rounded-xl bg-muted/30">
             <p className="text-[10px] text-muted-foreground">Past Month</p>
             <p className="text-base font-bold text-foreground">Rs {stats.lastMonthEarnings.toLocaleString()}</p>
-            <p className="text-[10px] text-muted-foreground">{stats.lastMonthDelivered} del</p>
+            <p className="text-[10px] text-muted-foreground">{stats.lastMonthDelivered} {unit}</p>
           </div>
           <div className="p-3 rounded-xl bg-primary/10">
             <p className="text-[10px] text-muted-foreground">This Month</p>
             <p className="text-base font-bold text-primary">Rs {stats.monthlyEarnings.toLocaleString()}</p>
-            <p className="text-[10px] text-muted-foreground">{stats.monthDelivered} del</p>
+            <p className="text-[10px] text-muted-foreground">{stats.monthDelivered} {unit}</p>
           </div>
           <div className="p-3 rounded-xl bg-emerald-500/10">
             <p className="text-[10px] text-muted-foreground">Cash Available</p>
@@ -132,13 +135,13 @@ export function RiderEarningsContent({
               Rs {current.earnings.toLocaleString()}
             </p>
             <p className="text-xs text-muted-foreground mt-0.5">
-              {current.delivered} unique delivered clients
+              {daily ? `${current.delivered} day${current.delivered === 1 ? '' : 's'} worked` : `${current.delivered} unique delivered clients`}
             </p>
           </div>
           <div className="text-right">
             <p className="text-xs text-muted-foreground">Rate</p>
             <p className="text-lg font-bold text-primary">Rs {stats.riderRate}</p>
-            <p className="text-[10px] text-muted-foreground">per delivery</p>
+            <p className="text-[10px] text-muted-foreground">{daily ? 'per day' : 'per delivery'}</p>
           </div>
         </div>
       </div>
@@ -194,7 +197,7 @@ export function RiderEarningsContent({
           </div>
           <div className="px-3 py-1.5 rounded-xl bg-primary/10 border border-primary/20">
             <span className="text-lg font-bold text-primary">Rs {stats.riderRate}</span>
-            <span className="text-xs text-muted-foreground ml-1">/ delivery</span>
+            <span className="text-xs text-muted-foreground ml-1">{daily ? '/ day' : '/ delivery'}</span>
           </div>
         </div>
       </div>

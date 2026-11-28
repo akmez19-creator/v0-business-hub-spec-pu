@@ -3,6 +3,8 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { getProductMatcher } from '@/lib/products/catalogue'
 import { productFromAdName } from '@/lib/facebook/ad-product-name'
 import { getInboxPage } from '@/lib/facebook/messages'
+import { fbGet } from '@/lib/facebook/graph'
+import { metaPausedUntil } from '@/lib/facebook/rate-pause'
 import { after } from 'next/server'
 import { connectInboxDatabase } from './pg'
 import { firstRecoveryWebhook, recoveredInboundIsUnread } from './recovery/webhook-state.mjs'
@@ -119,8 +121,11 @@ export async function recordMessengerMessage(msg: IncomingMessage): Promise<void
        last_message_at=CASE WHEN $4 THEN $5::timestamptz ELSE last_message_at END,
        last_snippet=CASE WHEN $4 THEN $6 ELSE last_snippet END,
        last_from_customer=CASE WHEN $4 THEN $7 ELSE last_from_customer END,
+       last_outbound_text=CASE WHEN $4 AND NOT $7 THEN $8 ELSE last_outbound_text END,
        updated_at=clock_timestamp() WHERE id=$1`,
-      [existing.id,count,unread,advances,new Date(newest.created_at).toISOString(),preview,newest.direction === 'in'])
+      [existing.id,count,unread,advances,new Date(newest.created_at).toISOString(),preview,newest.direction === 'in',
+        // Our newest message's words, kept so the list can tell "Yes" to our question from "Thanks" after our answer.
+        newest.direction === 'out' ? newest.body?.slice(0, 500) ?? null : null])
     await client.query('COMMIT')
   } catch {
     await client.query('ROLLBACK').catch(() => {})
@@ -130,23 +135,36 @@ export async function recordMessengerMessage(msg: IncomingMessage): Promise<void
   }
   // Customer naming and ad enrichment retain the existing behavior without
   // placing external Graph requests before the durable delivery acknowledgment.
-  if (createdConversation || needsAttribution || needsName) after(async () => {
-    try {
-      const db = createAdminClient()
-      if (createdConversation || needsName) {
-        const [pageName, customerName] = await Promise.all([pageNameFor(pageId),customerNameFor(pageId,psid)])
-        if (pageName) await db.from('messenger_conversations').update({page_name:pageName})
-          .eq('page_id',pageId).eq('psid',psid).is('page_name',null)
-        if (customerName) await db.from('messenger_conversations').update({customer_name:customerName})
-          .eq('page_id',pageId).eq('psid',psid).is('customer_name',null)
-      }
-      if (needsAttribution) {
-        const attribution = await attributionFor(pageId,psid)
-        if (Object.keys(attribution).length) await db.from('messenger_conversations').update(attribution)
-          .eq('page_id',pageId).eq('psid',psid).is('ad_id',null)
-      }
-    } catch { console.log('[v0] messenger: optional conversation enrichment deferred') }
-  })
+  if (createdConversation || needsAttribution || needsName) after(() =>
+    enrichMessengerConversation(pageId, psid, { name: createdConversation || needsName, attribution: needsAttribution }))
+}
+
+/**
+ * Fill page name, customer name and ad/product on a thread. Only ever fills
+ * NULL columns, so it is safe to call again for a thread that is already done.
+ *
+ * Shared by the webhook and the catch-up importer: a thread Meta never pushed
+ * by webhook arrives through the importer, which writes bare rows - those
+ * showed "Facebook user" with no ad product until this ran for them too.
+ */
+export async function enrichMessengerConversation(
+  pageId: string, psid: string, need: { name: boolean; attribution: boolean },
+): Promise<void> {
+  try {
+    const db = createAdminClient()
+    if (need.name) {
+      const [pageName, customerName] = await Promise.all([pageNameFor(pageId),customerNameFor(pageId,psid)])
+      if (pageName) await db.from('messenger_conversations').update({page_name:pageName})
+        .eq('page_id',pageId).eq('psid',psid).is('page_name',null)
+      if (customerName) await db.from('messenger_conversations').update({customer_name:customerName})
+        .eq('page_id',pageId).eq('psid',psid).is('customer_name',null)
+    }
+    if (need.attribution) {
+      const attribution = await attributionFor(pageId,psid)
+      if (Object.keys(attribution).length) await db.from('messenger_conversations').update(attribution)
+        .eq('page_id',pageId).eq('psid',psid).is('ad_id',null)
+    }
+  } catch { console.log('[v0] messenger: optional conversation enrichment deferred') }
 }
 
 /**
@@ -162,6 +180,9 @@ export async function recordMessengerMessage(msg: IncomingMessage): Promise<void
  */
 async function customerNameFor(pageId: string, psid: string): Promise<string | null> {
   try {
+    // A name is never worth a request to an app Meta is refusing: on 15 Nov this lookup ran every minute for
+    // every unnamed thread during the block, outside the history worker's own pause.
+    if (await metaPausedUntil()) return null
     const page = await getInboxPage(pageId)
     if (!page || page.id !== pageId) return null
 
@@ -169,9 +190,10 @@ async function customerNameFor(pageId: string, psid: string): Promise<string | n
       `https://graph.facebook.com/v21.0/${pageId}/conversations` +
       `?user_id=${encodeURIComponent(psid)}&fields=participants` +
       `&access_token=${encodeURIComponent(page.access_token)}`
-    const json = (await (await fetch(url, {signal:AbortSignal.timeout(5000)})).json()) as {
+    // Through the shared client, so a refusal here pauses every other caller too.
+    const json = await fbGet<{
       data?: { participants?: { data?: { id?: string; name?: string }[] } }[]
-    }
+    }>(url, { cacheTtl: 0, timeoutMs: 5000 })
     const participants = json.data?.[0]?.participants?.data ?? []
     return participants.find((p) => p.id !== pageId)?.name ?? null
   } catch {
@@ -259,6 +281,17 @@ const PRIVATE_REPLY_DAYS = 7
  * is still inside the 7-day private-reply period and the customer has not
  * written anything themselves; null for an ordinary conversation.
  */
+/** When the customer last wrote to this Page, from our own record. Null when nothing inbound is stored. */
+export async function lastInboundAt(pageId: string, psid: string): Promise<Date | null> {
+  const db = createAdminClient()
+  const { data } = await db.from('messenger_messages')
+    .select('created_at')
+    .eq('page_id', pageId).eq('psid', psid).eq('direction', 'in')
+    .order('created_at', { ascending: false }).limit(1).maybeSingle()
+  const at = data?.created_at ? new Date(data.created_at as string) : null
+  return at && !Number.isNaN(at.getTime()) ? at : null
+}
+
 export async function findCommentOpener(pageId: string, psid: string): Promise<{ commentId: string; openedAt: string; alreadyReplied: boolean } | null> {
   const db = createAdminClient()
   const { data, error } = await db.from('messenger_messages')

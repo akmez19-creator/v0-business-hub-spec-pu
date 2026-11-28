@@ -10,6 +10,7 @@
  */
 
 import { detectAmendments, type Amendment } from '@/lib/inbox/order-amendment'
+import { AMEND_WINDOW_DAYS, amendableOrders, isAmendable, shiftYmd } from '@/lib/inbox/ride-with'
 
 let failures = 0
 const check = (name: string, actual: unknown, expected: unknown) => {
@@ -68,6 +69,39 @@ console.log('\nQuantity')
   check('a bare price is not a quantity', shape(detectAmendments({ open, next, text: 'The price is Rs 575 for the 12 tablets pack.' })), { qty: 'hold:the message does not state it' })
 }
 
+console.log('\nQuantity: the message is the contract, even when the panel was not touched')
+{
+  // Disha Sewdine, 23 Sep: she wrote "2 for me", the draft promised 2, and the
+  // panel still mirrored the open order at 1. Nothing differed, so nothing was
+  // proposed and the quantity had to be changed by hand.
+  const open = { deliveryDate: '2026-09-24', qty: 1, locality: 'Candos', products: 'Magnetic Window Cleaner' }
+  const next = { deliveryDate: '2026-09-24', qty: 1, region: 'Candos', productName: 'Magnetic Window Cleaner' }
+  const says = (text: string) => shape(detectAmendments({ open, next, text }))
+
+  check('a promised quantity moves the order',
+    says("No problem, Disha! I've updated your order to 2 x Magnetic Window Cleaner, total Rs 775."),
+    { qty: 'apply:2' })
+  check('plain "x2" wording', says('Noted, your order is now x2 Magnetic Window Cleaner.'), { qty: 'apply:2' })
+
+  // Numbers our own messages carry that are NOT the count.
+  check('a price alone changes nothing', says('The total for your order is Rs 775 with free delivery.'), {})
+  check('warranty years are not a quantity', says('Your order includes a 2 year warranty on the device.'), {})
+  check('a question only offers', says('Would you like 2 x Magnetic Window Cleaner instead?'), {})
+  check('conflicting counts stay manual', says('Your order is updated to 2 x Magnetic Window Cleaner and 1 x Floor Cleaner.'), {})
+  check('restating the current quantity changes nothing', says('Confirming your order of 1 x Magnetic Window Cleaner.'), {})
+
+  // The panel still wins when the agent has set it by hand.
+  check('panel quantity still applies',
+    shape(detectAmendments({ open, next: { ...next, qty: 3 }, text: 'Your order is updated to 3 x Magnetic Window Cleaner.' })),
+    { qty: 'apply:3' })
+
+  // Adding a SECOND item: "2 x" describes the new row, not the open one.
+  check('adding an item leaves the open row alone',
+    shape(detectAmendments({ open, next: { ...next, productName: null }, addingItem: true,
+      text: 'Noted, we add 2 x Floor Cleaner to your order.' })),
+    {})
+}
+
 console.log('\nProduct: an addition is not a swap')
 {
   const open = { deliveryDate: '2026-09-21', qty: 1, locality: 'Rose Hill', products: 'Washing Machine Cleaner' }
@@ -122,6 +156,46 @@ console.log('\nLocality: the message is the contract, even when the panel was no
   check('panel choice still needs the message to back it up',
     shape(detectAmendments({ open, next: { ...next, region: 'Quatre Bornes' }, text: 'Noted, Monday 21 September.', regions })),
     { deliveryDate: 'apply:2026-09-21', region: 'hold:the message does not state it' })
+}
+
+console.log('\nMarie-Ange - a 31 Aug pending Spatula Tongs is history, not the order a 9 Oct chat updates')
+{
+  const today = '2026-10-09'
+  check('window is one week', AMEND_WINDOW_DAYS, 7)
+  check('31 Aug row is not amendable on 9 Oct', isAmendable({ deliveryDate: '2026-08-31' }, today), false)
+  check('exactly 7 days back still is (missed, being rescheduled)', isAmendable({ deliveryDate: '2026-10-02' }, today), true)
+  check('8 days back is not', isAmendable({ deliveryDate: '2026-10-01' }, today), false)
+  check('today is', isAmendable({ deliveryDate: '2026-10-09' }, today), true)
+  check('ahead is', isAmendable({ deliveryDate: '2026-10-12T00:00:00+04:00' }, today), true)
+  check('no date is not', isAmendable({ deliveryDate: null }, today), false)
+  const rows = [
+    { id: 'old', deliveryDate: '2026-08-31' },
+    { id: 'missed', deliveryDate: '2026-10-07' },
+    { id: 'ahead', deliveryDate: '2026-10-10' },
+  ]
+  check('amendableOrders keeps the live rows in order', amendableOrders(rows, today).map((r) => r.id), ['missed', 'ahead'])
+
+  console.log('\nS@b (22 Oct) - working hours Forest Side, after hours Eau Coulee: the day place is the address')
+  {
+    const open = { deliveryDate: '2026-10-23', qty: 1, locality: 'Curepipe', products: '2 IN 1 Eyebrow Trimmer', notes: null }
+    const next = { deliveryDate: '2026-10-23', qty: 1, region: 'Curepipe', productName: '2 IN 1 Eyebrow Trimmer', notes: 'Working hours - Forest Side | After working hours - Eau Coulee' }
+    const regions = ['Curepipe', 'Forest Side', 'Eau Coulee', 'Floreal', 'Rose Hill']
+    const customerText = 'Ok\nWorking hours - forest side \n\nAfter Working hours - eau coulée'
+    const text = 'We updated your notes: deliver to Forest Side during working hours, and Eau Coulée after. The rider will call on the day to confirm.'
+    check('Forest Side moves the order, Eau Coulee stays a note', shape(detectAmendments({ open, next, text, regions, customerText })), {
+      region: 'apply:Forest Side',
+      notes: 'apply:Working hours - Forest Side | After working hours - Eau Coulee',
+    })
+    check('two places without hours still move nothing',
+      shape(detectAmendments({ open, next: { ...next, notes: null }, text: 'We can deliver to Forest Side or Eau Coulée, whichever suits you.', regions })), {})
+  }
+
+  console.log('\nshiftYmd - whole days, no UTC drift')
+  check('a week back', shiftYmd('2026-10-09', -7), '2026-10-02')
+  check('across a month end', shiftYmd('2026-03-03', -7), '2026-02-24')
+  check('across a year end', shiftYmd('2026-01-03', -7), '2025-12-27')
+  check('forward across a month end', shiftYmd('2026-01-30', 3), '2026-02-02')
+  check('garbage is returned as is', shiftYmd('soon', -7), 'soon')
 }
 
 console.log(failures ? `\n${failures} FAILED\n` : '\nall pinned cases pass\n')

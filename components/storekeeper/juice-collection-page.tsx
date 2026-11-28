@@ -274,15 +274,21 @@ function ContractorJuiceSheet({
   const [saving, setSaving] = useState(false)
   const supabase = createClient()
 
-  // Calculate totals
-  const totalExpected = deliveries.reduce((t, d) => t + d.payment_juice, 0)
-  
+  // ONE BATCH AT A TIME (owner, 5 Nov). A day can hold entries the contractor already transferred AND entries added
+  // or changed afterwards (Cedric, Rs 2,997 on Hishaam's 4 Nov): the store collects what was transferred, and the
+  // rest is flagged as still awaiting the contractor's transfer - it must not be mixed into the expected total.
+  const transferred = deliveries.filter(d => d.juice_transferred_at)
+  const awaiting = deliveries.filter(d => !d.juice_transferred_at)
+  const batch = transferred.length ? transferred : deliveries
+  const totalExpected = batch.reduce((t, d) => t + d.payment_juice, 0)
+  const awaitingTotal = awaiting.reduce((t, d) => t + d.payment_juice, 0)
+
   // Check if contractor has uploaded transfer proof
-  const hasTransferProof = deliveries.some(d => d.juice_transfer_reference)
-  const transferScreenshot = deliveries.find(d => d.juice_transfer_screenshot)?.juice_transfer_screenshot
-  const transferReference = deliveries.find(d => d.juice_transfer_reference)?.juice_transfer_reference
-  const transferAmount = deliveries.find(d => d.juice_transfer_amount)?.juice_transfer_amount || 0
-  const transferredAt = deliveries.find(d => d.juice_transferred_at)?.juice_transferred_at
+  const hasTransferProof = batch.some(d => d.juice_transfer_reference)
+  const transferScreenshot = batch.find(d => d.juice_transfer_screenshot)?.juice_transfer_screenshot
+  const transferReference = batch.find(d => d.juice_transfer_reference)?.juice_transfer_reference
+  const transferAmount = batch.find(d => d.juice_transfer_amount)?.juice_transfer_amount || 0
+  const transferredAt = batch.find(d => d.juice_transferred_at)?.juice_transferred_at
 
   // Use transfer amount if available, otherwise expected
   const counted = hasTransferProof ? transferAmount : totalExpected
@@ -303,7 +309,7 @@ function ContractorJuiceSheet({
     
     setSaving(true)
     try {
-      const ids = deliveries.map(d => d.id)
+      const ids = batch.map(d => d.id)
       
       // Mark deliveries as juice collected
       await supabase
@@ -413,6 +419,16 @@ function ContractorJuiceSheet({
           </Card>
         )}
 
+        {transferred.length > 0 && awaiting.length > 0 && (
+          <Card className="border-amber-500/50 bg-amber-500/10">
+            <CardContent className="py-3 px-4">
+              <p className="text-sm font-bold text-amber-500">Not in this transfer: {fmtRs(awaitingTotal)} ({awaiting.length})</p>
+              <p className="text-xs text-muted-foreground mt-1">Added or changed after the contractor transferred. He still has to verify and transfer these; collect them as a second batch once he does.</p>
+              <ul className="mt-2 space-y-0.5 text-xs">{awaiting.map(d => <li key={d.id} className="flex justify-between"><span className="truncate">{d.customer_name}</span><span className="font-medium shrink-0">{fmtRs(d.payment_juice)}</span></li>)}</ul>
+            </CardContent>
+          </Card>
+        )}
+
         {/* Status Card */}
         <Card className={cn(
           "border-2",
@@ -453,7 +469,7 @@ function ContractorJuiceSheet({
           </div>
           
           <div className="divide-y">
-            {deliveries.map(d => (
+            {batch.map(d => (
               <div key={d.id} className="px-4 py-3 flex items-center justify-between">
                 <div>
                   <p className="font-medium text-sm">{d.customer_name || d.index_no}</p>
@@ -483,7 +499,7 @@ function ContractorJuiceSheet({
           ) : !hasTransferProof ? (
             'Waiting for Contractor Transfer Proof'
           ) : diff !== 0 ? (
-            `Amount Mismatch (${diff > 0 ? '+' : ''}${fmtRs(diff)})`
+            `Difference ${diff > 0 ? '+' : ''}${fmtRs(diff)} - check the transfers`
           ) : (
             `Collect ${fmtRs(counted)}`
           )}

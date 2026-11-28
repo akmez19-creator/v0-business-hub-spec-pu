@@ -42,11 +42,11 @@ export default async function PaymentsRoute({ searchParams }: { searchParams: Pr
   // Get deliveries
   const { data: deliveries } = await adminDb
     .from('deliveries')
-    .select('id, index_no, customer_name, amount, payment_method, payment_cash, payment_bank, payment_juice, delivery_date, rider_id, contractor_id')
+    .select('id, index_no, customer_name, amount, payment_method, payment_cash, payment_bank, payment_juice, delivery_date:active_date, rider_id, contractor_id')
     .eq('status', 'delivered')
-    .gte('delivery_date', thirtyDaysAgoStr)
-    .lte('delivery_date', today)
-    .order('delivery_date', { ascending: false })
+    .gte('active_date', thirtyDaysAgoStr)
+    .lte('active_date', today)
+    .order('active_date', { ascending: false })
 
   // Map deliveries with contractor/rider info
   const deliveryList = (deliveries || []).map(d => {

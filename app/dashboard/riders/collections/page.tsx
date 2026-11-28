@@ -52,9 +52,9 @@ export default async function RiderCollectionsPage() {
 
   const { data: deliveries } = await supabase
     .from('deliveries')
-    .select('id, customer_name, locality, amount, status, payment_method, payment_juice, payment_cash, payment_bank, payment_status, delivery_date, rider_id')
+    .select('id, customer_name, locality, amount, status, payment_method, payment_juice, payment_cash, payment_bank, payment_status, delivery_date:active_date, rider_id')
     .eq('rider_id', rider.id)
-    .eq('delivery_date', today)
+    .eq('active_date', today)
     .order('customer_name')
 
   const mapped = (deliveries || []).map(d => ({

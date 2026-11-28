@@ -1,5 +1,7 @@
 'use client'
 
+import Link from 'next/link'
+
 import { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -149,7 +151,7 @@ export function StorekeeperDashboard({
         d.index_no?.toLowerCase().includes(search.toLowerCase()) ||
         d.rider_name.toLowerCase().includes(search.toLowerCase())
       const matchesContractor = contractorFilter === 'all' || d.contractor_id === contractorFilter
-      return !d.cash_collected && Number(d.payment_cash) > 0 && matchesSearch && matchesContractor
+      return !d.cash_collected && Number(d.payment_cash) !== 0 && matchesSearch && matchesContractor
     })
   }, [dateDeliveries, search, contractorFilter])
   
@@ -167,8 +169,8 @@ export function StorekeeperDashboard({
   // Calculate stats for selected date
   const stats = useMemo(() => {
     const forDate = dateDeliveries
-    const pendingCash = forDate.filter(d => !d.cash_collected && Number(d.payment_cash) > 0)
-    const collectedCash = forDate.filter(d => d.cash_collected && Number(d.payment_cash) > 0)
+    const pendingCash = forDate.filter(d => !d.cash_collected && Number(d.payment_cash) !== 0)
+    const collectedCash = forDate.filter(d => d.cash_collected && Number(d.payment_cash) !== 0)
     const pendingStock = forDate.filter(d => !d.stock_verified && d.return_product && d.return_product.trim() !== '')
     const verifiedStock = forDate.filter(d => d.stock_verified)
     
@@ -462,19 +464,19 @@ export function StorekeeperDashboard({
         <TabsContent value="overview" className="mt-4 space-y-4">
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-base">Contractors</CardTitle>
-              <CardDescription className="text-xs">Status for {formatDateDisplay(selectedDate)}</CardDescription>
+              <CardTitle className="text-base">Contractors - evening flow</CardTitle>
+              <CardDescription className="text-xs">Tap a contractor: 1 results with the rider → 2 van to settle (client items first) → 3 cash → 4 juice (screenshot if not transferred). Status for {formatDateDisplay(selectedDate)}.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
               {contractors.map(contractor => {
                 const contractorDeliveries = dateDeliveries.filter(d => d.contractor_id === contractor.id)
-                const pendingCash = contractorDeliveries.filter(d => !d.cash_collected && Number(d.payment_cash) > 0)
+                const pendingCash = contractorDeliveries.filter(d => !d.cash_collected && Number(d.payment_cash) !== 0)
                 const pendingCashAmt = pendingCash.reduce((sum, d) => sum + Number(d.payment_cash || 0), 0)
                 const hasStockOut = dateStockOut.some(t => t.contractor_id === contractor.id)
                 const hasStockIn = dateStockIn.some(t => t.contractor_id === contractor.id)
                 
                 return (
-                  <div key={contractor.id} className="p-3 rounded-lg border bg-card">
+                  <Link key={contractor.id} href={`/dashboard/storekeeper/evening/${contractor.id}`} className="block p-3 rounded-lg border bg-card hover:bg-muted/30 active:scale-[0.99] transition">
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
                         <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center text-primary font-semibold text-sm">
@@ -511,8 +513,9 @@ export function StorekeeperDashboard({
                           Returned
                         </Badge>
                       )}
+                      <span className="ml-auto inline-flex items-center text-[11px] text-primary">Open evening flow <ChevronRight className="w-3.5 h-3.5" /></span>
                     </div>
-                  </div>
+                  </Link>
                 )
               })}
             </CardContent>

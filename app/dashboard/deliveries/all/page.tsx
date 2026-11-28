@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation'
+import Link from 'next/link'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { DeliveriesTable } from '@/components/deliveries/deliveries-table'
 import { DeliveryFilters } from '@/components/deliveries/delivery-filters'
@@ -10,6 +11,7 @@ import { ClearDeliveriesDialog } from '@/components/deliveries/clear-deliveries-
 import { Button } from '@/components/ui/button'
 import { GitCompareArrows } from 'lucide-react'
 import type { Profile, Delivery, Rider } from '@/lib/types'
+import { loadCancelTrails, type TrailRow } from '@/lib/orders/cancel-trail'
 
 const DEFAULT_PAGE_SIZE = 100
 const ALLOWED_PAGE_SIZES = [50, 100, 500, 1000, 5000]
@@ -22,6 +24,7 @@ interface Props {
     entry_date?: string
     delivery_date?: string
     search?: string
+    order?: string
     page?: string
     pageSize?: string
   }>
@@ -44,7 +47,7 @@ export default async function AllDeliveriesPage({ searchParams }: Props) {
     .eq('id', user.id)
     .single()
   
-  if (!profile || !['admin', 'manager'].includes(profile.role)) {
+  if (!profile || !['admin', 'manager'].includes(profile.role) || (!profile.approved && profile.role !== 'admin') || user.email?.toLowerCase() === 'ai-agent@akmez.system') {
     redirect('/dashboard')
   }
   
@@ -64,11 +67,17 @@ export default async function AllDeliveriesPage({ searchParams }: Props) {
   // Build query with filters
   let query = adminDb
     .from('deliveries')
-    .select('*')
+    .select('*, delivery_verified_addresses(detail, locality, verified_at)')
     .order('entry_date', { ascending: false })
     .order('delivery_date', { ascending: false })
     .range((currentPage - 1) * pageSize, currentPage * pageSize - 1)
   
+  const focusOrder = typeof params.order === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(params.order) ? params.order : null
+  if (focusOrder) {
+    query = query.eq('id', focusOrder)
+    countQuery = countQuery.eq('id', focusOrder)
+  }
+
   // Apply filters to both queries
   if (params.status && params.status !== 'all') {
     query = query.eq('status', params.status)
@@ -141,6 +150,22 @@ export default async function AllDeliveriesPage({ searchParams }: Props) {
     }))
   }
 
+  const deliveryIds = deliveriesWithAgent.filter((d) => ['pending', 'assigned', 'cms', 'nwd'].includes(d.status)).map((d) => d.id)
+  const callQueries = []
+  for (let i = 0; i < deliveryIds.length; i += 200) {
+    callQueries.push(adminDb.from('order_confirmation_calls').select('delivery_id').eq('outcome', 'cancelled').in('delivery_id', deliveryIds.slice(i, i + 200)))
+  }
+  const [{ trails, replaces }, cancellationPages] = await Promise.all([
+    loadCancelTrails(adminDb, deliveriesWithAgent as TrailRow[]),
+    Promise.all(callQueries),
+  ])
+  const cancelledOnCallIds = cancellationPages.flatMap(({ data }) => (data ?? []).map((row) => row.delivery_id as string))
+  deliveriesWithAgent = deliveriesWithAgent.map((d) => ({
+    ...d,
+    cancel_trail: trails.get(d.id) ?? null,
+    replaces: replaces.get(d.id) ?? null,
+  }))
+
   // regions (locality names) already fetched above
   
   // Get riders from riders table
@@ -181,13 +206,16 @@ export default async function AllDeliveriesPage({ searchParams }: Props) {
         </div>
       </div>
 
+      {focusOrder && <p className="flex flex-wrap items-center gap-3 rounded-lg border border-border p-3 text-sm">Showing one order <Link className="font-medium text-primary underline" href="/dashboard/deliveries/all">Show all deliveries</Link></p>}
       <DeliveryFilters 
         regions={regions as string[]} 
         riders={ridersForFilter}
       />
       
+      {cancellationPages.some(({ error }) => error) && <p role="status" className="rounded-lg border border-destructive/40 p-3 text-sm">Some call cancellation warnings could not load. Check Confirmation calls before sending an order.</p>}
       <DeliveriesTable 
         deliveries={deliveriesWithAgent as Delivery[]}
+        cancelledOnCallIds={cancelledOnCallIds}
         riders={(riders || []) as Rider[]}
         contractors={(contractors || []) as Profile[]}
         currentPage={currentPage}

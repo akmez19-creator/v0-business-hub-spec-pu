@@ -8,16 +8,27 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
+import useSWR from 'swr'
 import { whatsappReplyUnavailable } from '@/lib/inbox/whatsapp-identity'
+import { matchProductName } from '@/lib/inbox/name-match'
+import { priceFor, setSize, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { readInbox } from './inbox-session'
 import { LeadAttachment } from './lead-attachment'
 import { StarDialog } from './star-dialog'
+import { CallButton, callSummary } from './call-button'
+import type { CallOutcome } from '@/lib/inbox/call-list'
 import { MediaPicker, type ComposerAttachment } from './media-picker'
+import { SpecGapActions } from './spec-gap-actions'
+import { isAiMessage, type AiSendSignal } from '@/hooks/use-ai-agent-inbox'
+import type { SpecGap } from '@/lib/inbox/product-facts'
 import type { CommentItem } from './comments-channel'
-import { format } from 'date-fns'
+import { format, formatDistanceToNowStrict } from 'date-fns'
 import {
   AlertTriangle,
   CheckCheck,
   ChevronDown,
+  ExternalLink,
+  History,
   Loader2,
   PackageCheck,
   ThumbsUp,
@@ -64,6 +75,57 @@ const CHANNEL_LABEL: Record<UnifiedChannel, string> = {
   comment: 'Comment',
 }
 
+/** "Rs 475" or "Rs 475 (Set of 3)" for the ad's linked product, from the live catalogue. */
+export function adPriceLabel(productName: string | null | undefined, catalogue: QuickOrderProduct[] | undefined): string | null {
+  if (!productName || !catalogue?.length) return null
+  const product = matchProductName(productName, catalogue)
+  if (!product) return null
+  const pack = setSize(product)
+  const amount = priceFor(product, pack || 1)
+  if (!(amount > 0)) return null
+  return `Rs ${amount.toLocaleString('en-GB')}${pack > 1 ? ` (Set of ${pack})` : ''}${product.is_b1g1 ? ' · Buy 1 Get 1' : ''}`
+}
+
+/** "Clicked ad" when the click is recent, "Earlier ad" once it is days old or undated. */
+function adLabel(clickedAt: string | null | undefined): string {
+  const at = clickedAt ? Date.parse(clickedAt) : NaN
+  return Number.isFinite(at) && Date.now() - at < 2 * 86_400_000 ? 'Clicked ad' : 'Earlier ad'
+}
+
+function clickedWhen(iso: string): string {
+  const at = Date.parse(iso)
+  if (!Number.isFinite(at)) return ''
+  const days = Math.floor((Date.now() - at) / 86_400_000)
+  if (days <= 0) return 'today'
+  if (days === 1) return 'yesterday'
+  if (days < 30) return `${days} days ago`
+  return format(new Date(at), 'd MMM')
+}
+
+/**
+ * The ads this customer clicked before the current one, with the product each
+ * sold - a returning customer's past, so nobody re-pitches the Phone Holder
+ * they bought in September when they clicked the Juicer today.
+ */
+function AdHistoryLine({ history, currentAdId }: { history: UnifiedThread['adHistory']; currentAdId: string | null }) {
+  const earlier = (history ?? []).filter((h) => h.adId !== currentAdId)
+  if (!earlier.length) return null
+  return (
+    <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title="Ads clicked before the current one">
+      <History className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span className="truncate">
+        Before: {earlier.slice(0, 3).map((h, i) => (
+          <span key={h.adId}>
+            {i > 0 ? ' · ' : ''}
+            {h.product ?? h.adName ?? 'ad'} <span className="opacity-70">({clickedWhen(h.clickedAt)})</span>
+          </span>
+        ))}
+        {earlier.length > 3 ? ` · +${earlier.length - 3} more` : ''}
+      </span>
+    </p>
+  )
+}
+
 /** Display only: sending permissions and message tags stay server-side. */
 export function messengerReplyWindow(messages: Pick<LeadMessage, 'createdAt' | 'fromBusiness'>[], now: number): 'open' | 'closed' | 'unverified' {
   let latestIncoming: number | null = null
@@ -99,6 +161,8 @@ export function LeadConversation({
   loading,
   rateLimited,
   draft,
+  readOnly = false,
+  readOnlyReason = null,
   onDraftChange,
   onSend,
   sending,
@@ -107,6 +171,7 @@ export function LeadConversation({
   aiPending,
   aiError,
   aiNotice = null,
+  aiSpecGap = null,
   aiHasRun,
   onRegenerate,
   error,
@@ -114,6 +179,7 @@ export function LeadConversation({
   updating,
   onMark,
   onStar,
+  onCall,
   onModerateComment,
   draftOrigin,
   comment,
@@ -127,6 +193,7 @@ export function LeadConversation({
   onAttach,
   onRemoveAttachment,
   mediaProductId,
+  aiSends,
 }: {
   thread: UnifiedThread
   /** Staged photo/video that goes out with the draft as its caption. */
@@ -143,6 +210,9 @@ export function LeadConversation({
   loading: boolean
   rateLimited: boolean
   draft: string
+  /** Another agent holds this lead: read the conversation, do not answer it. */
+  readOnly?: boolean
+  readOnlyReason?: string | null
   onDraftChange: (v: string) => void
   onSend: () => void
   sending: boolean
@@ -151,6 +221,8 @@ export function LeadConversation({
   aiPending: boolean
   aiError: string | null
   aiNotice?: string | null
+  /** The customer asked a specification nothing on file answers; offers to put it on file and redraft. */
+  aiSpecGap?: SpecGap | null
   aiHasRun: boolean
   onRegenerate: () => void
   error: string | null
@@ -160,6 +232,8 @@ export function LeadConversation({
   onMark?: (kind: ThreadMarkKind | null) => void
   /** null removes the star; a string is the mandatory explanation. Resolves true when saved. */
   onStar?: (note: string | null) => Promise<boolean>
+  /** WhatsApp only: logs how a phone call to this lead went (null clears it). */
+  onCall?: (outcome: CallOutcome | null) => Promise<void> | void
   /** Hide, delete or ban on a comment thread. Absent for read-only hosts. */
   onModerateComment?: (action: CommentModeration) => Promise<void> | void
   draftOrigin: 'manual' | 'ai' | 'order'
@@ -170,6 +244,8 @@ export function LeadConversation({
   /** What the AI could not read in this thread. Shown beside the finished draft; never blocks it. */
   readabilityNotice?: string | null
   onGreenContextChange?: (value: DraftContextStatus | null) => void
+  /** Messages the AI Agent sent: labels its bubbles and says so above the box when it spoke last. */
+  aiSends?: { ids: Set<string>; onThread: AiSendSignal[] }
 }) {
   const endRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -181,6 +257,9 @@ export function LeadConversation({
   const [starOpen, setStarOpen] = useState(false)
   const lastMessageId = messages.at(-1)?.id
   const lastCommentReplyId = comment?.replies.at(-1)?.id
+  // The newest bubble is the AI's: the thread is answered, the agent only reviews.
+  const newestMessage = messages.findLast((m) => m.reaction === null || m.reaction === undefined)
+  const aiRepliedLast = aiSends && newestMessage && isAiMessage(newestMessage, aiSends.ids, aiSends.onThread) ? newestMessage : null
   const previousActivity = useRef<string | undefined>(undefined)
 
   // Land on the newest message, which is what the agent needs to answer.
@@ -198,10 +277,30 @@ export function LeadConversation({
     } else if (newActivity) setNewMessages(true)
   }, [thread.key, messages.length, lastMessageId, lastCommentReplyId, visible])
 
+  // The post behind the "Earlier ad" line, so the agent can open what the
+  // customer actually saw. Same key as the media picker's "Share the ad's
+  // post" tab, so one request serves both.
+  const { data: adPost } = useSWR<{ post: { permalinkUrl: string } | null }>(
+    thread.adId && thread.productSource !== 'comment' ? `/api/inbox/media?adId=${encodeURIComponent(thread.adId)}` : null,
+    readInbox,
+    { revalidateOnFocus: false },
+  )
+  const postUrl = thread.productSource === 'comment'
+    ? comment?.permalink || comment?.postPermalink || null
+    : adPost?.post?.permalinkUrl ?? null
+  // The same catalogue the Quick Order and media picker read: the ad's product is shown with its price.
+  const { data: catalogue } = useSWR<{ products?: QuickOrderProduct[] }>(thread.product ? '/api/extension' : null, readInbox, { revalidateOnFocus: false })
+  const adPrice = adPriceLabel(thread.product, catalogue?.products)
+
   const Icon = CHANNEL_ICON[thread.channel]
   const isComment = thread.channel === 'comment'
-  const replyUnavailable = thread.channel === 'whatsapp'
-    ? whatsappReplyUnavailable({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId, canSend: thread.canSend }) : null
+  // A lead held by another agent is read-only for exactly the same reason a
+  // closed WhatsApp window is: the reply must not go out from here. Reusing the
+  // one path means every send control is already covered by it.
+  const replyUnavailable = readOnly && readOnlyReason
+    ? readOnlyReason
+    : thread.channel === 'whatsapp'
+      ? whatsappReplyUnavailable({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId, canSend: thread.canSend }) : null
   const replyWindow = thread.channel === 'messenger' ? messengerReplyWindow(messages, Date.now()) : thread.outsideWindow ? 'closed' : 'open'
 
   return (
@@ -221,15 +320,45 @@ export function LeadConversation({
             ) : null}
           </p>
           {thread.product ? (
-            <p className="flex items-center gap-1.5 text-xs text-primary" title={thread.adName ?? undefined}>
-              {thread.productSource === 'comment' ? (
-                <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <p className="flex min-w-0 items-center text-xs text-primary">
+              {postUrl ? (
+                <a
+                  href={postUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-w-0 items-center gap-1.5 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  title={`${thread.adName ? thread.adName + ' · ' : ''}Open the ${thread.productSource === 'comment' ? 'post' : 'ad post'} on Facebook`}
+                >
+                  {thread.productSource === 'comment' ? (
+                    <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Megaphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate">
+                    {thread.productSource === 'comment' ? 'Commented on' : adLabel(thread.adClickedAt)}: {thread.product}{adPrice ? <span className="text-foreground/80"> · {adPrice}</span> : null}{thread.productSource !== 'comment' && thread.adClickedAt ? <span className="text-primary/70"> · {clickedWhen(thread.adClickedAt)}</span> : null}
+                  </span>
+                  <ExternalLink className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+                  <span className="sr-only">(opens on Facebook in a new tab)</span>
+                </a>
               ) : (
-                <Megaphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="flex min-w-0 items-center gap-1.5" title={thread.adName ?? undefined}>
+                  {thread.productSource === 'comment' ? (
+                    <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Megaphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate" title={thread.productSource === 'comment' ? undefined : 'Historical ad attribution. Check the latest request and photos before choosing an order product.'}>
+                    {thread.productSource === 'comment' ? 'Commented on' : adLabel(thread.adClickedAt)}: {thread.product}{adPrice ? <span className="text-foreground/80"> · {adPrice}</span> : null}{thread.productSource !== 'comment' && thread.adClickedAt ? <span className="text-primary/70"> · {clickedWhen(thread.adClickedAt)}</span> : null}
+                  </span>
+                </span>
               )}
-              <span className="truncate" title={thread.productSource === 'comment' ? undefined : 'Historical ad attribution. Check the latest request and photos before choosing an order product.'}>
-                {thread.productSource === 'comment' ? 'Commented on' : 'Earlier ad'}: {thread.product}
-              </span>
+            </p>
+          ) : null}
+          <AdHistoryLine history={thread.adHistory} currentAdId={thread.adId} />
+          {thread.call ? (
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{callSummary(thread.call)}{thread.call.note ? ` · ${thread.call.note}` : ''}</span>
             </p>
           ) : null}
           {thread.mark ? (
@@ -260,6 +389,9 @@ export function LeadConversation({
               <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
               {replyWindow === 'unverified' ? 'Reply window unverified' : '24h window closed'}
             </Badge>
+          ) : null}
+          {onCall && thread.channel === 'whatsapp' && thread.recipientId ? (
+            <CallButton threadKey={thread.key} waId={thread.recipientId} call={thread.call} onOutcome={onCall} />
           ) : null}
           {onStar ? (
             <Button
@@ -417,20 +549,50 @@ export function LeadConversation({
             </p>
           </div>
         ) : messages.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No messages stored for this conversation.</p>
+          // An empty transcript after a successful fetch is usually a sync that has not caught up yet (a
+          // conversation opened from an order row, or Facebook history still being pulled) - say so and
+          // give a way to try again instead of a dead end.
+          <div className="mx-auto max-w-[900px] rounded-lg border border-border bg-muted/30 p-4" role="status">
+            <p className="text-sm font-medium">No messages loaded for this conversation yet</p>
+            <p className="mt-1 text-sm text-muted-foreground text-pretty">
+              The conversation exists but its history has not come through. This happens when it is opened straight from an order or while Facebook is still syncing. Reload to fetch it again.
+            </p>
+            <Button size="sm" variant="outline" className="mt-3" onClick={onRefresh}>Reload history</Button>
+          </div>
         ) : (
           <ul className="mx-auto flex w-full max-w-[900px] flex-col gap-3">
-            {messages.map((m) => (
+            {messages.map((m) => m.reaction !== null && m.reaction !== undefined ? (
+              // A reaction answers an earlier message, it is not a message of its
+              // own - so it gets a quiet line rather than a full bubble.
+              <li key={m.id} className={`flex ${m.fromBusiness ? 'justify-end' : 'justify-start'}`}>
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  {m.reaction.trim() ? (
+                    <>
+                      <span aria-hidden className="text-base leading-none">{m.reaction}</span>
+                      <span>Reacted to the previous message</span>
+                      <span className="sr-only">{`Reacted with ${m.reaction}`}</span>
+                    </>
+                  ) : (
+                    <span>Removed their reaction</span>
+                  )}
+                  <span className="opacity-60 tabular-nums">
+                    {m.createdAt ? format(new Date(m.createdAt), 'd MMM HH:mm') : ''}
+                  </span>
+                </span>
+              </li>
+            ) : (
               <li key={m.id} className={`flex ${m.fromBusiness ? 'justify-end' : 'justify-start'}`}>
                 <div
                   className={`flex max-w-[75%] flex-col gap-1 rounded-xl px-4 py-2.5 lg:max-w-[62ch] ${
                     m.fromBusiness ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'
                   }`}
                 >
-                  {m.text.trim() ? <p className="whitespace-pre-wrap break-words text-pretty text-sm leading-relaxed">{linkify(m.text)}</p> : !m.attachments.length ? <p className="text-xs italic opacity-70">{m.receiptOnly ? 'Delivery status only · message content is unavailable.' : m.unavailable ? 'Unavailable from WhatsApp · a reaction, deleted or view-once message. Nothing to read.' : 'Message content is unavailable.'}</p> : null}
+                  {m.text.trim() ? <p className="whitespace-pre-wrap break-words text-pretty text-sm leading-relaxed">{linkify(m.text)}</p> : !m.attachments.length ? <p className="text-xs italic opacity-70">{m.receiptOnly ? 'Delivery status only · message content is unavailable.' : m.deleted ? 'The customer deleted this message.' : m.unavailable ? 'Unavailable from WhatsApp · a view-once message, or content Meta did not deliver.' : 'Message content is unavailable.'}</p> : null}
                   {m.attachments.map((attachment, index) => <LeadAttachment key={`${m.id}:${index}:${attachment.url}`} {...attachment} />)}
                   <span className="text-[11px] opacity-60 tabular-nums">
+                    {aiSends && isAiMessage(m, aiSends.ids, aiSends.onThread) ? <span className="mr-1 inline-flex items-center gap-0.5 font-medium not-italic"><Sparkles className="h-3 w-3" aria-hidden="true" />AI Agent ·</span> : null}
                     {m.createdAt ? format(new Date(m.createdAt), 'd MMM HH:mm') : ''}
+                    {m.edited ? ' · edited by the customer' : ''}
                     {m.fromBusiness && m.status ? ` · ${m.status}` : ''}
                     {m.fromCopy ? ' · from WhatsApp history' : ''}
                   </span>
@@ -461,6 +623,12 @@ export function LeadConversation({
         {aiBlockedReason ? (
           <p role="status" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs">{aiBlockedReason}</p>
         ) : null}
+        {aiRepliedLast ? (
+          <p role="status" className="flex items-center gap-1.5 rounded-md border border-sky-500/30 bg-sky-500/5 p-2 text-xs text-sky-700 dark:text-sky-300">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>The AI Agent replied {aiRepliedLast.createdAt ? formatDistanceToNowStrict(new Date(aiRepliedLast.createdAt), { addSuffix: true }) : 'just now'} - the customer has not written since. Nothing to add unless you see a mistake.</span>
+          </p>
+        ) : null}
         {/* The draft is already written; this only says what the AI could not
             read, so the agent checks it before sending. It never blocks. */}
         {readabilityNotice ? (
@@ -470,8 +638,10 @@ export function LeadConversation({
           </p>
         ) : null}
         {replyUnavailable ? <p role="status" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs">{replyUnavailable}</p> : null}
-        <div className="flex items-center justify-between gap-2">
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        {/* Phone: status line above, buttons on their own row with room to breathe.
+            Desktop: side by side as before. */}
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             {aiPending ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -489,7 +659,7 @@ export function LeadConversation({
               updating ? 'Checking for new messages…' : 'Write a reply'
             )}
           </p>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 sm:shrink-0">
             {!isComment && onAttach ? (
               <MediaPicker
                 productId={mediaProductId ?? thread.productId ?? null}
@@ -506,13 +676,15 @@ export function LeadConversation({
               disabled={aiPending || Boolean(aiBlockedReason)}
               aria-label={aiHasRun ? 'Redraft reply and order with AI' : 'Draft reply and order with AI'}
               title="Suggest a reply and fill untouched order fields. Nothing is sent or ordered automatically."
-              className="h-7 gap-1.5 text-xs"
+              className="h-9 flex-1 gap-1.5 text-xs sm:h-7 sm:flex-none"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${aiPending ? 'animate-spin' : ''}`} aria-hidden="true" />
               {aiPending ? 'Working…' : aiError ? 'Retry AI assistance' : aiHasRun ? 'Redraft with AI' : 'Draft with AI'}
             </Button>
           </div>
         </div>
+
+        {aiSpecGap && !aiPending && !readOnly ? <SpecGapActions key={`${aiSpecGap.productId}:${aiSpecGap.topic}`} gap={aiSpecGap} onResolved={onRegenerate} /> : null}
 
         {attachment ? (
           <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 p-1.5 pr-2">

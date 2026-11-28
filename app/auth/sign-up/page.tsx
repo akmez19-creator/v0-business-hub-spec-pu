@@ -14,6 +14,11 @@ import { AlertCircle, Loader2, Package, Sparkles, UserPlus, Bike, Building2, Use
 import type { Profile, UserRole } from '@/lib/types'
 import { ROLE_LABELS } from '@/lib/types'
 
+// Admin and manager accounts are created by an administrator (lib/admin-actions createUserWithRole).
+// The database trigger public.handle_new_user downgrades any such request from signup metadata.
+// Supplier accounts are created by AKMEZ (Supply > Supplier Listings or User Management), never self-service.
+const PRIVILEGED_ROLES = new Set<UserRole>(['admin', 'manager', 'supplier'])
+
 // Role icon mappings for all user types
 const roleIcons: Record<UserRole, React.ElementType> = {
   admin: ShieldCheck,
@@ -24,6 +29,7 @@ const roleIcons: Record<UserRole, React.ElementType> = {
   contractor: Building2,
   rider: Bike,
   storekeeper: Store,
+  supplier: Building2,
 }
 
 // Role color gradients for visual distinction
@@ -36,6 +42,7 @@ const roleColors: Record<UserRole, string> = {
   contractor: 'from-orange-500 to-orange-600',
   rider: 'from-cyan-500 to-cyan-600',
   storekeeper: 'from-amber-500 to-amber-600',
+  supplier: 'from-teal-500 to-teal-600',
 }
 
 export default function SignUpPage() {
@@ -250,7 +257,7 @@ export default function SignUpPage() {
                 <div className="space-y-3">
                   <Label className="text-white/70">Select Your Role</Label>
                   <div className="grid grid-cols-2 gap-2">
-                    {Object.entries(ROLE_LABELS).map(([value, label]) => {
+                    {Object.entries(ROLE_LABELS).filter(([value]) => !PRIVILEGED_ROLES.has(value as UserRole)).map(([value, label]) => {
                       const Icon = roleIcons[value as UserRole]
                       const isSelected = role === value
                       return (

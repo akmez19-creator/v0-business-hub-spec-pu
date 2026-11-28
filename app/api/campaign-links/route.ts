@@ -14,7 +14,8 @@ export async function GET() {
         name,
         price,
         quantity,
-        image_url
+        image_url,
+        is_active
       )
     `)
   

@@ -6,11 +6,18 @@ import {
   deliveryDayLabel,
   offerLabel,
   priceFor,
+  setSize,
   upcomingDeliveryDates,
   type Holiday,
   type QuickOrderProduct,
 } from '@/lib/orders/quick-order'
 import { mauritiusNow } from '@/lib/business-date'
+import { CUSTOMER_PAYMENT_REPLY_RULE } from '@/lib/inbox/assist-prompt'
+import { latestCustomerRun } from '@/lib/inbox/after-sales'
+import { turnsOf } from '@/lib/inbox/confirmation-gate'
+import { customerLanguage } from '@/lib/inbox/customer-language'
+import { fixedColourDecision, PRODUCT_EXCEPTION_RULE, readColourExceptions } from '@/lib/inbox/product-colour-policy'
+import { productNamedIn } from '@/lib/inbox/prompt-catalogue'
 
 // Do NOT use the edge runtime with the AI SDK.
 export const runtime = 'nodejs'
@@ -74,7 +81,7 @@ export async function POST(request: NextRequest) {
     // Same grounding as /api/inbox/ai-assist: the owner's instruction, the live
     // catalogue with real prices, and the delivery days that can honestly be
     // offered. Without these the extension button could only talk in generalities.
-    const [{ data: settingsRow }, { data: products }] = await Promise.all([
+    const [{ data: settingsRow, error: settingsError }, { data: products }] = await Promise.all([
       auth.supabase
         .from('extension_settings')
         .select('ai_reply_prompt, cutoff_time, delivery_day_scheme, holidays')
@@ -86,13 +93,18 @@ export async function POST(request: NextRequest) {
         .eq('is_active', true)
         .order('name'),
     ])
-    const businessContext: string = typeof settingsRow?.ai_reply_prompt === 'string' ? settingsRow.ai_reply_prompt.trim() : ''
+    if (settingsError) {
+      console.error('[extension ai-reply] business settings unavailable', settingsError.code)
+      return NextResponse.json({ success: false, error: 'The saved customer reply instructions could not be loaded. Try drafting again.' }, { status: 503, headers: corsHeaders })
+    }
+    const business = readColourExceptions(typeof settingsRow?.ai_reply_prompt === 'string' ? settingsRow.ai_reply_prompt : '')
     const catalogue = (products ?? []) as QuickOrderProduct[]
     const priceList = catalogue
       .map(p => {
         const one = priceFor(p, 1)
         const offer = offerLabel(p)
-        return `${p.name}: Rs ${one}${offer ? ` (${offer})` : ''}`
+        const fixed = business.fixedColourFor(p.name)
+        return `${p.name}: Rs ${one}${offer ? ` (${offer})` : ''}${fixed ? ` - FIXED COLOUR: ${fixed} only` : ''}`
       })
       .join('\n')
     const holidays: Holiday[] = Array.isArray(settingsRow?.holidays) ? settingsRow.holidays : []
@@ -106,6 +118,7 @@ export async function POST(request: NextRequest) {
 
     const system = [
       'You are a customer-service agent replying to a customer message in a social-media inbox (Facebook/Instagram/WhatsApp) for a Mauritian retail/delivery business.',
+      PRODUCT_EXCEPTION_RULE,
       'Write ONE concise, friendly, professional reply that directly answers the latest customer message and moves the sale or delivery forward.',
       'Reply in the SAME language the customer used (English, French, or Mauritian Kreol). Keep it natural and human, not robotic.',
       'Talk about the specific product the customer asked about, using its exact name and price from the PRICE LIST. Do not invent prices, stock, or delivery dates you were not given. If information is missing, politely ask for it.',
@@ -114,7 +127,8 @@ export async function POST(request: NextRequest) {
       customerName ? `The customer's name is "${customerName}"; you may greet them by first name if natural.` : '',
       priceList ? `\nPRICE LIST (unit price for one; offers as noted):\n${priceList}` : '',
       `\nDELIVERY DAYS AVAILABLE (the only dates you may offer; the first is the default): ${deliveryFacts}. If the customer asks for a different day, say the team will confirm.`,
-      businessContext ? `\nBusiness context and tone to follow:\n${businessContext}` : '',
+      business.context ? `\nSAVED BUSINESS INSTRUCTIONS (take precedence over default sales and tone rules):\n${business.context}` : '',
+      `\n${CUSTOMER_PAYMENT_REPLY_RULE}`,
     ].filter(Boolean).join('\n')
 
     const { value: { text }, tier } = await withStandbyModel((model) => generateText({
@@ -130,7 +144,18 @@ export async function POST(request: NextRequest) {
       ],
     }))
 
-    return NextResponse.json({ success: true, reply: (text || '').trim(), notice: standbyNotice(tier) }, { headers: corsHeaders })
+    let reply = (text || '').trim()
+    const conversation = turnsOf(transcript)
+    const lastCustomerIndex = conversation.findLastIndex((turn) => turn.from === 'customer')
+    const customer = latestCustomerRun(transcript)
+    const previousReply = lastCustomerIndex > 0 ? conversation.slice(0, lastCustomerIndex).findLast((turn) => turn.from === 'business')?.text ?? '' : ''
+    const product = productNamedIn(catalogue, customer) ?? productNamedIn(catalogue, previousReply)
+    const fixed = product ? business.fixedColourFor(product.name) : null
+    if (fixed && product) {
+      const decision = fixedColourDecision({ customer, previousReply, fixed, catalogueColours: [], reply, language: customerLanguage([customer, previousReply]), setSize: setSize(product) })
+      reply = decision.replacement ?? reply
+    }
+    return NextResponse.json({ success: true, reply, notice: standbyNotice(tier) }, { headers: corsHeaders })
   } catch (error) {
     console.error('AI reply error:', error)
     return NextResponse.json({ success: false, error: 'Failed to generate reply' }, { status: 500, headers: corsHeaders })

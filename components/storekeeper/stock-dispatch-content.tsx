@@ -5,16 +5,24 @@
 // 2. Distribution: Validate per contractor product-by-product (persists to DB)
 // Features: Image lightbox, flag discrepancy, auto-collapse, sorted by qty
 // Validated products automatically move to bottom of list in both sections
-import { useState, useMemo, useEffect, useCallback, useTransition } from 'react'
+import { useState, useMemo, useEffect, useCallback, useTransition, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
-import { Package, CheckCircle2, CalendarIcon, Loader2, X, Check, Users, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Flag, ZoomIn, Ban } from 'lucide-react'
+import { Package, CheckCircle2, CalendarIcon, Loader2, X, Check, Users, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, Flag, ZoomIn, Ban, Eye } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/client'
 import { guardedUpdate, sessionIsAlive, type WriteOutcome } from '@/lib/guarded-write'
 import { mediaSrc } from '@/lib/media-url'
+import { setNoStockAtOpening as saveNoStockAtOpening } from '@/lib/no-stock-actions'
+import { IssuePhotoStrip } from '@/components/stock/issue-photo-strip'
+import { PartialStockPicker } from '@/components/storekeeper/partial-stock-picker'
+import { LogDifference } from '@/components/stock/log-difference'
 
-interface Delivery {
+import { DeliveryAddress } from '@/components/deliveries/delivery-address'
+import type { DeliveryAddressFields } from '@/lib/delivery-address'
+
+interface Delivery extends DeliveryAddressFields {
+  locality?: string | null
   id: string
   delivery_date: string
   contractor_id: string
@@ -27,6 +35,11 @@ interface Delivery {
   stock_out: boolean
   /** Reported by the storekeeper: there was none of this to give out. */
   no_stock?: boolean
+  stock_out_at?: string | null
+  updated_at?: string | null
+  customer_name?: string | null
+  notes?: string | null
+  sold_out?: boolean
 }
 
 interface Contractor {
@@ -56,6 +69,8 @@ interface StockDispatchContentProps {
   deliveries: Delivery[]
   contractors: Contractor[]
   sessions: DispatchSession[]
+  /** Per contractor: entries of his previous round still without a result (0 = ready to prepare). */
+  openPreviousByContractor?: Record<string, number>
 }
 
 const CONTRACTOR_COLORS = [
@@ -87,11 +102,23 @@ export function StockDispatchContent({
   deliveries: initialDeliveries,
   contractors,
   sessions,
+  openPreviousByContractor = {},
 }: StockDispatchContentProps) {
   const router = useRouter()
+  const patchRows = (ids: string[], patch: Partial<Delivery>) => setDeliveries((prev) => prev.map((d) => (ids.includes(d.id) ? { ...d, ...patch } : d)))
   const [isPending, startTransition] = useTransition()
   const [displayDate, setDisplayDate] = useState(selectedDate)
-  const [deliveries, setDeliveries] = useState(initialDeliveries)
+  const [allDeliveries, setDeliveries] = useState(initialDeliveries)
+  // BATCH (owner, 5 Nov): the storekeeper removes stock for a few riders at a time - the ones whose last round is
+  // closed. The chips below scope EVERYTHING (Opening Stock totals, ticks, per-rider cards) to the chosen vans;
+  // a tick at Opening Stock then marks only that batch's orders as out. Default = the vans that are ready.
+  const [batch, setBatch] = useState<Set<string> | null>(null)
+  const contractorIdsOnDay = useMemo(() => [...new Set(initialDeliveries.map((d) => d.contractor_id).filter(Boolean))] as string[], [initialDeliveries])
+  const readyIds = useMemo(() => contractorIdsOnDay.filter((cid) => (openPreviousByContractor[cid] ?? 0) === 0), [contractorIdsOnDay, openPreviousByContractor])
+  // Memoised: a new Set on every render made `deliveries` new every render, which re-ran the tick-seeding effect
+  // below without end ("Maximum update depth exceeded" in the console).
+  const activeBatch = useMemo(() => batch ?? (readyIds.length && readyIds.length < contractorIdsOnDay.length ? new Set(readyIds) : new Set(contractorIdsOnDay)), [batch, readyIds, contractorIdsOnDay])
+  const deliveries = useMemo(() => allDeliveries.filter((d) => activeBatch.has(d.contractor_id)), [allDeliveries, activeBatch])
   
   // Track validated products (optimistic UI)
   const [validatedProducts, setValidatedProducts] = useState<Set<string>>(new Set())
@@ -101,7 +128,33 @@ export function StockDispatchContent({
   
   // Collapse states
   const [openingStockCollapsed, setOpeningStockCollapsed] = useState(false)
-  const [expandedContractors, setExpandedContractors] = useState<Set<string>>(new Set())
+  // A validated van is LOCKED: its ticks cannot be toggled by accident; "Edit" unlocks it for this session.
+  // OWNER, 9 NOV: a finished van used to LOCK its buttons behind an "Edit" toggle, so the row read like a picture
+  // ("a picture with no working button"). Every tap now works and saves at once; a validated van stays editable.
+  // ONE section, two ways to read the same ticks (owner, 5 Nov): by rider (default) or by product.
+  const [view, setView] = useState<'rider' | 'product'>('rider')
+  useEffect(() => { if (view === 'product') setOpeningStockCollapsed(false) }, [view])
+  // Orders edited AFTER the van was counted out (qty / product changed later): the validation is stale.
+  const changedRows = (cid: string) => deliveries.filter((d) => d.contractor_id === cid && d.stock_out && d.stock_out_at && d.updated_at && new Date(d.updated_at).getTime() > new Date(d.stock_out_at).getTime() + 60_000)
+  const changedAfterValidation = (cid: string) => changedRows(cid).length
+  const changedProducts = (cid: string) => new Set(changedRows(cid).map((d) => d.products))
+  // The open van survives a refresh, a phone sleeping, even a re-login (owner, 9 Nov: "on refresh it comes
+  // directly to that place") - kept per day in localStorage and restored on mount, scrolled into view.
+  const expandedKey = `stockout-open-vans:${selectedDate}`
+  const [expandedContractors, setExpandedContractors] = useState<Set<string>>(() => {
+    if (typeof window === 'undefined') return new Set()
+    try { const raw = window.localStorage.getItem(`stockout-open-vans:${selectedDate}`); return raw ? new Set(JSON.parse(raw) as string[]) : new Set() } catch { return new Set() }
+  })
+  useEffect(() => {
+    try { window.localStorage.setItem(expandedKey, JSON.stringify([...expandedContractors])) } catch { /* storage full or blocked: the page still works */ }
+  }, [expandedContractors, expandedKey])
+  useEffect(() => {
+    const first = [...expandedContractors][0]
+    if (!first) return
+    const el = document.getElementById(`van-${first}`)
+    if (el) window.setTimeout(() => el.scrollIntoView({ block: 'start', behavior: 'auto' }), 150)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on first paint
+  }, [])
   
   // Flagged products (qty discrepancy)
   const [flaggedProducts, setFlaggedProducts] = useState<Set<string>>(new Set())
@@ -121,6 +174,52 @@ export function StockDispatchContent({
   // Expanded products in Opening Stock (to see contractor breakdown)
   const [expandedProducts, setExpandedProducts] = useState<Set<string>>(new Set())
   
+  // SPEC EYE (owner, 6 Nov): colours / sizes / models live in the order notes ("Colour: Blue", "2 blue 1 purple",
+  // "40x120cm"). The eye on a product line lists that product's orders with the spec part of each note, so the
+  // storekeeper pulls the right variant off the shelf.
+  const SPEC = /colou?r|couleur|taille|size|model|variant|cm\b|ml\b|\bx+l\b|small|large|blue|bleu|black|noir|white|blanc|red|rouge|purple|violet|pink|rose|green|vert|grey|gris|gold|silver|beige|brown|marron|floral/i
+  // One clean token per spec: "Colour: Baby Blue; Customer works evening | Colour: Baby Blue; Works at Palmar" ->
+  // ["Baby Blue"]. Split on | and ;, keep only spec-like parts, strip the "Colour:" label, de-duplicate.
+  const specTokens = (d: Delivery) => {
+    const seen = new Set<string>()
+    // Split on | ; and sentence ends, so "Colour: Baby Blue. Deliver to Palmar Hotel" yields just "Baby Blue".
+    for (const raw of (d.notes ?? '').split(/\s*[|;]\s*|\.\s+|\.$/)) {
+      const part = raw.trim()
+      if (!part || !SPEC.test(part)) continue
+      const token = part.replace(/^(colou?rs?|couleur|taille|size|model|variant)\s*[:=-]?\s*/i, '').trim().slice(0, 40)
+      if (token) seen.add(token.charAt(0).toUpperCase() + token.slice(1))
+    }
+    return [...seen]
+  }
+  const [specOpen, setSpecOpen] = useState<Set<string>>(new Set())
+  const toggleSpec = (key: string) => setSpecOpen((prev) => { const n = new Set(prev); if (n.has(key)) n.delete(key); else n.add(key); return n })
+  // BY RIDER, with colour totals on top (owner, 6 Nov): the storekeeper pulls "Tarik: 1 White", "Hishaam: 2 Baby Blue".
+  const SpecList = ({ dels }: { dels: Delivery[] }) => {
+    const totals = new Map<string, number>()
+    for (const d of dels) { const t = specTokens(d); const q = Math.max(1, Number(d.qty) || 1); if (!t.length) totals.set('no spec', (totals.get('no spec') ?? 0) + q); for (const x of t) totals.set(x, (totals.get(x) ?? 0) + q) }
+    const byRider = new Map<string, Delivery[]>()
+    for (const d of dels) { const k = d.contractor_name || 'Unassigned'; byRider.set(k, [...(byRider.get(k) ?? []), d]) }
+    return (
+      <div className="mt-1 mb-2 space-y-1.5 rounded-lg border border-border/60 bg-muted/20 p-2">
+        <p className="flex flex-wrap gap-1.5 text-[11px]">
+          {[...totals.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => <span key={k} className={cn('rounded px-1.5 py-0.5 font-medium', k === 'no spec' ? 'bg-muted/40 text-muted-foreground' : 'bg-sky-500/15 text-sky-500')}>{n} × {k}</span>)}
+        </p>
+        {[...byRider.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([rider, rows]) => (
+          <div key={rider}>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{rider} · {rows.reduce((s, d) => s + Math.max(1, Number(d.qty) || 1), 0)}</p>
+            <ul className="space-y-0.5">
+              {rows.map((d) => { const t = specTokens(d); return (
+                <li key={d.id} className="flex items-start justify-between gap-2 text-[11px]">
+                  <span className="min-w-0 text-muted-foreground">{d.customer_name ?? 'Client'}{d.qty > 1 ? ` × ${d.qty}` : ''}<DeliveryAddress order={d} /></span>
+                  <span className={t.length ? 'max-w-[60%] text-right font-medium text-foreground' : 'text-right text-muted-foreground/50'}>{t.length ? t.join(', ') : 'no spec'}</span>
+                </li>
+              ) })}
+            </ul>
+          </div>
+        ))}
+      </div>
+    )
+  }
   // Image lightbox
   const [lightboxImage, setLightboxImage] = useState<string | null>(null)
 
@@ -161,48 +260,46 @@ export function StockDispatchContent({
     }
   }, [sessionLost])
   
-  // Reset state on date/deliveries change
+  // Reset on date / server data change
   useEffect(() => {
     setDisplayDate(selectedDate)
     setDeliveries(initialDeliveries)
-    setValidatedProducts(new Set())
     setValidatedContractors(new Set())
-    setValidatedContractorProducts(new Set())
-    
-    // Initialize validated state from actual data
+  }, [selectedDate, initialDeliveries])
+
+  // ONE TRUTH FOR BOTH LISTS (owner, 5 Nov): the Opening Stock (batch) ticks and the per-rider ticks are derived from
+  // the same rows - the batch-scoped deliveries - every time they change. A tick at Opening Stock marks the batch's
+  // rows and the per-rider lines light up at once; a per-rider tick completes the Opening Stock line when every
+  // rider in the batch is done. Nothing is kept in two places.
+  useEffect(() => {
     const validatedProductsFromDb = new Set<string>()
     const validatedContractorProductsFromDb = new Set<string>()
     const noStockFromDb = new Set<string>()
+    const noStockOpeningFromDb = new Set<string>()
     const productDeliveries = new Map<string, Delivery[]>()
-    
-    for (const d of initialDeliveries) {
+    const pairDeliveries = new Map<string, Delivery[]>()
+    for (const d of deliveries) {
       const product = d.products || 'Unknown'
       if (!productDeliveries.has(product)) productDeliveries.set(product, [])
       productDeliveries.get(product)!.push(d)
-      
-      // Track contractor product validation from DB
-      if (d.stock_out) {
-        validatedContractorProductsFromDb.add(`${d.contractor_id}:${product}`)
-      }
-      if (d.no_stock) {
-        noStockFromDb.add(`${d.contractor_id}:${product}`)
-      }
+      const k = `${d.contractor_id}:${product}`
+      if (!pairDeliveries.has(k)) pairDeliveries.set(k, [])
+      pairDeliveries.get(k)!.push(d)
     }
-    
-    const noStockOpeningFromDb = new Set<string>()
+    // A rider's product line is done when every one of its rows is out or reported unavailable.
+    for (const [k, dels] of pairDeliveries) {
+      if (dels.every((d) => d.stock_out || d.no_stock)) { if (dels.some((d) => d.stock_out)) validatedContractorProductsFromDb.add(k) }
+      if (dels.some((d) => d.no_stock)) noStockFromDb.add(k)
+    }
     for (const [product, dels] of productDeliveries) {
-      if (dels.every(d => d.stock_out)) validatedProductsFromDb.add(product)
-      // ANY line reported unavailable marks the product as reported. A partial
-      // shortage is still a shortage, and requiring every line to be flagged
-      // would leave the product looking untouched.
-      if (dels.some(d => d.no_stock)) noStockOpeningFromDb.add(product)
+      if (dels.every((d) => d.stock_out || d.no_stock) && dels.some((d) => d.stock_out)) validatedProductsFromDb.add(product)
+      if (dels.some((d) => d.no_stock)) noStockOpeningFromDb.add(product)
     }
     setNoStockAtOpening(noStockOpeningFromDb)
-    
     setValidatedProducts(validatedProductsFromDb)
     setValidatedContractorProducts(validatedContractorProductsFromDb)
     setNoStockProducts(noStockFromDb)
-  }, [selectedDate, initialDeliveries])
+  }, [deliveries])
 
 
 
@@ -221,13 +318,10 @@ export function StockDispatchContent({
       p.deliveries.push(d)
     }
     
-    return [...map.values()].sort((a, b) => {
-      const aValidated = validatedProducts.has(a.product)
-      const bValidated = validatedProducts.has(b.product)
-      if (aValidated !== bValidated) return aValidated ? 1 : -1
-      return b.qty - a.qty
-    })
-  }, [deliveries, validatedProducts])
+    // STABLE ORDER (owner, 6 Nov): ticking a line must NOT reshuffle the list - jumping validated rows to the
+    // bottom scrolled the storekeeper back to the top and read as "everything reset". Ticks stay saved in place.
+    return [...map.values()].sort((a, b) => b.qty - a.qty || a.product.localeCompare(b.product))
+  }, [deliveries])
 
   // Build contractor stock breakdown
   const contractorStock = useMemo(() => {
@@ -250,8 +344,9 @@ export function StockDispatchContent({
 
   // Sorted contractors by qty (highest first)
   const sortedContractors = useMemo(() => {
-    return [...contractorStock.entries()].sort((a, b) => b[1].total - a[1].total)
-  }, [contractorStock])
+    // Ready batches first (previous round fully closed), then by load.
+    return [...contractorStock.entries()].sort((a, b) => ((openPreviousByContractor[a[0]] ?? 0) > 0 ? 1 : 0) - ((openPreviousByContractor[b[0]] ?? 0) > 0 ? 1 : 0) || b[1].total - a[1].total)
+  }, [contractorStock, openPreviousByContractor])
 
   // Totals
   const totalItems = deliveries.reduce((sum, d) => sum + (d.qty ?? 1), 0)
@@ -270,8 +365,10 @@ export function StockDispatchContent({
     // If manually validated, return true
     if (validatedContractors.has(cid)) return true
     // Otherwise check if all products for this contractor are validated
+    // "No stock" is an answer too (owner, 5 Nov): a van whose every product is either counted out or reported
+    // unavailable is validated.
     const allProductsValidatedForContractor = [...data.products.keys()].every(
-      productName => validatedContractorProducts.has(`${cid}:${productName}`)
+      productName => validatedContractorProducts.has(`${cid}:${productName}`) || noStockProducts.has(`${cid}:${productName}`)
     )
     return allProductsValidatedForContractor && data.products.size > 0
   }
@@ -279,13 +376,19 @@ export function StockDispatchContent({
   const contractorsValidatedCount = sortedContractors.filter(([cid, data]) => isContractorValidated(cid, data)).length
   const allContractorsValidated = contractorStock.size > 0 && contractorsValidatedCount === contractorStock.size
 
-  // Auto-collapse Opening Stock when validated, auto-expand first contractor
+  // Auto-collapse the product list ONCE when everything is validated. `sortedContractors` is a new array every render,
+  // so with it in the deps this re-ran on every render and snapped the list shut each time the storekeeper
+  // re-opened it to check colours (6 Nov).
+  const collapsedOnceRef = useRef(false)
   useEffect(() => {
-    if (allProductsValidated && sortedContractors.length > 0) {
-      setOpeningStockCollapsed(true)
-      setExpandedContractors(new Set([sortedContractors[0][0]]))
-    }
-  }, [allProductsValidated, sortedContractors])
+    if (!allProductsValidated) { collapsedOnceRef.current = false; return }
+    if (collapsedOnceRef.current || sortedContractors.length === 0) return
+    collapsedOnceRef.current = true
+    setOpeningStockCollapsed(true)
+    // Open the first van only when nothing was remembered from before the refresh.
+    setExpandedContractors((prev) => (prev.size ? prev : new Set([sortedContractors[0][0]])))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allProductsValidated])
 
   // Validate single product (Opening Stock) - persists to DB with history
   const handleValidateProduct = async (product: string) => {
@@ -295,6 +398,7 @@ export function StockDispatchContent({
     // Get delivery IDs for this product
     const productInfo = productList.find(p => p.product === product)
     if (productInfo && productInfo.deliveryIds.length > 0) {
+      patchRows(productInfo.deliveryIds, { stock_out: true, no_stock: false })
       const res = await guardedUpdate(createClient(), 'deliveries', productInfo.deliveryIds, {
         stock_out: true,
         stock_out_at: new Date().toISOString(),
@@ -345,10 +449,11 @@ export function StockDispatchContent({
       return next
     })
 
-    const res = await guardedUpdate(createClient(), 'deliveries', targetIds,
-      wasReported
-        ? { no_stock: false, no_stock_at: null, no_stock_by: null }
-        : { no_stock: true, no_stock_at: new Date().toISOString(), no_stock_by: userId })
+    // Server action: "no stock" also rolls the orders to the next working day so they leave today's rider lists
+    // (the rider's phone was still showing clients the store never loaded). Un-flagging brings them back.
+    patchRows(targetIds, wasReported ? { no_stock: false } : { no_stock: true, stock_out: false })
+    const out = await saveNoStockAtOpening({ deliveryIds: targetIds, date: selectedDate, flag: !wasReported })
+    const res: WriteOutcome = out.error ? { ok: false, reason: 'error', message: out.error, rows: 0 } : { ok: true, rows: targetIds.length }
 
     if (!confirmWrite(res)) {
       setNoStockAtOpening(prev => {
@@ -359,6 +464,33 @@ export function StockDispatchContent({
     } else {
       setDeliveries(prev => prev.map(d =>
         targetIds.includes(d.id) ? { ...d, no_stock: !wasReported } : d))
+    }
+  }
+
+  /**
+   * PART OF IT IN STOCK (owner, 13 Nov): the shelf has a few units, not all. The storekeeper picks which orders get
+   * them: those are counted out, the rest are reported no stock (and roll to the next working day), in one step.
+   */
+  const handleApplyPartialStock = async (product: string, giveIds: string[]) => {
+    const rows = productList.find((p) => p.product === product)?.deliveries ?? []
+    const give = new Set(giveIds)
+    const unflag = rows.filter((d) => give.has(d.id) && d.no_stock).map((d) => d.id)
+    const tick = rows.filter((d) => give.has(d.id) && (!d.stock_out || d.no_stock)).map((d) => d.id)
+    const flag = rows.filter((d) => !give.has(d.id) && !d.no_stock).map((d) => d.id)
+    const before = new Map(rows.map((d) => [d.id, d]))
+    const restore = () => setDeliveries((prev) => prev.map((d) => before.get(d.id) ?? d))
+    const actionOutcome = (out: { error?: string }, n: number): WriteOutcome => (out.error ? { ok: false, reason: 'error', message: out.error, rows: 0 } : { ok: true, rows: n })
+
+    patchRows(tick, { stock_out: true, no_stock: false })
+    patchRows(flag, { no_stock: true, stock_out: false })
+    if (unflag.length && !confirmWrite(actionOutcome(await saveNoStockAtOpening({ deliveryIds: unflag, date: selectedDate, flag: false }), unflag.length))) { restore(); return }
+    if (tick.length) {
+      const res = await guardedUpdate(createClient(), 'deliveries', tick, { stock_out: true, stock_out_at: new Date().toISOString(), stock_out_by: userId, no_stock: false, no_stock_at: null, no_stock_by: null })
+      if (!confirmWrite(res)) { restore(); return }
+    }
+    if (flag.length && !confirmWrite(actionOutcome(await saveNoStockAtOpening({ deliveryIds: flag, date: selectedDate, flag: true }), flag.length))) {
+      // The ticks above are saved; only the no-stock part is put back.
+      setDeliveries((prev) => prev.map((d) => (flag.includes(d.id) ? before.get(d.id) ?? d : d)))
     }
   }
 
@@ -374,6 +506,7 @@ export function StockDispatchContent({
     // Get delivery IDs for this product
     const productInfo = productList.find(p => p.product === product)
     if (productInfo && productInfo.deliveryIds.length > 0) {
+      patchRows(productInfo.deliveryIds, { stock_out: false })
       const res = await guardedUpdate(createClient(), 'deliveries', productInfo.deliveryIds, {
         stock_out: false,
         stock_out_at: null,
@@ -472,6 +605,7 @@ export function StockDispatchContent({
       .map(d => d.id)
     
     if (productDeliveryIds.length > 0) {
+      patchRows(productDeliveryIds, isCurrentlyValidated ? { stock_out: false } : { stock_out: true, no_stock: false })
       const res = await guardedUpdate(createClient(), 'deliveries', productDeliveryIds,
         isCurrentlyValidated
           ? { stock_out: false, stock_out_at: null, stock_out_by: null }
@@ -530,12 +664,11 @@ export function StockDispatchContent({
       return next
     })
 
-    // No stock_out fields here: the targeted rows are un-ticked by definition,
-    // so there is no tick to clear.
-    const res = await guardedUpdate(createClient(), 'deliveries', ids,
-      wasReported
-        ? { no_stock: false, no_stock_at: null, no_stock_by: null }
-        : { no_stock: true, no_stock_at: new Date().toISOString(), no_stock_by: userId })
+    // Same action as the Opening Stock button: "no stock" rolls those clients to the next working day so they
+    // leave the rider's list; un-flagging brings them back. One rule for both screens.
+    patchRows(ids, wasReported ? { no_stock: false } : { no_stock: true, stock_out: false })
+    const out = await saveNoStockAtOpening({ deliveryIds: ids, date: selectedDate, flag: !wasReported })
+    const res: WriteOutcome = out.error ? { ok: false, reason: 'error', message: out.error, rows: 0 } : { ok: true, rows: ids.length }
 
     if (!confirmWrite(res)) {
       setNoStockProducts(prev => {
@@ -661,6 +794,37 @@ export function StockDispatchContent({
       )}
 
       {/* OPENING STOCK - Summary + Products */}
+      <div className="rounded-2xl border border-border bg-card px-3 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs font-semibold">Batch - remove stock for</p>
+          <button type="button" onClick={() => setBatch(new Set(contractorIdsOnDay))} className="text-[11px] text-muted-foreground underline">all vans</button>
+        </div>
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {contractorIdsOnDay
+            .map((cid) => ({ cid, name: contractors.find((c) => c.id === cid)?.name ?? 'Rider', open: openPreviousByContractor[cid] ?? 0 }))
+            .sort((a, b) => (a.open > 0 ? 1 : 0) - (b.open > 0 ? 1 : 0) || a.name.localeCompare(b.name))
+            .map(({ cid, name, open }) => {
+              const on = activeBatch.has(cid)
+              return (
+                <button key={cid} type="button" aria-pressed={on} onClick={() => setBatch((prev) => { const n = new Set(prev ?? activeBatch); if (n.has(cid)) n.delete(cid); else n.add(cid); return n })}
+                  className={cn('rounded-full border px-2.5 py-1 text-[11px] font-medium', on ? 'border-primary bg-primary/15 text-primary' : 'border-border text-muted-foreground', open > 0 && 'border-dashed')}>
+                  {name}{open > 0 ? ` · ${open} open` : ''}
+                </button>
+              )
+            })}
+        </div>
+        <p className="mt-1 text-[10px] text-muted-foreground">Solid = results of his last round complete (ready). Dashed = still open, figures may change. Totals and ticks below cover the selected vans only.</p>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <div className="inline-flex rounded-lg border border-border p-0.5" role="group" aria-label="View">
+            {([['rider', 'By rider'], ['product', 'By product']] as const).map(([k, l]) => (
+              <button key={k} type="button" onClick={() => setView(k)} aria-pressed={view === k} className={cn('px-2.5 py-1 rounded-md text-xs', view === k ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>{l}</button>
+            ))}
+          </div>
+          <p className="text-[11px] text-muted-foreground">{contractorsValidatedCount}/{contractorStock.size} vans validated · {validatedCount}/{productList.length} products</p>
+        </div>
+      </div>
+
+      {view === 'product' && (
       <div className="rounded-2xl border border-border bg-card overflow-hidden">
         <button
           onClick={() => setOpeningStockCollapsed(!openingStockCollapsed)}
@@ -669,7 +833,7 @@ export function StockDispatchContent({
           <div className="flex items-center gap-2">
             <Package className="w-5 h-5 text-blue-400" />
             <div className="text-left">
-              <p className="text-sm font-semibold">Opening Stock</p>
+              <p className="text-sm font-semibold">Remove stock - by product (selected vans)</p>
               <p className="text-[10px] text-muted-foreground">
                 {validatedCount}/{productList.length} done
                 {noStockAtOpening.size > 0 && (
@@ -697,6 +861,9 @@ export function StockDispatchContent({
             const outstandingHere = p.deliveries.filter(d => !d.stock_out).length
             const isFlagged = flaggedProducts.has(p.product)
             const isExpanded = expandedProducts.has(p.product)
+            // Part given, part reported no stock.
+            const givenUnits = p.deliveries.filter(d => d.stock_out && !d.no_stock).reduce((n, d) => n + (d.qty ?? 1), 0)
+            const isPartial = isNoStockHere && givenUnits > 0
             
             // Contractor breakdown for this product
             const breakdown = new Map<string, { name: string, qty: number }>()
@@ -717,7 +884,7 @@ export function StockDispatchContent({
             }
             
             return (
-              <div key={p.product} className={cn(isNoStockHere ? "bg-red-500/10" : isFlagged ? "bg-amber-500/10" : isValidated ? "bg-emerald-500/5" : "bg-background")}>
+              <div key={p.product} className={cn(isPartial ? "bg-amber-500/10" : isNoStockHere ? "bg-red-500/10" : isFlagged ? "bg-amber-500/10" : isValidated ? "bg-emerald-500/5" : "bg-background")}>
                 {/* Main Row - gap tightened because this row now carries a
                     third control and the product name must not wrap to 3 lines
                     on a phone. */}
@@ -749,7 +916,7 @@ export function StockDispatchContent({
 
                   {/* Product Name + Expand button (always show expand to see distribution) */}
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium leading-tight">{p.product}</p>
+                    <p className="text-sm font-medium leading-tight">{p.product}{p.deliveries.some((d) => d.sold_out) && <span className="ml-1.5 rounded bg-red-500/15 px-1 py-0.5 text-[10px] font-semibold text-red-500 align-middle">SOLD OUT in catalogue</span>}</p>
                     <button 
                       onClick={toggleExpand}
                       className="flex items-center gap-1 mt-0.5 text-[10px] text-muted-foreground hover:text-primary"
@@ -757,6 +924,7 @@ export function StockDispatchContent({
                       {isValidated && <CheckCircle2 className="w-3 h-3 text-emerald-500" />}
                       <ChevronDown className={cn("w-3 h-3 transition-transform", isExpanded && "rotate-180")} />
                       <span className={isValidated ? "text-emerald-600" : ""}>{breakdown.size} contractors</span>
+                      {isPartial && <span className="font-semibold text-amber-500">· part given: {givenUnits} of {p.qty}</span>}
                     </button>
                   </div>
 
@@ -768,6 +936,16 @@ export function StockDispatchContent({
                     <p className={cn("text-lg font-bold tabular-nums", isFlagged ? "text-amber-600" : isValidated ? "text-emerald-600" : "text-primary")}>{p.qty}</p>
                     {isFlagged && <Flag className="w-3 h-3 text-amber-500 absolute -top-1 -right-1" />}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleSpec(`all:${p.product}`)}
+                    aria-expanded={specOpen.has(`all:${p.product}`)}
+                    aria-label={`Colours and specs for ${p.product}`}
+                    className={cn('w-9 h-9 rounded-xl flex items-center justify-center shrink-0', specOpen.has(`all:${p.product}`) ? 'bg-sky-500/20 text-sky-400' : 'bg-muted/50 text-muted-foreground')}
+                  >
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  </button>
 
                   {/* "None there" - the honest answer when the shelf is empty,
                       offered right beside the tick so it is no harder to give. */}
@@ -786,8 +964,13 @@ export function StockDispatchContent({
                     <Ban className="w-4 h-4" />
                   </button>
 
-                  {/* Validate/Invalidate Button */}
-                  {isValidated ? (
+                  {/* Validate/Invalidate Button - a NO STOCK product has nothing to count out: its clients were moved
+                      off the riders' lists; only this store-side line remains until stock is found (un-flag). */}
+                  {isPartial ? (
+                    <span className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0 text-[11px] font-bold tabular-nums text-amber-500" aria-label={`${p.product}: ${givenUnits} of ${p.qty} given, the rest no stock`}>{givenUnits}/{p.qty}</span>
+                  ) : isNoStockHere ? (
+                    <span className="w-10 h-10 rounded-xl bg-muted/20 flex items-center justify-center shrink-0 text-[10px] font-semibold text-red-500" aria-label={`${p.product}: no stock, nothing to count out`}>0</span>
+                  ) : isValidated ? (
                     <button
                       onClick={() => handleInvalidateProduct(p.product)}
                       aria-label={`Undo counted out ${p.product}`}
@@ -806,6 +989,7 @@ export function StockDispatchContent({
                   )}
                 </div>
                 
+                {specOpen.has(`all:${p.product}`) && <div className="px-4"><SpecList dels={p.deliveries} /></div>}
                 {/* Expanded Contractor Breakdown + Flag (show even when validated) */}
                 {isExpanded && (
                   <div className="px-4 pb-3 pl-[76px]">
@@ -822,6 +1006,14 @@ export function StockDispatchContent({
                         )
                       })}
                     </div>
+                    {p.deliveries.length > 1 && (
+                      <PartialStockPicker
+                        key={p.deliveries.map(d => `${d.id}${d.stock_out ? 1 : 0}${d.no_stock ? 1 : 0}`).join('')}
+                        product={p.product}
+                        orders={p.deliveries.map(d => ({ id: d.id, contractorId: d.contractor_id, contractorName: contractors.find(c => c.id === d.contractor_id)?.name || 'Unassigned', customer: d.customer_name ?? '', qty: d.qty ?? 1, stockOut: d.stock_out, noStock: !!d.no_stock }))}
+                        onApply={(ids) => handleApplyPartialStock(p.product, ids)}
+                      />
+                    )}
                     {/* Flag button */}
                     <button
                       onClick={() => handleToggleFlag(p.product)}
@@ -843,29 +1035,32 @@ export function StockDispatchContent({
           </div>
         )}
       </div>
+      )}
 
-      {/* DISTRIBUTION BETWEEN CONTRACTORS */}
-      <div className={cn(
-        "rounded-2xl border bg-card overflow-hidden transition-all",
-        allProductsValidated ? "border-border" : "border-border/50 opacity-50 pointer-events-none"
-      )}>
+      {/* DISTRIBUTION BETWEEN CONTRACTORS - BATCH BY BATCH (owner, 5 Nov). No longer locked behind "validate the
+          whole opening stock first": the storekeeper opens a rider who is READY (his last round closed), ticks the
+          products he removes for him, and moves to the next van. The opening-stock list above stays an optional
+          overall check. */}
+      {view === 'rider' && (
+      <div className="rounded-2xl border border-border bg-card overflow-hidden transition-all">
         <div className="px-4 py-3 border-b border-border bg-muted/30 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5 text-emerald-400" />
             <div>
-              <p className="text-sm font-semibold">Distribution between Contractors</p>
+              <p className="text-sm font-semibold">Remove stock per rider</p>
               <p className="text-[10px] text-muted-foreground">
-                {allProductsValidated ? `${contractorsValidatedCount}/${contractorStock.size} validated` : 'Validate opening stock first'}
+                {contractorsValidatedCount}/{contractorStock.size} vans done · ready vans first · tick each product as you take it out
               </p>
             </div>
           </div>
         </div>
 
-        {allProductsValidated && (
+        {(
           <div className="divide-y divide-border">
             {sortedContractors.map(([cid, data], i) => {
               const color = CONTRACTOR_COLORS[i % CONTRACTOR_COLORS.length]
               const isValidated = isContractorValidated(cid, data)
+              const staleCount = isValidated ? changedAfterValidation(cid) : 0
               const isExpanded = expandedContractors.has(cid)
               const contractorInfo = contractors.find(c => c.id === cid)
               const photoUrl = contractorInfo?.photo_url
@@ -880,7 +1075,7 @@ export function StockDispatchContent({
               }
               
               return (
-                <div key={cid} className={cn(isValidated && "bg-emerald-500/5")}>
+                <div key={cid} id={`van-${cid}`} className={cn("scroll-mt-28", isValidated && "bg-emerald-500/5")}>
                   {/* Contractor Header Row - same layout as Opening Stock products */}
                   <div className="px-4 py-3 flex items-center gap-3">
                     {/* Avatar/Photo - clickable to enlarge */}
@@ -907,7 +1102,9 @@ export function StockDispatchContent({
                     
                     {/* Name + expand to see products + validation progress */}
                     <button onClick={toggleExpand} className="flex-1 min-w-0 text-left">
-                      <p className="text-sm font-medium leading-tight">{data.name}</p>
+                      <p className="text-sm font-medium leading-tight">{data.name}{(openPreviousByContractor[cid] ?? 0) > 0
+                        ? <span className="ml-2 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500 align-middle">{openPreviousByContractor[cid]} result{openPreviousByContractor[cid] > 1 ? 's' : ''} open - not final</span>
+                        : <span className="ml-2 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500 align-middle">ready</span>}</p>
                       <div className="flex items-center gap-1 mt-0.5">
                         <ChevronDown className={cn("w-3 h-3 transition-transform text-muted-foreground", isExpanded && "rotate-180")} />
                         {isValidated ? (
@@ -932,10 +1129,17 @@ export function StockDispatchContent({
                     </div>
                   </div>
                   
+                  {staleCount > 0 && (
+                    <div className="mx-4 mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-600">
+                      {staleCount} order{staleCount > 1 ? 's' : ''} changed after this van was counted out (quantity or product) - re-check the lines marked.
+                    </div>
+                  )}
                   {/* Expanded Product List with per-product validation - same size as Opening Stock */}
                   {/* Sort: unvalidated first (by qty desc), validated last (by qty desc) */}
                   {isExpanded && (
                     <div className="border-t border-border/50 bg-muted/20">
+                      {/* Photo of what left the shelf for this van (owner, 9 Nov) - tonight's returns are counted against it. */}
+                      <IssuePhotoStrip contractorId={cid} contractorName={data.name} day={selectedDate} />
                       {[...data.products.entries()]
                         .sort(([aName, aQty], [bName, bQty]) => {
                           const aValidated = validatedContractorProducts.has(`${cid}:${aName}`)
@@ -950,13 +1154,9 @@ export function StockDispatchContent({
                         const isNoStock = noStockProducts.has(productKey)
                         
                         return (
+                          <div key={productName} className={cn("border-b border-border/30 last:border-b-0", isProductValidated && "bg-emerald-500/5", isNoStock && "bg-red-500/5")}>
                           <div 
-                            key={productName} 
-                            className={cn(
-                              "flex items-center gap-3 px-4 py-3 border-b border-border/30 last:border-b-0",
-                              isProductValidated && "bg-emerald-500/5",
-                              isNoStock && "bg-red-500/5"
-                            )}
+                            className="flex items-center gap-3 px-4 py-3"
                           >
                             {/* Product image - same size as Opening Stock (w-12 h-12) */}
                             <button
@@ -981,7 +1181,16 @@ export function StockDispatchContent({
                             </button>
                             
                             {/* Product name - same size as Opening Stock (text-sm) */}
-                            <p className="text-sm font-medium flex-1 min-w-0 leading-tight">{productName}</p>
+                            <p className="text-sm font-medium flex-1 min-w-0 leading-tight">{productName}{isValidated && changedProducts(cid).has(productName) && <span className="ml-1 rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-medium text-amber-600 align-middle">changed after count</span>}</p>
+                            <button
+                              type="button"
+                              onClick={() => toggleSpec(`${cid}:${productName}`)}
+                              aria-expanded={specOpen.has(`${cid}:${productName}`)}
+                              aria-label={`Colours and specs for ${productName}`}
+                              className={cn('w-8 h-8 rounded-lg flex items-center justify-center shrink-0', specOpen.has(`${cid}:${productName}`) ? 'bg-sky-500/20 text-sky-400' : 'bg-muted/40 text-muted-foreground')}
+                            >
+                              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
                             
                             {/* Qty - same size as Opening Stock */}
                             <div className={cn(
@@ -1026,8 +1235,12 @@ export function StockDispatchContent({
                               <Check className="w-5 h-5" />
                             </button>
                           </div>
+                          {specOpen.has(`${cid}:${productName}`) && <div className="px-4"><SpecList dels={deliveries.filter((d) => d.contractor_id === cid && d.products === productName)} /></div>}
+                          </div>
                         )
                       })}
+                      {/* PIN A DIFFERENCE (owner, 10 Nov): what did not match while taking this van out - feeds the patterns page. */}
+                      <LogDifference day={selectedDate} stage="issue" contractorId={cid} contractorName={data.name} products={[...data.products.entries()].map(([name, qty]) => ({ name, qty }))} />
                     </div>
                   )}
                 </div>
@@ -1036,6 +1249,7 @@ export function StockDispatchContent({
           </div>
         )}
       </div>
+      )}
 
       {/* Completion Status */}
       {allProductsValidated && allContractorsValidated && (

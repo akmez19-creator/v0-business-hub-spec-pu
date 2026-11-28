@@ -1,15 +1,18 @@
 // Stock page v2.2 — CMS / Returns split in classification
+import { planningDay } from '@/lib/planning-day'
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { StockValidation } from '@/components/contractor/stock-validation'
 import { RiderStockCards } from '@/components/contractor/rider-stock-cards'
-import { OnVanPanel } from '@/components/stock/on-van-panel'
-import { buildVanPiles } from '@/lib/van-stock'
+import { CarryoverPanel } from '@/components/stock/carryover-panel'
+import { DayReconciliation } from '@/components/stock/day-reconciliation'
+import { ReturnPhotos } from '@/components/stock/return-photos'
+import { loadRiderCarryover } from '@/lib/stock-carryover-data'
 import { resolveStockDate, STOCK_DATE_COLUMN } from '@/lib/stock-date'
 import { isPendingReattempt } from '@/lib/reschedule-stock'
 
-export default async function ContractorStockPage() {
+export default async function ContractorStockPage({ searchParams }: { searchParams?: Promise<{ day?: string }> }) {
   const supabase = await createClient()
 
   const { data: { user } } = await supabase.auth.getUser()
@@ -70,6 +73,15 @@ export default async function ContractorStockPage() {
   // copy, and the generator's copy keyed off `delivery_date` - so the screen
   // could show a day the generator would not build for.
   const activeDate = await resolveStockDate(supabase, riderIds, contractor.id)
+  // Netted against the NEXT round (tomorrow once today's vans have left), same as the storekeeper's screen.
+  const { planDay } = await planningDay(supabase)
+  const carryover = await loadRiderCarryover(supabase, riderIds, planDay, createAdminClient())
+  const { data: lastRoundRow } = await supabase.from('deliveries').select('active_date').in('rider_id', riderIds).in('status', ['delivered', 'cms', 'pending', 'assigned']).lt('active_date', planDay).order('active_date', { ascending: false }).limit(1)
+  const lastRoundDay = (lastRoundRow?.[0]?.active_date as string | undefined) ?? activeDate
+  const { data: workedRows } = await supabase.from('deliveries').select('active_date').in('rider_id', riderIds).in('status', ['delivered', 'cms']).gte('active_date', `${planDay.slice(0, 8)}01`).lte('active_date', planDay)
+  const workedDays = [...new Set((workedRows ?? []).map((r) => r.active_date as string))].sort().reverse().slice(0, 10)
+  const requestedDay = (await searchParams)?.day
+  const photoDay = typeof requestedDay === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(requestedDay) ? requestedDay : lastRoundDay
 
   // Fetch daily stock items for the active date
   const { data: stockItems } = await supabase
@@ -111,33 +123,8 @@ export default async function ContractorStockPage() {
     partnerDeliveries = pd || []
   }
 
-  // NWD stays on the van, so it is NOT bounded by `activeDate`: refusals from
-  // earlier days are still physically with the riders. Not date-filtered for
-  // that reason - a date filter is what made 63 live units invisible.
-  let vanPiles: ReturnType<typeof buildVanPiles> = []
-  if (riderIds.length > 0) {
-    const { data: vanRows } = await supabase
-      .from('deliveries')
-      .select('id, products, qty, status, delivery_date, customer_name, rider_id')
-      .in('rider_id', riderIds)
-      .eq('status', 'nwd')
-      // `IS NOT TRUE`, never `= false` - `= false` drops NULLs in Postgres and
-      // would hide van stock instead of showing it.
-      .not('stock_verified', 'is', true)
-      .order('delivery_date', { ascending: false })
-
-    vanPiles = buildVanPiles(
-      (vanRows || []).map(r => ({
-        id: r.id,
-        product: r.products,
-        qty: r.qty,
-        status: r.status,
-        deliveryDate: r.delivery_date,
-        customerName: r.customer_name,
-      })),
-      activeDate,
-    )
-  }
+  // Refused (NWD), CMS, postponed and not-taken units are all covered by the
+  // carry-over loader above - the former separate NWD "van piles" are gone.
 
   const riderProducts = allRiders.map(rider => {
     const riderMain = mainDeliveries.filter(d => d.rider_id === rider.id)
@@ -217,7 +204,8 @@ export default async function ContractorStockPage() {
         product: (d.products || 'Unknown').trim(),
         qty: Number(d.qty || 1),
         status: d.status as string,
-        region: d.locality || '',
+        locality: d.locality || '',
+        address: '',
         source: 'main' as const,
       })),
       ...riderPartner.map(d => ({
@@ -225,7 +213,8 @@ export default async function ContractorStockPage() {
         product: (d.product || 'Unknown').trim(),
         qty: Number(d.qty || 1),
         status: d.status as string,
-        region: d.locality || '',
+        locality: d.locality || '',
+        address: '',
         source: 'partner' as const,
       })),
     ]
@@ -290,7 +279,10 @@ export default async function ContractorStockPage() {
         {/* STILL ON THE VANS - above the general per-rider list. Validation
             above concerns the NEW load; this is stock already being carried, so
             it belongs before the general list, not buried inside it. */}
-        <OnVanPanel piles={vanPiles} activeDate={activeDate} heading="Still on the vans" />
+        <CarryoverPanel riders={carryover} heading="Stock left on the vans vs next round" />
+        {/* Value reconciliation of the round being closed: out = delivered + back + on van + unaccounted, vs cash + Juice. */}
+        <DayReconciliation riderIds={riderIds} day={photoDay} />
+        <ReturnPhotos riderIds={riderIds} day={photoDay} days={workedDays} dayHref={(d) => `/dashboard/contractors/stock?day=${d}`} />
 
         <RiderStockCards riderProducts={riderProducts} />
       </div>

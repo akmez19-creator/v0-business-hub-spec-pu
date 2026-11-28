@@ -24,11 +24,31 @@ const FACEBOOK_GRAPH_URL = `https://graph.facebook.com/${FACEBOOK_API_VERSION}`
 // Refuses to run if the campaign is already at/below its optimum, or if a
 // lifetime campaign has no end date (remaining days would be undefined).
 //
+// EXTEND (extendDays >= 4): push the end date out by N days AND grow the
+// lifetime budget by N days at the campaign's current daily pace:
+//   pace       = remaining / days_left   (lifetime / days when nothing is left)
+//   new budget = lifetime + N x pace
+//   new end    = stop_time + N days      (from now if it already ended)
+// so the extra days are funded, not spread thinner. Facebook refuses a later
+// end date while the budget does not cover it, so the budget is written
+// FIRST and the date second - on the AD SETS (end_time), the only place the
+// schedule really lives. Daily campaigns only get the date moved.
+//
 // Auth-gated: only signed-in dashboard users can move money.
 const OPTIMUM_RATES_MINOR: Record<string, number> = {
   optimum: 125, // 1.25/day in minor units (cents)
   optimum2: 200, // 2.00/day
 }
+// How long a campaign is left alone after a significant edit (Facebook's
+// learning restart). Mirrors Facebook's own guidance of one change per day.
+const SETTLE_WINDOW_MS = 24 * 3_600_000
+// Throttle retries on the date step can wait ~25 s in total
+export const maxDuration = 60
+
+const MIN_EXTEND_DAYS = 4
+const MAX_EXTEND_DAYS = 60
+// Facebook's floor for a lifetime budget is about 1.00 per scheduled day
+const MIN_PER_DAY_MINOR = 100
 
 export async function POST(request: Request) {
   const supabase = await createClient()
@@ -47,13 +67,18 @@ export async function POST(request: Request) {
   try {
     const body = await request.json()
     const campaignId: string | undefined = typeof body?.campaignId === 'string' ? body.campaignId : undefined
+    if (!campaignId) {
+      return NextResponse.json({ error: 'campaignId is required' }, { status: 400 })
+    }
+
+    if (body?.extendDays !== undefined) {
+      return extendCampaign(campaignId, body.extendDays, accessToken, body?.dateOnly === true)
+    }
+
     const percent: number | 'optimum' | 'optimum2' | undefined = body?.percent
-    if (
-      !campaignId ||
-      (percent !== 20 && percent !== 50 && percent !== -10 && percent !== 'optimum' && percent !== 'optimum2')
-    ) {
+    if (percent !== 20 && percent !== 50 && percent !== -10 && percent !== 'optimum' && percent !== 'optimum2') {
       return NextResponse.json(
-        { error: "campaignId and percent (20 | 50 | -10 | 'optimum' | 'optimum2') are required" },
+        { error: "percent (20 | 50 | -10 | 'optimum' | 'optimum2') or extendDays is required" },
         { status: 400 },
       )
     }
@@ -61,13 +86,38 @@ export async function POST(request: Request) {
     // 1. Read the current budget state (values are in minor units, cents).
     // stop_time is needed to compute the remaining days for the optimum.
     const readRes = await fetch(
-      `${FACEBOOK_GRAPH_URL}/${campaignId}?fields=lifetime_budget,daily_budget,budget_remaining,stop_time&access_token=${accessToken}`,
+      `${FACEBOOK_GRAPH_URL}/${campaignId}?fields=lifetime_budget,daily_budget,budget_remaining,stop_time,adsets.limit(10){learning_stage_info}&access_token=${accessToken}`,
     )
     const current = await readRes.json()
     if (!readRes.ok || current.error) {
       return NextResponse.json(
         { error: current.error?.message || 'Could not read current budget from Facebook' },
         { status: 502 },
+      )
+    }
+
+    // ---- ONE CHANGE PER DAY ----
+    // Facebook's activity log for this account (9-15 Oct) showed 125 budget
+    // edits in 7 days, 110 from this wall, up to 8 on one campaign in one day,
+    // 62 of them >= 20%. Every edit of that size restarts Facebook's learning
+    // ("Pending process", then a fresh learning phase), and a campaign that is
+    // always re-learning never settles - which is why the same ad looks
+    // profitable in the morning and not in the evening. Facebook itself
+    // records the last restart as learning_stage_info.last_sig_edit_ts; a new
+    // budget edit within 24 h of it is refused unless the caller insists.
+    const lastSig = Math.max(0, ...((current.adsets?.data || []) as { learning_stage_info?: { last_sig_edit_ts?: number } }[]).map((s) => s.learning_stage_info?.last_sig_edit_ts || 0)) * 1000
+    const sinceSigMs = lastSig ? Date.now() - lastSig : Number.POSITIVE_INFINITY
+    if (sinceSigMs < SETTLE_WINDOW_MS && body?.force !== true) {
+      const hoursAgo = Math.max(1, Math.round(sinceSigMs / 3_600_000))
+      const settlesAt = new Date(lastSig + SETTLE_WINDOW_MS)
+      return NextResponse.json(
+        {
+          error: `Facebook restarted learning on this campaign ${hoursAgo} h ago (last significant change). Another change now restarts it again; it settles at ${settlesAt.toISOString()}.`,
+          code: 'still_learning',
+          lastSignificantEdit: new Date(lastSig).toISOString(),
+          settlesAt: settlesAt.toISOString(),
+        },
+        { status: 409 },
       )
     }
 
@@ -183,6 +233,28 @@ export async function POST(request: Request) {
       )
     }
 
+    // Read back: Facebook's {success:true} is not the stored value. Also report
+    // what the change does to the DAILY pace, because every campaign here has a
+    // lifetime budget and Facebook paces it as remaining / days left - a cut of
+    // Rs X off the total only lowers each remaining day by X / days-left.
+    const backRes = await fetch(
+      `${FACEBOOK_GRAPH_URL}/${campaignId}?fields=lifetime_budget,daily_budget,budget_remaining,stop_time&access_token=${accessToken}`,
+    )
+    const back = await backRes.json()
+    const stored = Number.parseInt(back?.[field] ?? '0', 10)
+    if (!backRes.ok || back.error || stored !== newBudget) {
+      return NextResponse.json(
+        {
+          error: `Facebook accepted the change but reads back ${Number.isFinite(stored) ? (stored / 100).toFixed(2) : 'unknown'} instead of ${(newBudget / 100).toFixed(2)}. Check Ads Manager.`,
+        },
+        { status: 502 },
+      )
+    }
+    const daysLeft = back.stop_time ? Math.max(1, (new Date(back.stop_time).getTime() - Date.now()) / 86_400_000) : null
+    const pacePerDay = (remainingMinor: number) =>
+      field === 'daily_budget' ? null : daysLeft ? Math.round(remainingMinor / daysLeft / 100) : null
+    const remainingAfter = back.budget_remaining ? Number.parseInt(back.budget_remaining, 10) : remaining + (newBudget - lifetime)
+
     return NextResponse.json({
       success: true,
       campaignId,
@@ -191,6 +263,10 @@ export async function POST(request: Request) {
       previous: Math.round((field === 'lifetime_budget' ? lifetime : daily) / 100),
       next: Math.round(newBudget / 100),
       remainingBefore: Math.round(remaining / 100),
+      remainingAfter: Math.round(remainingAfter / 100),
+      paceBefore: pacePerDay(remaining),
+      paceAfter: pacePerDay(remainingAfter),
+      daysLeft: daysLeft === null ? null : Math.round(daysLeft * 10) / 10,
       percent,
       // Optimum extras so the wall can show the math applied
       remainingDays,
@@ -201,4 +277,199 @@ export async function POST(request: Request) {
       { status: 500 },
     )
   }
+}
+
+// Facebook's write throttle: codes 17 (user request limit), 613 (rate limit),
+// 80000/80004 (ads management call volume). The budget write usually passes
+// and the ad-set write right after it is the one refused, which is how 32
+// campaigns ended up funded but not extended on 15 Oct.
+const RATE_LIMIT_CODES = new Set([17, 613, 80000, 80004])
+const isRateLimit = (code: number | undefined, message: string | undefined) =>
+  (code !== undefined && RATE_LIMIT_CODES.has(code)) || /request limit|rate limit|too many calls/i.test(message || '')
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function graphWrite(campaignId: string, fields: Record<string, string>, accessToken: string) {
+  const res = await fetch(`${FACEBOOK_GRAPH_URL}/${campaignId}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ ...fields, access_token: accessToken }),
+  })
+  const json = await res.json()
+  const code: number | undefined = typeof json.error?.code === 'number' ? json.error.code : undefined
+  const message = json.error?.message as string | undefined
+  return { ok: res.ok && !json.error, error: message, rateLimited: !res.ok || json.error ? isRateLimit(code, message) : false }
+}
+
+// Same write, but a throttled answer is retried with growing pauses instead
+// of being reported. Three waits = ~25 s, inside the route's 60 s budget.
+const RETRY_WAITS_MS = [3_000, 8_000, 14_000]
+async function graphWriteRetrying(id: string, fields: Record<string, string>, accessToken: string) {
+  let last = await graphWrite(id, fields, accessToken)
+  for (const wait of RETRY_WAITS_MS) {
+    if (last.ok || !last.rateLimited) return last
+    await sleep(wait)
+    last = await graphWrite(id, fields, accessToken)
+  }
+  return last
+}
+
+// `dateOnly` = the repair path: the budget for these days was ALREADY raised
+// by an earlier attempt whose date step was refused, so only the end date
+// moves. The client sends it when the error it got says `budgetRaised`.
+async function extendCampaign(campaignId: string, rawDays: unknown, accessToken: string, dateOnly = false) {
+  const extendDays = typeof rawDays === 'number' ? Math.trunc(rawDays) : Number.parseInt(String(rawDays), 10)
+  if (!Number.isFinite(extendDays) || extendDays < MIN_EXTEND_DAYS || extendDays > MAX_EXTEND_DAYS) {
+    return NextResponse.json(
+      { error: `extendDays must be between ${MIN_EXTEND_DAYS} and ${MAX_EXTEND_DAYS}` },
+      { status: 400 },
+    )
+  }
+
+  const readRes = await fetch(
+    `${FACEBOOK_GRAPH_URL}/${campaignId}?fields=lifetime_budget,daily_budget,budget_remaining,start_time,stop_time&access_token=${accessToken}`,
+  )
+  const current = await readRes.json()
+  if (!readRes.ok || current.error) {
+    return NextResponse.json(
+      { error: current.error?.message || 'Could not read the campaign from Facebook' },
+      { status: 502 },
+    )
+  }
+  if (!current.stop_time) {
+    return NextResponse.json(
+      { error: 'Campaign has no end date - nothing to extend (it already runs until stopped)' },
+      { status: 400 },
+    )
+  }
+
+  const lifetime = current.lifetime_budget ? Number.parseInt(current.lifetime_budget, 10) : 0
+  const daily = current.daily_budget ? Number.parseInt(current.daily_budget, 10) : 0
+  const remaining = current.budget_remaining ? Number.parseInt(current.budget_remaining, 10) : 0
+
+  const now = Date.now()
+  const currentEnd = new Date(current.stop_time).getTime()
+  if (Number.isNaN(currentEnd)) {
+    return NextResponse.json({ error: 'Facebook returned an unreadable end date' }, { status: 502 })
+  }
+  // An ended campaign restarts from now; a running one keeps its own clock.
+  const base = Math.max(currentEnd, now)
+  const newEnd = new Date(base + extendDays * 86_400_000)
+  const daysLeft = Math.max(0, Math.ceil((currentEnd - now) / 86_400_000))
+
+  let next: number | null = null
+  let added = 0
+  if (lifetime > 0 && dateOnly) {
+    next = lifetime
+  } else if (lifetime > 0) {
+    const pace = daysLeft > 0 && remaining > 0 ? remaining / daysLeft : lifetime / Math.max(1, daysLeft)
+    added = Math.round(pace * extendDays)
+    const spent = Math.max(0, lifetime - remaining)
+    // Never below what Facebook needs to schedule every remaining day
+    const floor = spent + (daysLeft + extendDays) * MIN_PER_DAY_MINOR
+    next = Math.max(lifetime + added, floor)
+    added = next - lifetime
+
+    const budgetWrite = await graphWriteRetrying(campaignId, { lifetime_budget: String(next) }, accessToken)
+    if (!budgetWrite.ok) {
+      return NextResponse.json(
+        {
+          error: budgetWrite.error || 'Facebook rejected the budget increase',
+          rateLimited: budgetWrite.rateLimited,
+          budgetRaised: false,
+        },
+        { status: 502 },
+      )
+    }
+  } else if (daily <= 0) {
+    return NextResponse.json(
+      { error: 'This campaign has no campaign-level budget (budget may be set at ad-set level)' },
+      { status: 400 },
+    )
+  }
+
+  // The schedule lives on the AD SETS. A stop_time write on the campaign
+  // returns success:true and changes nothing (verified 15 Oct on Silicone
+  // Broom: budget went up, date stayed 17 Oct). Writing end_time on each ad
+  // set moves the ad set AND the campaign's stop_time.
+  // The list itself gets throttled too: a throttled list is NOT "no ad sets"
+  // (the 15 Oct repair script made that mistake and reported 30 moves that
+  // never happened), so it is retried like the writes.
+  let adsetsRes: Response
+  let adsets: { data?: { id: string }[]; error?: { code?: number; message?: string } }
+  for (let attempt = 0; ; attempt += 1) {
+    adsetsRes = await fetch(
+      `${FACEBOOK_GRAPH_URL}/${campaignId}/adsets?fields=id,end_time&limit=100&access_token=${accessToken}`,
+    )
+    adsets = await adsetsRes.json()
+    if (!adsets.error || !isRateLimit(adsets.error.code, adsets.error.message) || attempt >= RETRY_WAITS_MS.length) break
+    await sleep(RETRY_WAITS_MS[attempt])
+  }
+  const adsetIds: string[] = Array.isArray(adsets?.data) ? adsets.data.map((a: { id: string }) => a.id) : []
+  // Whatever fails from here on, the budget is already up: the client must
+  // retry with dateOnly, never with a fresh budget raise.
+  const budgetRaised = lifetime > 0 && !dateOnly
+  const raisedNote = budgetRaised && next !== null ? ` (the budget was already raised to ${(next / 100).toFixed(2)})` : ''
+  if (!adsetsRes.ok || adsets.error || adsetIds.length === 0) {
+    return NextResponse.json(
+      {
+        error: (adsets.error?.message || 'Could not list the ad sets to move the end date') + raisedNote,
+        budgetRaised,
+        rateLimited: isRateLimit(adsets.error?.code, adsets.error?.message),
+      },
+      { status: 502 },
+    )
+  }
+  const stopIso = newEnd.toISOString()
+  // One ad set at a time: parallel writes are exactly what trips the throttle
+  const dateWrites: Awaited<ReturnType<typeof graphWrite>>[] = []
+  for (const id of adsetIds) dateWrites.push(await graphWriteRetrying(id, { end_time: stopIso }, accessToken))
+  const failed = dateWrites.find((w) => !w.ok)
+  if (failed) {
+    return NextResponse.json(
+      {
+        error: (failed.error || 'Facebook rejected the new end date') + raisedNote,
+        budgetRaised,
+        rateLimited: failed.rateLimited,
+      },
+      { status: 502 },
+    )
+  }
+
+  // Read back: the campaign's stop_time is what the wall displays. Facebook
+  // propagates ad set -> campaign with a small lag, so a stale answer is
+  // re-read before it is called a failure.
+  let confirmedStop = stopIso
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) await sleep(2_000)
+    const afterRes = await fetch(`${FACEBOOK_GRAPH_URL}/${campaignId}?fields=stop_time&access_token=${accessToken}`)
+    const after = await afterRes.json()
+    if (typeof after?.stop_time === 'string') confirmedStop = after.stop_time
+    if (new Date(confirmedStop).getTime() >= newEnd.getTime() - 60_000) break
+  }
+  if (new Date(confirmedStop).getTime() < newEnd.getTime() - 60_000) {
+    return NextResponse.json(
+      {
+        error: `Facebook kept the end date at ${confirmedStop} after the ad set update` + raisedNote,
+        budgetRaised,
+        rateLimited: false,
+      },
+      { status: 502 },
+    )
+  }
+
+  return NextResponse.json({
+    success: true,
+    campaignId,
+    field: lifetime > 0 ? 'lifetime_budget' : 'daily_budget',
+    previous: Math.round((lifetime > 0 ? lifetime : daily) / 100),
+    next: Math.round((next ?? daily) / 100),
+    added: Math.round(added / 100),
+    remainingBefore: Math.round(remaining / 100),
+    extendDays,
+    daysLeftBefore: daysLeft,
+    previousStopTime: current.stop_time,
+    newStopTime: confirmedStop,
+    adsetsMoved: adsetIds.length,
+  })
 }

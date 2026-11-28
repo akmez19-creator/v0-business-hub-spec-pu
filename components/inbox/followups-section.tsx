@@ -8,7 +8,8 @@ import { Input } from '@/components/ui/input'
 
 type BusinessKey = 'made_by_moris' | 'destockage'
 type LedgerRow = { id: string; channel: 'messenger' | 'whatsapp'; customer_id: string; step: number; state: string; reason: string | null; draft_text: string | null; due_at: string; sent_at: string | null; created_at: string }
-type Business = { businessKey: BusinessKey; enabled: boolean; maxPerHour: number; version: number; maxDaily: number; reservedToday: number; sentToday: number; sentLastHour: number; recent: LedgerRow[] }
+type Business = { businessKey: BusinessKey; enabled: boolean; maxPerHour: number; version: number; maxDaily: number; reservedToday: number; sentToday: number; sentLastHour: number; recent: LedgerRow[]; drivenByAgent?: boolean; channels?: { messenger: boolean; whatsapp: boolean } }
+const channelsLabel = (c?: { messenger: boolean; whatsapp: boolean }) => !c || (c.messenger && c.whatsapp) ? 'Messenger & WhatsApp' : c.messenger ? 'Messenger only' : c.whatsapp ? 'WhatsApp only' : 'No channel'
 type Status = { businesses: Business[]; checkedAt: string }
 type Candidate = { scope: { channel: 'messenger' | 'whatsapp'; psid?: string; waId?: string }; customerName: string | null; hasOrder: boolean; lastText: string | null; decision: { action: string; step?: number; reason?: string; dueAt?: string } }
 
@@ -42,7 +43,7 @@ export function FollowupsSection({ canManage }: { canManage: boolean }) {
       <h3 id="autopilot-followups-heading" className="flex items-center gap-2 font-semibold"><MessageSquareReply className="size-4 text-primary" aria-hidden="true" />Follow-ups</h3>
       <span className="text-xs text-muted-foreground">Sends when a customer goes quiet after our message</span>
     </div>
-    <p className="mb-3 max-w-3xl text-sm text-muted-foreground">Three gentle nudges after our last message: 45 minutes, 3 hours, then the next morning. Stops the moment the customer replies or an order appears in Deliveries. Never quotes a price or offer your team did not already write, never confirms an order, only 08:00-21:00 Mauritius, and shares the daily reply limit above.</p>
+    <p className="mb-3 max-w-3xl text-sm text-muted-foreground">Four nudges after our last message while the customer stays quiet: 30 minutes, 3 hours, 6 hours, then 1 day. Stops the moment the customer replies or an order appears in Deliveries. Never quotes a price or offer your team did not already write, never confirms an order, waits for 08:00 Mauritius at night. Runs automatically whenever the AI Agent is live for the business, on the agent&apos;s channels and limits.</p>
     {notice && <p role="alert" className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">{notice}</p>}
     {error && <p role="alert" className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Follow-up status unavailable{error instanceof Error && error.message === 'admin_required' ? ' (administrators only)' : ''}.</p>}
     {isLoading && !data && <p role="status" className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Checking follow-up status…</p>}
@@ -58,14 +59,15 @@ function FollowupBusiness({ business: b, canManage, busy, onPatch }: { business:
   const due = preview?.candidates.filter(c => c.decision.action === 'send') ?? []
   return <article aria-labelledby={`followups-${b.businessKey}`} className={`min-w-0 rounded-xl border p-4 ${b.enabled ? 'border-primary/35 bg-primary/[0.03]' : 'bg-muted/20'}`}>
     <div className="flex flex-wrap items-start justify-between gap-2">
-      <div><h4 id={`followups-${b.businessKey}`} className="font-semibold">{NAMES[b.businessKey]}</h4><p className="mt-1 text-xs text-muted-foreground">Messenger &amp; WhatsApp · {b.sentLastHour} sent in the last hour · {b.sentToday}/{b.maxDaily} replies today (shared)</p></div>
-      <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${b.enabled ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'}`}>{b.enabled ? 'On' : 'Off'}</span>
+      <div><h4 id={`followups-${b.businessKey}`} className="font-semibold">{NAMES[b.businessKey]}</h4><p className="mt-1 text-xs text-muted-foreground">{channelsLabel(b.channels)} · {b.sentLastHour} sent in the last hour · {b.sentToday} today{b.drivenByAgent ? (Number.isFinite(b.maxDaily) ? ` of ${b.maxDaily} (AI Agent limit)` : ' (no limit)') : ` of ${b.maxDaily} replies (shared)`}</p></div>
+      <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${b.enabled ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'}`}>{b.drivenByAgent ? 'On · AI Agent' : b.enabled ? 'On' : 'Off'}</span>
     </div>
+    {b.drivenByAgent && <p className="mt-3 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">Follow-ups are part of the AI Agent&apos;s job while it is live for {NAMES[b.businessKey]}. Switch the agent off on the AI Agent page to stop them; the switch and limit below only matter when the agent is off.</p>}
     <div className="mt-4 flex flex-wrap items-end gap-3">
-      <div><label htmlFor={`followups-hour-${b.businessKey}`} className="text-xs font-medium">Max follow-ups per hour</label>
+      <div><label htmlFor={`followups-hour-${b.businessKey}`} className="text-xs font-medium">Max follow-ups per hour{b.drivenByAgent ? ' (agent off)' : ''}</label>
         <Input id={`followups-hour-${b.businessKey}`} className="mt-1 w-28" type="number" min={1} max={200} step={1} inputMode="numeric" value={value} onChange={e => setPerHour(e.target.value === '' ? NaN : Number(e.target.value))} disabled={!canManage || busy} /></div>
       <Button type="button" variant="outline" size="sm" disabled={!canManage || busy || perHour === null || perHour === b.maxPerHour || !Number.isInteger(value) || value < 1 || value > 200} onClick={() => { void onPatch({ maxPerHour: value }).then(() => setPerHour(null)) }}>Save limit</Button>
-      {b.enabled
+      {b.drivenByAgent ? null : b.enabled
         ? <Button type="button" variant="outline" size="sm" disabled={!canManage || busy} onClick={() => { void onPatch({ enabled: false }) }}><Pause className="mr-1.5 size-3.5" aria-hidden="true" />Turn off follow-ups</Button>
         : <Button type="button" size="sm" disabled={!canManage || busy} onClick={() => { void onPatch({ enabled: true }) }}><Play className="mr-1.5 size-3.5" aria-hidden="true" />Turn on follow-ups</Button>}
       <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setShowPreview(v => !v)}><Search className="mr-1.5 size-3.5" aria-hidden="true" />{showPreview ? 'Hide' : 'Who would get one now?'}</Button>

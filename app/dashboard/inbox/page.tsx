@@ -1,37 +1,54 @@
 import { headers } from 'next/headers'
 import { createClient } from '@/lib/supabase/server'
+import { loadDeliveryConversation } from '@/lib/inbox/delivery-conversation'
 import { InboxWorkspace } from '@/components/inbox/inbox-workspace'
 import { AutopilotLauncher } from '@/components/inbox/autopilot-launcher'
 import { ReplyPromptLauncher } from '@/components/inbox/reply-prompt-launcher'
+import { AiPulseStrip } from '@/components/inbox/ai-pulse-strip'
+import Link from 'next/link'
+import { Headset, PhoneCall } from 'lucide-react'
 
 export const metadata = {
-  title: 'Inbox | AKMEZ Business Hub',
-  description: 'Messenger, comments and WhatsApp across all your Facebook Pages.',
+  title: 'Lead Desk | AKMEZ Business Hub',
+  description: 'Every Messenger, comment and WhatsApp lead. The AI answers, the team confirms what it holds and calls who went silent.',
 }
 
-export default async function InboxPage() {
+export default async function InboxPage({ searchParams }: { searchParams: Promise<{ delivery?: string | string[] }> }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  const { data: profile } = user ? await supabase.from('profiles').select('name, email').eq('id', user.id).maybeSingle() : { data: null }
+  const { data: profile } = user ? await supabase.from('profiles').select('name, email, role, approved').eq('id', user.id).maybeSingle() : { data: null }
   const viewer = user ? { id: user.id, name: profile?.name || profile?.email || user.email || 'Someone' } : null
+  const { delivery } = await searchParams
+  const deliveryConversation = typeof delivery === 'string'
+    ? await loadDeliveryConversation(delivery, profile && user ? { ...profile, email: user.email } : null)
+    : null
   const h = await headers()
   const host = h.get('x-forwarded-host') ?? h.get('host') ?? ''
   const proto = h.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https')
   const origin = host ? `${proto}://${host}` : ''
   return (
     <main className="flex flex-col">
-      {/* One thin row: the conversation columns below are the work surface. */}
+      {/* One thin row plus the AI pulse: the conversation columns below are the work surface. */}
       <header className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 pt-1 md:px-6">
-        <div className="flex items-baseline gap-3">
-          <h1 className="text-lg font-semibold">Inbox</h1>
-          <p className="hidden text-xs text-muted-foreground sm:block">Messenger, comments and WhatsApp across all your Facebook Pages</p>
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-300"><Headset className="h-4.5 w-4.5" aria-hidden="true" /></span>
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold leading-tight">Lead Desk</h1>
+            <p className="hidden truncate text-xs text-muted-foreground sm:block">
+              Messenger, comments and WhatsApp across all your Pages. <span className="text-foreground/80">The AI answers</span> → <span className="text-foreground/80">you confirm what it holds</span> → <span className="text-foreground/80">you call who went silent</span>.
+            </p>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="-mx-3 flex w-[calc(100%+1.5rem)] items-center gap-2 overflow-x-auto px-3 [scrollbar-width:none] sm:mx-0 sm:w-auto sm:flex-wrap sm:overflow-visible sm:px-0 [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden">
+          <Link href="/dashboard/inbox/confirmations" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-500 hover:bg-emerald-500/15">
+            <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />Confirmation calls
+          </Link>
           <ReplyPromptLauncher />
           <AutopilotLauncher />
         </div>
       </header>
-      <InboxWorkspace origin={origin} viewer={viewer} />
+      <AiPulseStrip />
+      <InboxWorkspace origin={origin} viewer={viewer} deliveryConversation={deliveryConversation} />
     </main>
   )
 }

@@ -4,6 +4,7 @@ import { generateText } from 'ai'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createAdminClient } from '@/lib/supabase/server'
 import { getInboxPage } from '@/lib/facebook/messages'
+import { fbGet } from '@/lib/facebook/graph'
 import { withStandbyModel } from '@/lib/ai/standby'
 import { attachmentKind } from '@/lib/inbox/attachment-kinds'
 
@@ -29,6 +30,7 @@ export type TurnAttachment = { type: string; url: string | null; title?: string 
 export type AttachmentTurn = {
   from?: string
   text?: string
+  createdAt?: string
   /** Messenger message id, needed to refresh an expired CDN link. */
   id?: string
   attachments?: TurnAttachment[]
@@ -43,6 +45,16 @@ export type AttachmentReadResult = {
   latestUnreadable: number
   /** How many attachments were read by a model this call (for logging/cost). */
   modelReads: number
+  /**
+   * The reels/posts the customer shared in their LATEST message.
+   *
+   * Sharing a reel is the customer pointing at a product: "this is the one I
+   * mean". Meta hands us both its permalink and its caption for free, but until
+   * now they only reached the model as prose in the transcript, where the
+   * clicked-ad hint outranked them. The caller turns these into a product so
+   * what they just pointed at wins over the ad that first brought them in.
+   */
+  latestShares: Array<{ url: string | null; caption: string }>
 }
 
 const MAX_IMAGES = 3
@@ -91,17 +103,20 @@ async function fetchBytes(url: string, maxBytes: number): Promise<{ bytes: Buffe
 
 /** Meta re-issues CDN links when the message is read back through Graph with the page token. */
 async function refreshUrls(pageId: string, mid: string): Promise<string[]> {
-  const page = await getInboxPage(pageId)
-  if (!page) return []
-  const res = await fetch(
-    `https://graph.facebook.com/v21.0/${encodeURIComponent(mid)}?fields=attachments&access_token=${encodeURIComponent(page.access_token)}`,
-    { signal: AbortSignal.timeout(10_000) },
-  )
-  if (!res.ok) return []
-  const json = (await res.json()) as { attachments?: { data?: Array<{ video_data?: { url?: string }; image_data?: { url?: string }; file_url?: string }> } }
-  return (json.attachments?.data ?? [])
-    .map((a) => a.video_data?.url || a.image_data?.url || a.file_url || null)
-    .filter((u): u is string => Boolean(u))
+  try {
+    const page = await getInboxPage(pageId)
+    if (!page) return []
+    // Through the shared client: it stays silent while Meta is refusing the app, and a refusal here pauses the rest.
+    const json = await fbGet<{ attachments?: { data?: Array<{ video_data?: { url?: string }; image_data?: { url?: string }; file_url?: string }> } }>(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(mid)}?fields=attachments&access_token=${encodeURIComponent(page.access_token)}`,
+      { cacheTtl: 0, timeoutMs: 10_000 },
+    )
+    return (json.attachments?.data ?? [])
+      .map((a) => a.video_data?.url || a.image_data?.url || a.file_url || null)
+      .filter((u): u is string => Boolean(u))
+  } catch {
+    return []
+  }
 }
 
 async function describeImage(bytes: Buffer): Promise<string> {
@@ -139,7 +154,7 @@ async function describeVideo(bytes: Buffer, mediaType: string): Promise<string> 
  */
 export async function readCustomerAttachments(pageId: string | null, turns: AttachmentTurn[]): Promise<AttachmentReadResult> {
   const out: AttachmentTurn[] = turns.map((t) => ({ ...t }))
-  const result: AttachmentReadResult = { turns: out, latestUnread: 0, latestUnreadable: 0, modelReads: 0 }
+  const result: AttachmentReadResult = { turns: out, latestUnread: 0, latestUnreadable: 0, modelReads: 0, latestShares: [] }
 
   const withMedia = out
     .map((t, index) => ({ t, index }))
@@ -168,6 +183,7 @@ export async function readCustomerAttachments(pageId: string | null, turns: Atta
     const title = typeof job.att.title === 'string' ? job.att.title.replace(/\s+/g, ' ').trim().slice(0, 400) : ''
     if (job.kind === 'share') {
       push(job.index, title ? `[shared a ${job.att.type} - its caption reads: "${title}"]` : `[shared a ${job.att.type} with no caption]`)
+      if (isLatest && (title || job.att.url)) result.latestShares.push({ url: job.att.url ?? null, caption: title })
       continue
     }
     if (job.kind === 'sticker') {

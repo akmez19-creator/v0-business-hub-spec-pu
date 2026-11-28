@@ -35,6 +35,7 @@ interface StockItem {
   id: string
   product: string
   expected_qty: number
+  from_van_qty?: number | null
   received_qty: number | null
   delivered_qty: number
   postponed_qty: number
@@ -616,6 +617,7 @@ function ValidatedProductRow({ item, isPartner }: { item: StockItem; isPartner?:
         </p>
         <div className="flex items-center gap-2 text-[10px] text-muted-foreground flex-wrap">
           <span>Exp: <span className="font-semibold text-foreground">{item.expected_qty}</span></span>
+          {(item.from_van_qty ?? 0) > 0 && <span className="text-sky-500 font-medium">{item.from_van_qty} on van · {item.expected_qty - (item.from_van_qty ?? 0)} from store</span>}
           {delivered > 0 && <span className="text-emerald-500 font-medium">{delivered} del</span>}
           {postponed > 0 && <span className="text-amber-500 font-medium">{postponed} nwd</span>}
           {returning > 0 && <span className="text-red-500 font-medium">{returning} cms</span>}

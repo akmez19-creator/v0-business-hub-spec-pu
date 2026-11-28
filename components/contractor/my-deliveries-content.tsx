@@ -18,10 +18,13 @@ import {
 } from 'lucide-react'
 import { updateDeliveryStatus } from '@/lib/delivery-actions'
 import { useRouter } from 'next/navigation'
+import { DeliveryAddress } from '@/components/deliveries/delivery-address'
+import { useActiveRoundRefresh } from '@/lib/use-active-round-refresh'
 
 const MAPS_URL_REGEX = new RegExp('https?://(maps\\.app\\.goo\\.gl|goo\\.gl/maps|www\\.google\\.com/maps|maps\\.google\\.com|google\\.com/maps)[^\\s)}"\'\\]]*', 'gi')
 
-function RichNoteText({ text, label }: { text: string; label?: string }) {
+function RichNoteText({ text, label, pinRecheck }: { text: string; label?: string; pinRecheck?: boolean }) {
+  if (pinRecheck) return <span>{text.replace(MAPS_URL_REGEX, '').trim()}</span>
   const matches: { url: string; start: number; end: number }[] = []
   let match: RegExpExecArray | null
   const regex = new RegExp(MAPS_URL_REGEX.source, MAPS_URL_REGEX.flags)
@@ -82,6 +85,7 @@ export function ContractorMyDeliveriesContent({
   stats
 }: MyDeliveriesContentProps) {
   const router = useRouter()
+  useActiveRoundRefresh(stats.todayPending > 0)
   const [expandedDelivery, setExpandedDelivery] = useState<string | null>(null)
   const [updatingStatus, setUpdatingStatus] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
@@ -188,6 +192,7 @@ export function ContractorMyDeliveriesContent({
                   
                   <div className="flex-1 min-w-0">
                     <p className="font-medium text-sm truncate">{delivery.customer_name}</p>
+                          <DeliveryAddress order={delivery} />
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
                       <span>{delivery.index_no || 'No ID'}</span>
                       <span>-</span>
@@ -252,19 +257,19 @@ export function ContractorMyDeliveriesContent({
                         {delivery.notes && (
                           <div className="bg-muted/50 rounded-lg p-2">
                             <p className="text-xs text-muted-foreground font-medium mb-0.5">Notes</p>
-                            <p className="text-sm"><RichNoteText text={delivery.notes} label={delivery.customer_name} /></p>
+                            <p className="text-sm"><RichNoteText text={delivery.notes} label={delivery.customer_name} pinRecheck={delivery.address_pin_recheck} /></p>
                           </div>
                         )}
                         {delivery.delivery_notes && (
                           <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-2">
                             <p className="text-xs text-amber-400 font-medium mb-0.5">Remarks</p>
-                            <p className="text-sm"><RichNoteText text={delivery.delivery_notes} label={delivery.customer_name} /></p>
+                            <p className="text-sm"><RichNoteText text={delivery.delivery_notes} label={delivery.customer_name} pinRecheck={delivery.address_pin_recheck} /></p>
                           </div>
                         )}
                         {delivery.client_response && (
                           <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-lg p-2">
                             <p className="text-xs text-emerald-400 font-medium mb-0.5">Client Reply</p>
-                            <p className="text-sm"><RichNoteText text={delivery.client_response} label={delivery.customer_name} /></p>
+                            <p className="text-sm"><RichNoteText text={delivery.client_response} label={delivery.customer_name} pinRecheck={delivery.address_pin_recheck} /></p>
                           </div>
                         )}
                       </div>

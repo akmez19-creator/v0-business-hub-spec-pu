@@ -11,6 +11,14 @@ import { createAdminClient } from '@/lib/supabase/server'
 // ENTERED on that date - the wall passes today so counts pair with today's ad
 // spend. (The Riders panel is different by design: it groups by delivery date.)
 // Omit for all-time counts.
+//
+// Optional body.adIds ({ [productName]: adId[] }): the ads running behind each
+// product. A product row counts the orders recorded under its own name; an
+// order whose typed name matches NO wall product is rescued through its ad id
+// ("Mandoline Slicer V1" on the Genuine Slicer ad). Orders a product's ad
+// brought for OTHER wall products (repeat buyers) are returned apart as
+// `crossSell` so the row can say "3 repeat buyers, Rs 1,825" without counting
+// them as clients of a product that sold nothing.
 export async function POST(request: Request) {
   try {
     const body = await request.json()
@@ -21,15 +29,35 @@ export async function POST(request: Request) {
       typeof body?.entryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.entryDate)
         ? body.entryDate
         : null
+    // Optional body.entryTo (YYYY-MM-DD): with entryDate, count the inclusive
+    // range instead of the single day (the wall's week / month / custom views).
+    const entryTo: string | null =
+      entryDate && typeof body?.entryTo === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.entryTo)
+        ? body.entryTo
+        : null
 
     if (names.length === 0) {
       return NextResponse.json({ stats: {}, productPages: {}, pageTotals: {} })
     }
 
+    const adIds: Record<string, string[]> = {}
+    const rawAdIds = body?.adIds
+    if (rawAdIds && typeof rawAdIds === 'object' && !Array.isArray(rawAdIds)) {
+      for (const [name, ids] of Object.entries(rawAdIds as Record<string, unknown>)) {
+        if (!names.includes(name) || !Array.isArray(ids)) continue
+        const clean = ids.filter((id): id is string => typeof id === 'string' && /^\d{6,}$/.test(id))
+        if (clean.length > 0) adIds[name] = clean
+      }
+    }
+    const pAdIds = Object.keys(adIds).length > 0 ? adIds : null
+
     const adminDb = createAdminClient()
-    const [main, pages] = await Promise.all([
-      adminDb.rpc('get_product_client_stats', { p_names: names, p_entry_date: entryDate }),
-      adminDb.rpc('get_product_page_client_stats', { p_names: names, p_entry_date: entryDate }),
+    const [main, pages, cross] = await Promise.all([
+      adminDb.rpc('get_product_client_stats', { p_names: names, p_entry_date: entryDate, p_ad_ids: pAdIds, p_entry_to: entryTo }),
+      adminDb.rpc('get_product_page_client_stats', { p_names: names, p_entry_date: entryDate, p_ad_ids: pAdIds, p_entry_to: entryTo }),
+      pAdIds
+        ? adminDb.rpc('get_product_cross_sell_stats', { p_names: names, p_entry_date: entryDate, p_ad_ids: pAdIds, p_entry_to: entryTo })
+        : Promise.resolve({ data: [], error: null }),
     ])
 
     if (main.error) {
@@ -66,9 +94,26 @@ export async function POST(request: Request) {
       }
     }
 
-    return NextResponse.json({ stats, productPages, pageTotals })
+    // crossSell: { [productName]: { clientCount, orderCount, amountRs } } -
+    // what this product's ad sold for other wall products in the period
+    const crossSell: Record<string, { clientCount: number; orderCount: number; amountRs: number }> = {}
+    if (cross.error) {
+      console.error('[v0] product-cross-sell-stats RPC error:', cross.error)
+    } else {
+      for (const row of cross.data || []) {
+        const clients = Number(row.client_count) || 0
+        if (clients <= 0) continue
+        crossSell[row.product_name as string] = {
+          clientCount: clients,
+          orderCount: Number(row.order_count) || 0,
+          amountRs: Number(row.amount_rs) || 0,
+        }
+      }
+    }
+
+    return NextResponse.json({ stats, productPages, pageTotals, crossSell })
   } catch (error) {
     console.error('[v0] product-client-stats error:', error)
-    return NextResponse.json({ stats: {}, productPages: {}, pageTotals: {}, error: 'Failed to fetch product client stats' }, { status: 500 })
+    return NextResponse.json({ stats: {}, productPages: {}, pageTotals: {}, crossSell: {}, error: 'Failed to fetch product client stats' }, { status: 500 })
   }
 }

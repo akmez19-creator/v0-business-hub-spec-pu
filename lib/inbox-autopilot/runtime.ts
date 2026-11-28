@@ -4,6 +4,7 @@ import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { recordAgentActivity } from '@/lib/agent-activity'
 import { getInboxPage, sendReply, MessagingPermissionError } from '@/lib/facebook/messages'
 import { FbGraphError } from '@/lib/facebook/graph'
+import { metaAwareFetch, metaPausedUntil } from '@/lib/facebook/rate-pause'
 import { PgHistoryStore } from '@/lib/messenger/recovery/history-store.mjs'
 import { recordMessengerMessage } from '@/lib/messenger/store'
 import { whatsappToken } from '@/lib/whatsapp/store'
@@ -19,8 +20,12 @@ import { createMessengerFreshness, type RecoveredMessengerRow } from './messenge
 import { createMessengerOwnership } from './messenger-ownership'
 
 export const autopilotStore = createAutopilotStore(connectInboxDatabase)
+// While Meta is refusing the app these checks report "unavailable" (their own safe path) without calling it,
+// and a refusal they receive themselves pauses every other caller.
+const pageUnlessPaused: typeof getInboxPage = async (pageId) => (await metaPausedUntil()) ? null : getInboxPage(pageId)
 const messengerOwnership=createMessengerOwnership({
-  getPage:getInboxPage,
+  getPage:pageUnlessPaused,
+  fetch:metaAwareFetch,
   controlsAllow:async(scope,expectedVersion)=>{
     const before=await autopilotStore.getConfig(scope.businessKey)
     if(!before.enabled || before.reason || before.version!==expectedVersion || before.reservedToday>=before.maxDailyReplies) return false
@@ -46,7 +51,8 @@ async function usingDb<T>(db: AutopilotDb | undefined, read: (db: AutopilotDb) =
   try { return await read(own) } finally { await own.end().catch(() => {}) }
 }
 const messengerFreshness=createMessengerFreshness({
-  getPage:getInboxPage,
+  getPage:pageUnlessPaused,
+  fetch:metaAwareFetch,
   conversationId:scope=>usingDb(undefined,async db=>{
     const row=(await db.query('SELECT conversation_id FROM public.messenger_conversations WHERE page_id=$1 AND psid=$2',[scope.pageId,scope.psid])).rows[0]
     return typeof row?.conversation_id==='string'?row.conversation_id:null

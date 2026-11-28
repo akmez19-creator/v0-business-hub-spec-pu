@@ -1,10 +1,19 @@
+import { listNamesFor } from '@/lib/list-labels'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { v4 as uuidv4 } from 'uuid'
 import { canRideWith } from '@/lib/inbox/ride-with'
 import { todayInMauritius } from '@/lib/business-date'
+import { extractLandlines, extractPhones, firstDeliveryDate, localContactDigits } from '@/lib/orders/quick-order'
+import { AI_AGENT_EMAIL } from '@/lib/inbox-ai-agent/contract'
+import { loadWhatsAppDraftContext } from '@/lib/whatsapp/draft-context'
+import { WhatsAppDraftBlocked } from '@/lib/whatsapp/draft-policy'
+import { WhatsAppScopeError } from '@/lib/whatsapp/number-scope'
+import { checkWhatsAppDeliveryPin } from '@/lib/whatsapp/delivery-pin-check'
+import { resolveRegionAllocation } from '@/lib/allocation/resolve'
 import { settle } from '@/lib/orders/follow-up'
+import { duplicateMessage, findDuplicate, orderPhone, LIVE_ORDER_STATUSES, type ExistingOrder } from '@/lib/orders/duplicate-order'
 
 // CORS headers for Chrome extension
 const corsHeaders = {
@@ -281,7 +290,7 @@ export async function POST(request: NextRequest) {
     if (!profile || !['admin', 'manager', 'marketing_agent', 'marketing_back_office', 'marketing_front_office'].includes(profile.role)) {
       return NextResponse.json({ 
         success: false, 
-        error: 'Not authorized to create orders' 
+        error: `Not authorized to create orders - this login is ${profile?.role ? `a ${String(profile.role).replace('_', ' ')} account` : 'not set up'}. Switch to your Marketing account (menu > Switch account) and try again.` 
       }, { 
         status: 403, 
         headers: corsHeaders 
@@ -289,7 +298,8 @@ export async function POST(request: NextRequest) {
     }
     
     const body = await request.json()
-    const { customerName, contact1, contact2, region, products, qty, deliveryDate, notes, adId, pageCode, salesType, returnProduct, productLines, parentDeliveryId, sourceDeliveryId, outValue, returnQty } = body
+    const { customerName, contact1, contact2, region, products, qty, notes, adId, pageCode, salesType, returnProduct, productLines, parentDeliveryId, sourceDeliveryId, outValue, returnQty } = body
+    let deliveryDate: string | undefined = typeof body.deliveryDate === 'string' && body.deliveryDate ? body.deliveryDate : undefined
     let amount: number = Number(body.amount) || 0
 
     // An exchange or trade-in points at the delivered order it replaces. Only a
@@ -310,13 +320,23 @@ export async function POST(request: NextRequest) {
         sourceRow = source
       }
     }
-    if (String(salesType || '').toLowerCase() === 'trade_in' && !sourceRow) {
-      return NextResponse.json(
-        { success: false, error: 'A trade-in needs the order the item comes from, on this same number, so the credit can be read from what the client paid.' },
-        { status: 409, headers: corsHeaders },
-      )
+    const isTradeInOrder = String(salesType || '').toLowerCase() === 'trade_in'
+    let manualTradeInNote: string | null = null
+    if (isTradeInOrder && !sourceRow) {
+      // MANUAL TRADE-IN (owner, 8 Nov): no past order on this number (bought under another number, walk-in, before the
+      // system). The agent names the item coming back and what the client paid; same settlement rule as a linked one.
+      const credit = Math.max(0, Number((body as { tradeInCredit?: unknown }).tradeInCredit) || 0)
+      const item = typeof returnProduct === 'string' ? returnProduct.trim() : ''
+      if (!item) {
+        return NextResponse.json(
+          { success: false, error: 'A trade-in needs the item coming back: pick the past order, or name the item and what the client paid for it.' },
+          { status: 409, headers: corsHeaders },
+        )
+      }
+      amount = settle({ kind: 'trade_in', orderAmount: credit, orderQty: 1, returnQty: 1, outValue: Number(outValue) || 0, allowance: 0 }).amount
+      manualTradeInNote = `Manual trade-in: ${item} coming back, credit Rs ${credit} (no past order on this number)`
     }
-    if (sourceRow && String(salesType || '').toLowerCase() === 'trade_in') {
+    if (sourceRow && isTradeInOrder) {
       // The door money is never the browser's to decide: credit = what they paid
       // for the units coming back, less the catalogue value of what goes out.
       const settlement = settle({
@@ -381,16 +401,7 @@ export async function POST(request: NextRequest) {
     // Generate reply token
     const replyToken = uuidv4()
     
-    // Resolve the chosen region against the master localities list to stamp
-    // the route code (RTE) and the assigned contractor/rider automatically
     const localityName = region.trim().split('/')[0].trim()
-    const { data: loc } = await supabase
-      .from('localities')
-      .select('route_code, contractor_id, default_rider_id')
-      .ilike('name', localityName)
-      .eq('is_active', true)
-      .limit(1)
-      .maybeSingle()
     
     // Enforce delivery rules server-side so a stale extension can never slip an
     // order onto a Sunday or an admin-configured non-delivery day (public
@@ -398,10 +409,22 @@ export async function POST(request: NextRequest) {
     // first working day on/after the requested date.
     const { data: hSettings } = await supabase
       .from('extension_settings')
-      .select('holidays')
+      .select('holidays, cutoff_time, delivery_day_scheme, pinned_delivery_date')
       .eq('id', 1)
       .single()
     const holidayList: Array<{ start: string; end: string }> = Array.isArray(hSettings?.holidays) ? hSettings.holidays : []
+    // THE RULE DECIDES THE EARLIEST DAY, NOT THE PANEL. Agents keep the panel open for hours: a date computed
+    // last night ("tomorrow" = today) was still submitted at 13:00, and the AI between 00:00 and 04:00 Mauritius
+    // read the UTC clock as yesterday. Both booked same-day deliveries after the vans had left (Vishal, Clemy,
+    // Kursley on 4 Nov). Anything earlier than the rule's first day is lifted to it; later days stand.
+    const nowMU = new Date(new Date().toLocaleString('en-US', { timeZone: 'Indian/Mauritius' }))
+    const earliestDeliveryDate = firstDeliveryDate(nowMU, String(hSettings?.cutoff_time ?? '20:00'), (hSettings?.delivery_day_scheme as Record<string, string | number | null | undefined>) ?? {}, holidayList, typeof hSettings?.pinned_delivery_date === 'string' ? hSettings.pinned_delivery_date : null)
+    const sameDayAllowed = body.allowSameDay === true && ['admin', 'manager', 'storekeeper'].includes(String(profile?.role ?? ''))
+    let deliveryDateLifted: string | null = null
+    if (!sameDayAllowed && typeof deliveryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) && deliveryDate < earliestDeliveryDate) {
+      deliveryDateLifted = deliveryDate
+      deliveryDate = earliestDeliveryDate
+    }
     const ymdUTC = (d: Date) => d.toISOString().split('T')[0]
     const isNonWorkingDay = (d: Date) => {
       if (d.getUTCDay() === 0) return true // Sunday
@@ -410,7 +433,7 @@ export async function POST(request: NextRequest) {
     }
     // Mauritius, not UTC: between midnight and 04:00 local the UTC date is
     // still yesterday, which dated the order a day into the past.
-    const requested = deliveryDate || todayInMauritius()
+    const requested = deliveryDate || earliestDeliveryDate
     const safeDate = new Date(requested + 'T00:00:00Z')
     // A day the agent CHOSE (and may already have promised to the customer) is
     // never moved behind their back: refuse with the reason so they pick again.
@@ -427,30 +450,11 @@ export async function POST(request: NextRequest) {
     while (isNonWorkingDay(safeDate) && guard < 60) { safeDate.setUTCDate(safeDate.getUTCDate() + 1); guard++ }
     const resolvedDeliveryDate = ymdUTC(safeDate)
 
-    // A VALIDATED day placement outranks the standing map. Orders are taken up
-    // to 18 days ahead, so `localities.default_rider_id` is whoever covered the
-    // locality on the day the ORDER was typed - not necessarily the day it
-    // ships. If someone has planned and validated that delivery day, that plan
-    // is the answer.
-    // Only 'validated' counts: a draft is inert by design and must never route.
-    let dayPlanRiderId: string | null = null
-    const { data: dayPlan } = await supabase
-      .from('day_placements')
-      .select('id')
-      .eq('place_date', resolvedDeliveryDate)
-      .eq('status', 'validated')
-      .maybeSingle()
-    if (dayPlan) {
-      const { data: dpEntry } = await supabase
-        .from('day_placement_entries')
-        .select('rider_id')
-        .eq('day_placement_id', dayPlan.id)
-        .eq('locality', localityName.toLowerCase())
-        .maybeSingle()
-      // No entry means the day did not override this locality, so the standing
-      // map below is still correct - absence is not a change.
-      dayPlanRiderId = dpEntry?.rider_id ?? null
-    }
+    // Route code, contractor and rider for this locality ON THE DAY IT SHIPS.
+    // Orders are taken up to 18 days ahead, so the standing map alone would
+    // name whoever covers the locality today; a day assignment for the
+    // delivery date outranks it.
+    const allocation = await resolveRegionAllocation(supabase, localityName, resolvedDeliveryDate)
 
     // Fields shared by every row created for this order (mirrors the import
     // sheet: INDEX and Payment Method stay blank, RTE comes from the locality)
@@ -460,12 +464,12 @@ export async function POST(request: NextRequest) {
       contact_1: contact1.trim(),
       contact_2: contact2?.trim() || null,
       locality: localityName,
-      rte: loc?.route_code || null,
-      contractor_id: loc?.contractor_id || null,
-      rider_id: dayPlanRiderId || loc?.default_rider_id || null,
-      assigned_at: loc?.contractor_id ? nowIso : null,
+      rte: allocation.routeCode,
+      contractor_id: allocation.contractorId,
+      rider_id: allocation.riderId,
+      assigned_at: allocation.contractorId ? nowIso : null,
       sales_type: orderSalesType,
-      notes: notes?.trim() || null,
+      notes: [notes?.trim() || null, manualTradeInNote].filter(Boolean).join(' | ') || null,
       // For Exchange / Trade In, the product the client is returning (what the
       // rider must collect) so stock reconciliation stays accurate.
       return_product: (typeof returnProduct === 'string' && returnProduct.trim()) ? returnProduct.trim() : null,
@@ -490,12 +494,26 @@ export async function POST(request: NextRequest) {
       : []
     const splitPerProduct = validLines.length > 0 && orderSalesType !== 'exchange' && orderSalesType !== 'trade_in'
 
+    // STOCK COUNTS SETS, NOT PIECES (owner, 4 Nov): the AI prices a "Set of 3" by pieces (qty 3 -> one set, Rs 475),
+    // but a rider loads ONE set. Jugoo Shyam / Shab Ozr Whd / Fran Ddem were printed as 3, 3 and 2 units at the
+    // single-set price. The price is already right; the stored qty becomes the number of sets.
+    const { data: setProducts } = await supabase.from('products').select('name, price, bundle_prices').eq('is_active', true).or('price.eq.0,price.is.null').not('bundle_prices', 'is', null)
+    const setSizeByName = new Map<string, number>()
+    for (const p of setProducts ?? []) {
+      const sizes = Object.keys((p.bundle_prices as Record<string, unknown>) ?? {}).map((k) => Number.parseInt(k, 10)).filter((n) => n > 1)
+      if (sizes.length) setSizeByName.set(String(p.name).trim().toLowerCase(), Math.min(...sizes))
+    }
+    const inSets = (name: string, q: number) => {
+      const size = setSizeByName.get(name.trim().toLowerCase()) ?? 0
+      return size > 1 && q >= size ? Math.ceil(q / size) : q
+    }
+
     // Each row gets its own unique reply token (one product = one entry = one reply link)
     const rows = splitPerProduct
       ? validLines.map((l: any) => ({
           ...baseRow,
           products: l.name.trim(),
-          qty: Number(l.qty) > 0 ? Number(l.qty) : 1,
+          qty: inSets(l.name, Number(l.qty) > 0 ? Number(l.qty) : 1),
           amount: Number(l.amount) >= 0 ? Number(l.amount) : 0,
           reply_token: uuidv4(),
           reply_token_created_at: nowIso,
@@ -503,11 +521,42 @@ export async function POST(request: NextRequest) {
       : [{
           ...baseRow,
           products: products,
-          qty: qty || 1,
+          qty: inSets(String(products ?? ''), qty || 1),
           amount: amount || 0,
           reply_token: replyToken,
           reply_token_created_at: nowIso,
         }]
+
+    // REFUSE A SECOND COPY OF AN ORDER THAT ALREADY EXISTS.
+    // This has to be here rather than in the panel: the duplicates measured on
+    // 23 Sep were created seconds apart by two different agents, whose panels
+    // were both drawn before either order existed, so neither could have warned
+    // anyone. The database at insert time is the only place that sees both.
+    {
+      const phones = [...new Set(rows.map((r: { contact_1?: string | null }) => orderPhone(r.contact_1)).filter(Boolean))]
+      if (phones.length) {
+        const { data: liveOrders } = await supabase
+          .from('deliveries')
+          .select('id, contact_1, products, delivery_date, active_date, status, cancelled_at, qty, order_code, customer_name')
+          .in('status', [...LIVE_ORDER_STATUSES])
+          .is('cancelled_at', null)
+          // ACTIVE day, not the original booking date: Paul Alex's 1 Nov humidifier postponed to 5 Nov was invisible
+          // to this check on `delivery_date`, so a second copy for 5 Nov went straight onto the same van (5 Nov).
+          .eq('active_date', resolvedDeliveryDate)
+        for (const row of rows as { products: string | null; contact_1: string | null; delivery_date: string | null }[]) {
+          const clash = findDuplicate(
+            { products: row.products, contact1: row.contact_1, deliveryDate: row.delivery_date },
+            (liveOrders || []) as ExistingOrder[],
+          )
+          if (clash) {
+            return NextResponse.json(
+              { success: false, error: duplicateMessage(clash, String(row.products || 'This product')), duplicateOf: clash.id },
+              { status: 409, headers: corsHeaders },
+            )
+          }
+        }
+      }
+    }
 
     // The order creator is already authorized above by profile.role. When the
     // request comes in via cookie auth, `supabase` is the user-scoped client and
@@ -519,7 +568,33 @@ export async function POST(request: NextRequest) {
       ? createAdminClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
       : supabase
 
-    const { data: inserted, error } = await writeClient.from('deliveries').insert(rows).select('id, reply_token, products')
+    // List name ("... - B1G1", "... - Set of 3") stamped at booking, same as the AD list does.
+    {
+      const names = await listNamesFor(writeClient, (rows as { products: string | null }[]).map((r) => r.products))
+      for (const r of rows as { products: string | null; list_product?: string | null }[]) { const ln = names.get((r.products ?? '').trim()); if (ln) r.list_product = ln }
+    }
+    let pinFields: { client_lat: number; client_lng: number; location_source: string } | undefined
+    const scope = body.whatsappOrderContext
+    if (scope !== undefined) {
+      if (user.email?.toLowerCase() !== AI_AGENT_EMAIL || orderSalesType !== 'sale' || parentId) {
+        return NextResponse.json({ success: false, error: 'WhatsApp pin context is only used for a new automatic sale.' }, { status: 403, headers: corsHeaders })
+      }
+      const context = await loadWhatsAppDraftContext(scope?.waId, scope?.phoneNumberId, scope?.contextVersion)
+      if (!context.deliveryPin) throw new WhatsAppDraftBlocked('CONTEXT_CHANGED', 'The WhatsApp delivery pin is no longer in the current conversation.')
+      const orderContact = localContactDigits(contact1)
+      const customerText = context.deliveryPin.customerTexts.join('\n')
+      const threadContacts = [context.waId, ...extractPhones(customerText), ...extractLandlines(customerText)].map(localContactDigits)
+      if (!orderContact || !threadContacts.includes(orderContact)) {
+        return NextResponse.json({ success: false, error: 'The order contact does not match this WhatsApp conversation. Verify the contact and delivery pin.' }, { status: 409, headers: corsHeaders })
+      }
+      const checked = await checkWhatsAppDeliveryPin(supabase, context.deliveryPin)
+      if (checked.state !== 'ready' || checked.locality !== localityName) {
+        const error = checked.state === 'review' ? checked.detail : 'The customer must name the delivery locality for this WhatsApp pin before booking.'
+        return NextResponse.json({ success: false, error }, { status: 409, headers: corsHeaders })
+      }
+      pinFields = { client_lat: checked.pin.lat, client_lng: checked.pin.lng, location_source: 'whatsapp_pin' }
+    }
+    const { data: inserted, error } = await writeClient.from('deliveries').insert(pinFields ? rows.map((row: (typeof rows)[number]) => ({ ...row, ...pinFields })) : rows).select('id, reply_token, products')
 
     if (error) {
       console.error('Insert error:', error)
@@ -551,6 +626,8 @@ export async function POST(request: NextRequest) {
         : 'Order created successfully!',
       orderId: inserted?.[0]?.id,
       orderIds: (inserted || []).map((d: { id: string }) => d.id),
+      deliveryDate: resolvedDeliveryDate,
+      deliveryDateLifted,
       entryCount: rows.length,
       createdBy: profile.name,
       // Proforma invoice link(s) the agent can copy/share with the customer
@@ -558,6 +635,9 @@ export async function POST(request: NextRequest) {
       proformaLink: proformaLinks[0]?.url || null,
     }, { headers: corsHeaders })
   } catch (error) {
+    if (error instanceof WhatsAppDraftBlocked || error instanceof WhatsAppScopeError) {
+      return NextResponse.json({ success: false, error: error.message, code: error instanceof WhatsAppDraftBlocked ? error.code : undefined }, { status: error.status, headers: corsHeaders })
+    }
     console.error('Extension API error:', error)
     return NextResponse.json({ 
       success: false, 

@@ -24,9 +24,14 @@ function normalizePhone(raw: string): string {
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
   const rawPhone = searchParams.get('phone') || ''
-  const phone = normalizePhone(rawPhone)
+  let phone = normalizePhone(rawPhone)
+  // Messenger threads carry no phone number, so a customer who has ordered
+  // before looked like a stranger and their open order was invisible - that is
+  // how Ashvin Allock's pending Grip Tape order could not be found while he was
+  // asking for a second product. The name is the only key such a thread has.
+  const rawName = (searchParams.get('name') || '').trim()
 
-  if (phone.length < 7) {
+  if (phone.length < 7 && !rawName) {
     return NextResponse.json({ error: 'Invalid phone number' }, { status: 400, headers: corsHeaders })
   }
 
@@ -46,6 +51,30 @@ export async function GET(request: NextRequest) {
   }
   if (!authenticated) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: corsHeaders })
+  }
+
+  // A name identifies a customer only when it leads to exactly ONE number.
+  // Measured 23 Sep: of 2,287 messenger names present in deliveries, 2,265
+  // resolve to a single phone and 22 do not. For those 22 the name is two
+  // different people, so the lookup is abandoned rather than guessed - showing
+  // a stranger's order on this thread would be far worse than showing none.
+  let matchedByName = false
+  if (phone.length < 7 && rawName) {
+    const { data: byName } = await adminDb
+      .from('deliveries')
+      .select('contact_1')
+      .ilike('customer_name', rawName)
+      .not('contact_1', 'is', null)
+      .limit(200)
+    const numbers = [...new Set((byName || []).map((r: { contact_1: string | null }) => normalizePhone(String(r.contact_1 || ''))).filter((p) => p.length >= 7))]
+    if (numbers.length !== 1) {
+      return NextResponse.json(
+        { found: false, phone: '', rating: 'new', openOrders: [], lastDelivery: null, nameAmbiguous: numbers.length > 1 },
+        { headers: corsHeaders },
+      )
+    }
+    phone = numbers[0]
+    matchedByName = true
   }
 
   // Orders still in flight, looked up from deliveries directly rather than from
@@ -143,7 +172,7 @@ export async function GET(request: NextRequest) {
   if (!client) {
     // No rollup row yet, but there may still be open orders - a client created
     // minutes ago is exactly the duplicate-prone case, so report them anyway.
-    return NextResponse.json({ found: false, phone, rating: 'new', openOrders: withReceipts, lastDelivery: lastWithReceipt }, { headers: corsHeaders })
+    return NextResponse.json({ found: false, phone, rating: 'new', openOrders: withReceipts, lastDelivery: lastWithReceipt, matchedByName }, { headers: corsHeaders })
   }
 
   const rated = (client.delivered_orders || 0) + (client.cms_orders || 0)
@@ -157,6 +186,9 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({
     found: true,
     phone,
+    // True when the thread had no number and the customer was identified by
+    // name, so the panel can say which number the history belongs to.
+    matchedByName,
     rating: client.client_status || 'new',
     name: client.name,
     region: client.region || client.city,

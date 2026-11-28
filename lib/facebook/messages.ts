@@ -1,9 +1,10 @@
 import { getAdRefs } from '@/lib/messenger/ad-refs'
 import { findNotice, resolveCommentOrigins } from './comment-origin'
 import { fbGet, fbWrite, FbGraphError } from './graph'
+import { pauseLabel } from './rate-pause'
 import { getProductMatcher } from '@/lib/products/catalogue'
 import { getCampaignsForAds, productFromAdName } from './post-ads'
-import { getManageablePages, type FbPage } from './pages'
+import { getManageablePage, getManageablePages, type FbPage } from './pages'
 
 const GRAPH = 'https://graph.facebook.com/v21.0'
 
@@ -26,6 +27,8 @@ export type InboxConversation = {
   updatedTime: string
   unreadCount: number
   messageCount: number
+  /** Text of our newest message (messenger_conversations.last_outbound_text); null before the column was kept. */
+  lastOutboundText?: string | null
   /** The customer (i.e. the participant that is not the Page). */
   customer: InboxParticipant | null
   /** True when the last activity is older than the 24h reply window. */
@@ -128,12 +131,12 @@ export async function getInboxPages(): Promise<FbPage[]> {
  * Page actually granted to the app, and only then alphabetical order.
  */
 export async function getInboxPage(pageId?: string): Promise<FbPage | null> {
+  if (pageId) {
+    const token = process.env.FACEBOOK_ACCESS_TOKEN
+    return token ? getManageablePage(token, pageId) : null
+  }
   const pages = await getInboxPages()
   if (pages.length === 0) return null
-  if (pageId) {
-    // Never reply from another business when an explicit selection is stale.
-    return pages.find((p) => p.id === pageId) ?? null
-  }
   const configured = process.env.FACEBOOK_INBOX_PAGE_ID
   return (
     pages.find((p) => p.id === configured) ??
@@ -530,10 +533,13 @@ async function sendMessengerMessage(
           : code === 190
             ? 'Meta rejected the Messenger connection credentials. Reconnect the authorised account before sending again.'
             : e.isRateLimit
-              ? 'Meta temporarily limited Messenger requests. No automatic retry was made.'
+              ? e.retryAt
+                ? `Meta is temporarily limiting requests from this app, so the reply was not sent. Your draft is kept. Try again after ${pauseLabel(e.retryAt)}, or reply from Business Suite if it is urgent.`
+                : 'Meta temporarily limited Messenger requests. No automatic retry was made.'
               : 'Meta rejected this Messenger reply. Check the original error details before sending again.'
     const safeError = new FbGraphError(description + (diagnostics.length ? ` (Meta ${diagnostics.join('; ')}.)` : ''), code,
       { subcode: e.subcode, fbtraceId: trace })
+    safeError.retryAt = e.retryAt
     if (missingPermission) throw new MessagingPermissionError(safeError.message, safeError)
     if (windowClosed) throw new MessagingWindowClosedError(safeError.message, safeError)
     throw safeError
