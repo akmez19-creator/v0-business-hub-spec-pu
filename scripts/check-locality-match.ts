@@ -22,7 +22,7 @@ const CATALOGUE = [
   'Beau Bois', 'Petit Verger', 'Circonstance', 'Moka', 'Bois Cheri Moka', 'Bambous', 'Geoffroy', 'Flic En Flac', 'Cascavelle', 'Black River', 'Tamarin',
   "Trou D'Eau Douce", 'Trou Aux Biches', 'Vallee Des Pretes', 'Chemin Grenier', 'Allee Brillant', 'Riviere du Rempart', 'Saint Martin Beau Bassin',
   'Pointe Aux Piments', 'La Caverne No.2', 'S.S.R.N.Hospital', 'Tribecca Mall', 'Bagatelle', 'Bagatelle Mall', 'Dr. A. G. Jeetoo Hospital',
-  'Reunion', 'Riverside', 'Trois Bras', 'Belle Vue Maurel', 'Mon Gout',
+  'Reunion', 'Riverside', 'Trois Bras', 'Belle Vue Maurel', 'Mon Gout', 'GRNW', 'La Brasserie',
 ].map((name) => ({ name }))
 
 let passes = 0
@@ -232,6 +232,15 @@ whole('a street alone stays empty', 'Royal road, next to the filling station', n
   expect('one place with hours is not a split', workingHoursLocality('deliver to Forest Side during working hours please', names), null)
   expect('two places without hours decide nothing', workingHoursLocality('Forest Side or Eau Coulee, whichever is easier', names), null)
   whole('the area answer beats the town', 'Curepipe\nWorking hours - forest side', 'Forest Side')
+
+  // 28 Nov: the three AI bookings staff had to move.
+  whole('G.R.West is GRNW (was booked Quatre Bornes by the model)', '36 route Paille G.R.West', 'GRNW')
+  whole('GR West', 'GR West', 'GRNW')
+  whole('g.r.n.w', 'Delivery g.r.n.w 57000000', 'GRNW')
+  whole('glued suburb + town', 'Glenpark vacoas', 'Glen Park')
+  whole('glued suburb alone', 'Labrasserie, Curepipe', 'La Brasserie')
+  whole('glued TOWN is not matched, so the suburb beside it still wins', 'Yes Manoj 52520991 La Marie portlouis', 'La Marie')
+  whole('glued town alone matches nothing (the typo pass / model decide)', 'deliver portlouis', null)
 }
 
 console.log(`${passes} passed, ${failures} failed`)

@@ -1,7 +1,10 @@
 import { generateText, Output } from 'ai'
 import { z } from 'zod'
-import { withStandbyModel } from '@/lib/ai/standby'
-import { AMBIGUOUS_LOCALITIES, matchLocality, normaliseLocality } from '@/lib/inbox/locality-match'
+import { isStandbyWorthy, withStandbyModel } from '@/lib/ai/standby'
+import { AMBIGUOUS_LOCALITIES, LOCALITY_SHORTHAND, matchLocality, normaliseLocality } from '@/lib/inbox/locality-match'
+
+/** The model that answers when the matcher found nothing - the same one "What do we do?" uses. */
+const STRONGEST_MODEL = 'gpt-5.5'
 
 /**
  * The best region for an address, chosen ONLY among the predefined localities.
@@ -142,8 +145,9 @@ export async function resolveLocalityWithModel(text: string, rows: readonly Loca
 Rules:
 - Answer with a name copied EXACTLY from LOCALITIES, or null. Never invent a place, never answer with a street, district or region name that is not in the list.
 - Reason from every clue: the village or town named, the street (e.g. "Reunion Road, Sadally" is in Vacoas), the landmark or shop ("near Winners Sadally", "SSS boy"), the neighbouring village ("Trois Bras" is beside Petit Raffray in the north), the district. Mauritian Creole and French spellings and typos are normal ("rafrait" = Raffray, "moral" = Maurel, "3 bras" = Trois Bras).
+- Initials and abbreviations are common: "G.R.N.W", "G.R.West", "GR West" = GRNW (Grand River North West); "P.Louis", "PL" = Port Louis; "QB" = Quatre Bornes; "RH" = Rose Hill; "Cpe" = Curepipe. Expand them before deciding.
 - A locality name that exists in several places (see NAMESAKES) is decided by the words around it; with nothing around it, answer null with the options as alternatives.
-- confidence "high" only when the address itself names the place or an unmistakable landmark/street of it. "medium" when it is the most likely of 2-3. "low" when guessing.
+- confidence "high" ONLY when the address itself names the place (or its initials) or an unmistakable landmark/street of it, and your "why" must quote those exact words from the address. If the address only gives a street name you are not certain of, answer "medium" or "low" - a wrong "high" sends a rider to the wrong town.
 - A phone number, product or colour is not an address clue.
 
 NAMESAKES:
@@ -151,20 +155,31 @@ ${namesakes}
 
 LOCALITIES:
 ${list}`
-  const { value } = await withStandbyModel((model) =>
-    generateText({
-      model,
-      maxRetries: 0,
-      abortSignal: AbortSignal.timeout(opts.timeoutMs ?? 12_000),
-      system,
-      messages: [{ role: 'user', content: `Address written by the customer:\n"""${text.slice(0, 600)}"""\n\nWhich locality?` }],
-      experimental_output: Output.object({ schema }),
-    }),
-  )
+  const ask = (model: Parameters<typeof generateText>[0]['model']) => generateText({
+    model,
+    maxRetries: 0,
+    abortSignal: AbortSignal.timeout(opts.timeoutMs ?? 12_000),
+    system,
+    messages: [{ role: 'user', content: `Address written by the customer:\n"""${text.slice(0, 600)}"""\n\nWhich locality?` }],
+    experimental_output: Output.object({ schema }),
+  })
+  // The matcher has already failed when this runs (rare, a few per day), so the
+  // strongest model is worth it here; the usual tiers stand by behind it.
+  const value = await strongestModel().then((m) => ask(m)).catch(async (error) => {
+    if (!isStandbyWorthy(error)) throw error
+    return (await withStandbyModel((model) => ask(model))).value
+  })
   const out = value.experimental_output
-  const exact = (name: string | null) => (name ? rows.find((r) => normaliseLocality(r.name) === normaliseLocality(name))?.name ?? null : null)
+  // The model must name OUR row, but one letter off ("Pointe Aux Cannoniers" for
+  // Canonniers, 28 Nov) is still our row: the same typo-tolerant lookup the hints use.
+  const exact = (name: string | null) => (name ? rows.find((r) => normaliseLocality(r.name) === normaliseLocality(name))?.name ?? rowFor(name, rows)?.name ?? null : null)
   const locality = exact(out.locality)
   const alternatives = Array.from(new Set(out.alternatives.map(exact).filter((n): n is string => Boolean(n) && n !== locality)))
+  // "36 route Paille G.R.West" came back Quatre Bornes with "high" (28 Nov). A
+  // "high" that the customer's own words do not support is a guess: it becomes
+  // "medium", which the draft turns into a question to the customer.
+  const grounded = locality ? namedInText(text, locality) : false
+  const confidence: Confidence = out.confidence === 'high' && !grounded ? 'medium' : out.confidence
   // A name we do not have, or a bare namesake, is not an answer.
   const bare = locality && AMBIGUOUS_LOCALITIES[normaliseLocality(locality)] && !/\b(vacoas|maurel|phoenix|pamplemousses|rempart)\b/i.test(text)
   if (!locality || bare) {
@@ -174,7 +189,58 @@ ${list}`
     const options = bare && locality ? AMBIGUOUS_LOCALITIES[normaliseLocality(locality)].options : named ? AMBIGUOUS_LOCALITIES[named].options : alternatives
     return { locality: null, confidence: 'low', why: out.why, alternatives: options, source: 'model' }
   }
-  return { locality, confidence: out.confidence, why: out.why, alternatives, source: 'model' }
+  return { locality, confidence, why: grounded ? out.why : `${out.why} (not named in the address - to confirm with the customer)`, alternatives, source: 'model' }
+}
+
+/**
+ * Does the customer's text itself name this locality? A word of the name (4+
+ * letters, not a generic word), its known shorthand, or - for an initials row
+ * such as GRNW - dotted/spaced initials in the same order ("G.R.West", "g r n w").
+ */
+export function namedInText(text: string, locality: string): boolean {
+  const norm = ` ${normaliseLocality(text)} `
+  const name = normaliseLocality(locality)
+  if (norm.includes(` ${name} `)) return true
+  for (const [short, full] of Object.entries(LOCALITY_SHORTHAND)) if (full === name && norm.includes(` ${short} `)) return true
+  const generic = new Set(['road', 'route', 'camp', 'cite', 'petit', 'petite', 'grand', 'grande', 'riviere', 'river', 'nord', 'north', 'sud', 'south', 'ouest', 'west', 'est', 'east', 'mall', 'hospital', 'village', 'saint', 'st', 'belle', 'beau', 'bois', 'pointe', 'baie', 'bay', 'trou', 'plaine', 'morcellement', 'new', 'old', 'haut', 'bas', 'rose', 'hill', 'ville', 'mont', 'pont', 'vieux', 'nouvelle', 'fond', 'terre', 'eau', 'mare', 'port', 'quatre', 'bornes'])
+  const words = name.split(' ').filter((w) => w.length >= 4 && !generic.has(w))
+  if (words.some((w) => norm.includes(` ${w} `))) return true
+  // "Canonniers" for Cannoniers: one letter off on a long word is the same word.
+  const textWords = norm.trim().split(' ')
+  if (words.some((w) => w.length >= 6 && textWords.some((t) => Math.abs(t.length - w.length) <= 1 && oneEditApart(t, w)))) return true
+  // Initials row: every letter of the row name appears as the first letter of consecutive short tokens / dotted initials.
+  if (/^[a-z]{3,5}$/.test(name) && !name.includes(' ')) {
+    const initials = norm.trim().split(' ').filter((t) => t.length <= 5).map((t) => t[0]).join('')
+    return initials.includes(name) || norm.replace(/ /g, '').includes(name)
+  }
+  return false
+}
+
+/** True when b is a with one letter changed, added, removed, or two neighbours swapped ("canonniers" / "cannoniers"). */
+function oneEditApart(a: string, b: string): boolean {
+  if (a === b) return true
+  if (Math.abs(a.length - b.length) > 1) return false
+  if (a.length === b.length) {
+    const diff: number[] = []
+    for (let k = 0; k < a.length && diff.length <= 2; k++) if (a[k] !== b[k]) diff.push(k)
+    if (diff.length === 2 && diff[1] === diff[0] + 1 && a[diff[0]] === b[diff[1]] && a[diff[1]] === b[diff[0]]) return true
+  }
+  let i = 0, j = 0, edits = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue }
+    if (++edits > 1) return false
+    if (a.length > b.length) i++
+    else if (b.length > a.length) j++
+    else { i++; j++ }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1
+}
+
+async function strongestModel() {
+  const key = process.env.OPENAI_API_KEY
+  if (!key) throw new Error('OPENAI_API_KEY is not configured.')
+  const { createOpenAI } = await import('@ai-sdk/openai')
+  return createOpenAI({ apiKey: key })(STRONGEST_MODEL)
 }
 
 /** Hints first, the model second. Never throws: a provider failure is "unknown", not a crash of the draft. */

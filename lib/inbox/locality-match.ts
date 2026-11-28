@@ -199,6 +199,17 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
   'f side': 'forest side',
   'petit riviere': 'petite riviere',
   pointe: 'pointe aux sables',
+  // Grand River North West is written as initials; "36 route Paille G.R.West"
+  // (28 Nov) matched nothing and the model booked Quatre Bornes.
+  'g r n w': 'grnw',
+  'g r west': 'grnw',
+  'gr west': 'grnw',
+  'g r n west': 'grnw',
+  'grn west': 'grnw',
+  'grand river north west': 'grnw',
+  'grand river nw': 'grnw',
+  'grande riviere nord ouest': 'grnw',
+  'grand riviere nord ouest': 'grnw',
   // Names of several places (see AMBIGUOUS_LOCALITIES): written WITH their
   // area they are that area's row; written alone they resolve to nothing.
   'reunion maurel': 'petit raffray',
@@ -471,6 +482,18 @@ function matchLocalityText<T>(
 
   const exact = exactOf(g)
   if (exact) return { row: exact.row, how: 'exact' }
+
+  // "Glenpark vacoas" (28 Nov) read as Vacoas: a multi-word row written as one
+  // word is still that row. Only whole single tokens of 7+ letters, so "quatre"
+  // or a typo never glues onto something. NOT for the big towns: a glued
+  // "Portlouis" / "rosehill" became an exact run and silenced the typo pass that
+  // found the suburb beside it ("vallée des prêtres Portlouis" went from Vallee
+  // Des Pretes to Port Louis in the 30-day replay). The town is the fallback
+  // anyway; the suburb is what the rider needs.
+  if (!g.includes(' ') && g.length >= 7) {
+    const glued = scored.find((s) => s.n.includes(' ') && !CONTAINER_TOWNS.has(s.n) && s.n.replace(/ /g, '') === g)
+    if (glued) return { row: glued.row, how: 'exact' }
+  }
 
   // Inside a sentence (strict) a two-letter shorthand is more often a word:
   // "2 pl" is "2 please", not Port Louis; "1 tab" is a tablet.
