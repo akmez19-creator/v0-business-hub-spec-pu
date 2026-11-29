@@ -102,10 +102,11 @@ export async function POST(request: Request) {
     // releases those held turns for ONE re-run through the full gate; the next
     // passes answer them. Each hold is released once and the verdict settles it.
     if (action === 'retry_held') {
-      const reason = typeof body.reason === 'string' && /^[a-z_]{3,60}$/.test(body.reason) ? body.reason : 'sales_offer_unverified'
-      const hours = Math.min(72, Math.max(1, Number(body.hours) || 24))
-      const { releaseHeldForRetry } = await import('@/lib/inbox-ai-agent/store')
-      const released = await releaseHeldForRetry({ reason, sinceIso: new Date(Date.now() - hours * 3_600_000).toISOString(), userId: me.id })
+      const { releaseHeldForRetry, RELEASABLE_HOLD_REASONS } = await import('@/lib/inbox-ai-agent/store')
+      const reasons = typeof body.reason === 'string' && (RELEASABLE_HOLD_REASONS as readonly string[]).includes(body.reason) ? [body.reason] : RELEASABLE_HOLD_REASONS
+      // Only turns still inside the reply window can be answered (WhatsApp closes at 24 h).
+      const hours = Math.min(24, Math.max(1, Number(body.hours) || 24))
+      const released = await releaseHeldForRetry({ reasons, sinceIso: new Date(Date.now() - hours * 3_600_000).toISOString(), userId: me.id })
       return NextResponse.json({ ok: true, released }, { headers })
     }
     if (action === 'run') {

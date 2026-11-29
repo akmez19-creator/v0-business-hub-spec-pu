@@ -110,11 +110,11 @@ export function AiAgentConsole({ initial, initialFilters }: { initial: ConsoleDa
   // re-run, then run a pass so the waiting customers start getting answered.
   const retryHeld = useCallback(async () => {
     try {
-      flash('Releasing held sales offers...')
-      const res = await post({ action: 'retry_held', hours: 48 })
+      flash('Releasing held turns of the last 24 h...')
+      const res = await post({ action: 'retry_held', hours: 24 })
       const released = Number(res.released ?? 0)
-      if (!released) { flash('No held sales offers from the last 48 h to re-run.'); return }
-      flash(`${released} held ${released === 1 ? 'turn' : 'turns'} released - running a pass...`)
+      if (!released) { flash('No held turns from the last 24 h to re-run.'); return }
+      flash(`${released} held ${released === 1 ? 'turn' : 'turns'} released - the next passes take them 30 at a time, newest first. Running one now...`)
       await runNow()
     } catch (e) {
       flash(e instanceof Error ? e.message : 'Could not release the holds')
