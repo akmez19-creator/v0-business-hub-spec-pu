@@ -231,6 +231,15 @@ check('a greeted yes to our invitation is a yes', currentPurchaseConsent([
   check('a B1G1 product is quoted with its offer', orderInvitation('500G Waterproof Sealer', 475, 0, 'Price pls', 'English', true), '500G Waterproof Sealer is Rs 475 (Buy 1 Get 1 Free), including free home delivery. Would you like to order one?')
   check('a B1G1 quote in French', orderInvitation('Bath Mat', 475, 0, 'Prix ?', 'French', true), 'Bath Mat est à Rs 475 (1 acheté = 1 offert), livraison gratuite à domicile. Souhaitez-vous commander ?')
   check('"Yes please" accepts a B1G1 invitation', currentPurchaseConsent([{ from: 'business', text: orderInvitation('Bath Mat', 475, 0, 'Price', 'English', true) }, { from: 'customer', text: 'Yes please' }]).consent, true)
+  // Cot (29 Nov): invitation + "Where to deliver?" as two messages, then "Ouii" + "La preneuse".
+  const robotInvite = orderInvitation('Automatic Sweeping Robot', 675, 0, 'Bonjour', 'French')
+  const namesRobot = (t: string) => /sweeping robot/i.test(t) ? 'robot' : null
+  const isPreneuse = (t: string) => /preneuse/i.test(t)
+  check('"Ouii" after our two-message invitation is a yes', currentPurchaseConsent([{ from: 'business', text: robotInvite }, { from: 'business', text: 'Where to deliver?' }, { from: 'customer', text: 'Ouii' }], namesRobot, 'robot').consent, true)
+  check('the place after "Ouii" still answers our question', currentPurchaseConsent([{ from: 'business', text: robotInvite }, { from: 'business', text: 'Where to deliver?' }, { from: 'customer', text: 'Ouii' }, { from: 'customer', text: 'La preneuse' }], namesRobot, 'robot', isPreneuse).consent, true)
+  check('a question to our two-message invitation is not consent', currentPurchaseConsent([{ from: 'business', text: robotInvite }, { from: 'business', text: 'Where to deliver?' }, { from: 'customer', text: 'Livraison quand ?' }], namesRobot, 'robot', isPreneuse).consent, false)
+  check('four unrelated answers later, a yes no longer answers the invitation', currentPurchaseConsent([{ from: 'business', text: robotInvite }, { from: 'customer', text: 'Hmm' }, { from: 'customer', text: 'Let me think' }, { from: 'customer', text: 'Maybe' }, { from: 'customer', text: 'Ouii' }], namesRobot, 'robot').consent, false)
+  check('a row named what we wrote beats a row that only has it as an alias', pitchedProducts(`Business: ${robotInvite}`, [{ id: 'a', name: 'Sweeping Robot', aliases: ['Automatic Sweeping Robot'] }, { id: 'b', name: 'Automatic Sweeping Robot', aliases: [] }] as never).map((p: { id: string }) => p.id), ['b'])
   const moldInvite = orderInvitation('Ice Cube Mold', 475, 3, 'Prix ?', 'French')
 check('"Mais oui, une commande (lot de 3)." accepts the invitation', currentPurchaseConsent([{ from: 'business', text: moldInvite }, { from: 'customer', text: 'Mais oui, une commande(lot de 3).' }]).consent, true)
 check('"Oui oui." accepts the invitation', currentPurchaseConsent([{ from: 'business', text: moldInvite }, { from: 'customer', text: 'Oui oui.' }]).consent, true)
