@@ -121,7 +121,7 @@ export function pitchedProducts<T extends SubjectProduct>(transcript: string, ca
     .map((t) => words(t.text))
     .join(' ')} `
   if (!said.trim()) return []
-  const hits: Array<{ p: T; label: string }> = []
+  const hits: Array<{ p: T; label: string; byName: boolean }> = []
   for (const p of catalogue) {
     const labels = [p.name, ...(p.aliases ?? []).filter((a) => words(a).split(' ').length >= 2)]
     let best = ''
@@ -129,10 +129,15 @@ export function pitchedProducts<T extends SubjectProduct>(transcript: string, ca
       const w = words(label)
       if (w && said.includes(` ${w} `) && w.length > best.length) best = w
     }
-    if (best) hits.push({ p, label: best })
+    if (best) hits.push({ p, label: best, byName: best === words(p.name) })
   }
   return hits
     .filter((h) => !hits.some((o) => o !== h && o.label !== h.label && o.label.includes(h.label)))
+    // Cot (29 Nov): "Sweeping Robot" carries the alias "Automatic Sweeping Robot" (PO import), so
+    // our quote of the Automatic Sweeping Robot named BOTH rows with the same label and the
+    // consent never matched one product. A row named exactly what we wrote beats a row that
+    // only has it as an alias.
+    .filter((h) => h.byName || !hits.some((o) => o !== h && o.label === h.label && o.byName))
     .map((h) => h.p)
 }
 

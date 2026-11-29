@@ -224,7 +224,7 @@ function namesPlace(bubbles: string[], localities: readonly string[]): string | 
 
 /** Our question whose plain "yes" / colour / number answer is an order. */
 const ASKED_TO_ORDER = /\b(would you like (to (order|take|go ahead|proceed|confirm|book|have)|one|it|them|us to (confirm|book|deliver))|do you (want|wish|need) (to (order|book|proceed|confirm|have)|it|one|them|some)|shall (we|i) (confirm|book|proceed|place|go ahead|deliver)|can (we|i) (confirm|book|go ahead|place|deliver)|(confirm|place) (your|the) order|how many|which (colour|color|size|one|model)|what (colour|color|size)|interested\?|voulez[- ]vous (commander|confirmer|le|la|en|que)|souhaitez[- ]vous (commander|confirmer|le|la|en|que)|on confirme|je confirme|combien|quelle (couleur|taille)|ou (le|oule|anvi|pou) (komann|pran|konfirme)|komye|ki kantite|ki kouler|eski ou (le|oule))\b/
-const YES = /^(yes+|yep|yeah|yup|ya|yas|oui|wi|ok(ay|ey|k)?|okk+|k|d'?accord|dakor|sure|of course|bien sur|go ahead|please|pls|plz|svp|stp|alright|fine|good|correct|exact(ly|ement)?|c'?est bon|sa bon|korek|parfait|perfect|confirm(ed|e|er)?|yes (please|pls|plz)|ok(ay)? (pls|please|svp|stp|go ahead|confirm)|oui (svp|stp|merci)|wi (svp|stp|mersi)|yes ok|ok yes|oui oui|wi wi|yes yes)$/
+const YES = /^(yes+|yep|yeah|yup|ya|yas|oui+|wi+|ok(ay|ey|k)?|okk+|k|d'?accord|dakor|sure|of course|bien sur|go ahead|please|pls|plz|svp|stp|alright|fine|good|correct|exact(ly|ement)?|c'?est bon|sa bon|korek|parfait|perfect|confirm(ed|e|er)?|yes (please|pls|plz)|ok(ay)? (pls|please|svp|stp|go ahead|confirm)|oui+ (svp|stp|merci)|wi+ (svp|stp|mersi)|yes ok|ok yes|oui+ oui+|wi+ wi+|yes yes)$/
 /** "Bjr oui", "Hello yes": the greeting in front of the answer is not part of it. */
 const GREETING_PREFIX = /^(?:(?:hi|hello|hey|hii+|bjr|bonjour|bonzour|bonsoir|bonswar|salut|good (?:morning|afternoon|evening))\s+)+/
 const LEADING_YES = /^(?:yes+|yep|yeah|oui|wi|ok(?:ay)?|d'?accord|dakor|sure|confirm(?:ed|e)?|c'?est bon|korek)\b[,.!: ]*(.*)$/
@@ -266,8 +266,19 @@ export function currentPurchaseConsent(turns: readonly Turn[], namedProduct: (te
   let invitation: string | null = null
   let productId = adProductId
   let previous: Turn | undefined
+  // Cot (29 Nov): we sent "...Souhaitez-vous commander ?" and then "Where to
+  // deliver?" as a second message; she answered "Ouii" then "La preneuse". Each
+  // rule below looked only at the turn just before, so the yes met "Where to
+  // deliver?" (no invitation) and the place met her own "Ouii" (not us), and
+  // the AI asked her to order a third time. Our consecutive messages are ONE
+  // question, and her consecutive answers answer it: `ours` is our last burst,
+  // read for every customer turn until we speak again.
+  let ours: string[] = []
+  let answersToOurs = 0
   for (const turn of turns) {
     if (turn.from === 'business') {
+      ours = previous?.from === 'business' ? [...ours, turn.text] : [turn.text]
+      answersToOurs = 0
       const named = namedProduct(turn.text)
       subjectId = named ?? subjectId
       if (QUOTE_PRICE.test(turn.text) && subjectId) {
@@ -278,6 +289,10 @@ export function currentPurchaseConsent(turns: readonly Turn[], namedProduct: (te
         }
       }
     } else {
+      answersToOurs++
+      // Up to three short answers in a row still answer our last question.
+      const ourText = ours.length && answersToOurs <= 3 ? fold(ours.join('\n')) : ''
+      const ourLine = (test: (line: string) => boolean) => ours.find((line) => test(fold(line))) ?? ours[ours.length - 1]
       const text = enquiryWords(turn.text)
       const named = namedProduct(turn.text)
       if (named) {
@@ -291,7 +306,7 @@ export function currentPurchaseConsent(turns: readonly Turn[], namedProduct: (te
         consent = false
         priceQuestion = true
         invitation = null
-      } else if ((EXISTING_ORDER.test(text) || (previous?.from === 'business' && CLARIFY_ORDER_ASK.test(fold(previous.text))))
+      } else if ((EXISTING_ORDER.test(text) || (ourText && CLARIFY_ORDER_ASK.test(ourText)))
         && !/\b(?:new|another|second|autre|nouvelle|encore|one more|1 more|add|include|ajout\w*|azout\w*|too|also|aussi|as well)\b/.test(text)) {
         // Asmita (25 Nov): after the booking, "I would like to order two guns / 2 for
         // 775" restated the order; asked "existing or new?", she answered "Existing
@@ -310,24 +325,24 @@ export function currentPurchaseConsent(turns: readonly Turn[], namedProduct: (te
         priceQuestion = false
         invitation = null
         productId = subjectId
-      } else if (previous?.from === 'business' && (ORDER_INVITE.test(fold(previous.text)) || isAddOnInvitation(previous.text)) && isYes(text, turn.text)
+      } else if (ourText && (ORDER_INVITE.test(ourText) || ours.some(isAddOnInvitation)) && isYes(text, turn.text)
         && !/^(?:please|pls|plz|svp|stp)$/.test(text)) {
         consent = true
         priceQuestion = false
-        invitation = previous.text
-        productId = namedProduct(previous.text) ?? subjectId
-      } else if (previous?.from === 'business' && quoted && subjectId && !turn.text.includes('?')
-        && ((ASKED_FOR_DETAILS.test(fold(previous.text)) && (namesDeliveryDetail(turn.text) || /(?<!\d)(?:5|4\d|2\d)\d{6}(?!\d)/.test(turn.text.replace(/[\s.-]/g, ''))))
-          || ((ORDER_INVITE.test(fold(previous.text)) || QUOTE_PRICE.test(previous.text)) && COUNT_ANSWER.test(text)))) {
+        invitation = ourLine((line) => ORDER_INVITE.test(line)) ?? null
+        productId = namedProduct(invitation ?? '') ?? subjectId
+      } else if (ourText && quoted && subjectId && !turn.text.includes('?')
+        && ((ASKED_FOR_DETAILS.test(ourText) && (namesDeliveryDetail(turn.text) || /(?<!\d)(?:5|4\d|2\d)\d{6}(?!\d)/.test(turn.text.replace(/[\s.-]/g, ''))))
+          || ((ORDER_INVITE.test(ourText) || QUOTE_PRICE.test(ours.join('\n'))) && COUNT_ANSWER.test(text)))) {
         // Joanna (24 Nov): our quote asked "Où souhaitez-vous la livraison ?" and she
         // answered "À curepipe forest side"; the next draft asked her AGAIN whether she
         // wanted to order. Answering our delivery question with the place or number IS
         // the order, the same as the agents book it.
         consent = true
         priceQuestion = false
-        invitation = previous.text
+        invitation = ourLine((line) => ASKED_FOR_DETAILS.test(line) || ORDER_INVITE.test(line)) ?? null
         productId = subjectId
-      } else if (quoted && previous?.from === 'business' && QUOTE_PRICE.test(previous.text) && !turn.text.includes('?')) {
+      } else if (quoted && ourText && QUOTE_PRICE.test(ours.join('\n')) && !turn.text.includes('?')) {
         // The price was asked, we quoted, and the customer went on with something
         // else ("Riviere du Rempart", "Two"): the price question is answered. Whether
         // that follow-up is an order is decided above; it is no longer an enquiry.
