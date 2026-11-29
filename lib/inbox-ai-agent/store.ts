@@ -303,11 +303,45 @@ export async function providerHolds(threadKeys: string[]): Promise<ProviderHold[
  * "clicked ad is not verified" holds). Only held rows are released, each once;
  * the pass still re-checks the customer is waiting on that exact message.
  */
-export async function releaseHeldForRetry(input: { reason: string; sinceIso: string; userId: string }): Promise<number> {
+/**
+ * Released holds whose customer message is still inside the reply window, newest
+ * first. The pass turns them into candidates of their own: the inbox queue only
+ * carries the newest few threads, so on 29 Nov 1,895 released rows sat untouched
+ * while every pass re-read the same 17 queue threads ("skipped: claimed").
+ */
+export async function releasedHolds(input: { sinceIso: string; limit: number }): Promise<Array<{ id: number; threadKey: string; business: BusinessCode }>> {
+  const db = createAdminClient()
+  const { data } = await db.from('inbox_ai_agent_actions')
+    .select('id, thread_key, business, inbound_at, retry_requested_at')
+    .eq('decision', 'held').not('retry_requested_at', 'is', null)
+    .gte('inbound_at', input.sinceIso)
+    .order('inbound_at', { ascending: false }).limit(input.limit)
+  return ((data ?? []) as Row[]).map((r) => ({ id: Number(r.id), threadKey: String(r.thread_key), business: r.business as BusinessCode }))
+}
+
+/** One attempt per release: the mark is spent whether the turn was drafted, skipped or its thread is gone. */
+export async function spendReleases(ids: number[]): Promise<void> {
+  if (!ids.length) return
+  const db = createAdminClient()
+  await db.from('inbox_ai_agent_actions').update({ retry_requested_at: null, retry_requested_by: null }).in('id', ids)
+}
+
+/** A release older than the reply window can no longer be answered (WhatsApp closes at 24h): cleared, so the backlog count is honest. */
+export async function expireReleases(beforeIso: string): Promise<number> {
+  const db = createAdminClient()
+  const { data } = await db.from('inbox_ai_agent_actions').update({ retry_requested_at: null, retry_requested_by: null })
+    .not('retry_requested_at', 'is', null).lt('inbound_at', beforeIso).select('id')
+  return (data ?? []).length
+}
+
+/** Holds a code fix can lift: the AI's own reading of the turn. Photos, complaints, paused and agent-owned threads stay with a person. */
+export const RELEASABLE_HOLD_REASONS = ['sales_offer_unverified', 'product_unmatched', 'locality_unmatched', 'reply_rejected', 'no_intent', 'open_order_change'] as const
+
+export async function releaseHeldForRetry(input: { reasons: readonly string[]; sinceIso: string; userId: string }): Promise<number> {
   const db = createAdminClient()
   const { data, error } = await db.from('inbox_ai_agent_actions')
     .update({ retry_requested_at: new Date().toISOString(), retry_requested_by: input.userId })
-    .eq('decision', 'held').eq('reason', input.reason).gte('created_at', input.sinceIso)
+    .eq('decision', 'held').in('reason', [...input.reasons]).gte('inbound_at', input.sinceIso)
     .is('retry_requested_at', null)
     .select('id')
   if (error) throw new AiAgentError(`release_failed: ${error.message}`, 503)

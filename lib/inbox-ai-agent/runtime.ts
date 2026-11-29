@@ -1,7 +1,8 @@
 import 'server-only'
-import { listCachedMessages } from '@/lib/messenger/cache'
+import { findCachedCustomerConversations, listCachedMessages } from '@/lib/messenger/cache'
 import { markMessengerRead } from '@/lib/messenger/store'
-import { listMessages, markRead } from '@/lib/whatsapp/store'
+import { listContactsForScopes, listMessages, markRead } from '@/lib/whatsapp/store'
+import { fromMessenger, fromWhatsApp, type UnifiedThread } from '@/lib/inbox/unified'
 import { normaliseMessages, toTurns, type LeadMessage } from '@/lib/inbox/lead-actions'
 import { auditedOrder, classifyReplyOrigin, words, type ReplyAudit } from '@/lib/inbox/reply-audit'
 import { isOrderConfirmationMessage } from '@/lib/inbox/assist-prompt'
@@ -14,7 +15,7 @@ import { todayInMauritius } from '@/lib/business-date'
 import { createAdminClient } from '@/lib/supabase/server'
 import { metaRecentlyPaused } from '@/lib/facebook/rate-pause'
 import {
-  AI_AGENT_BUSINESSES, PRESENCE_WINDOW_MS, capRemaining,
+  AI_AGENT_BUSINESSES, PRESENCE_WINDOW_MS, REPLY_WINDOW_MS, businessOfThread, capRemaining,
   type AgentConfig, type AssistSnapshot, type BusinessCode, type RunSummary, type SkipReason,
 } from './contract'
 import { ensureAiAgentUser } from './identity'
@@ -28,8 +29,8 @@ import { checkSalesAction } from './sales-policy'
 import { updateFollowups } from './followups'
 import { awaitProbe, holdKey, newProviderState, retryableHolds, servedByMainModel, takeProbe, type ProviderState } from './provider-retry'
 import {
-  claimInbound, countDrafts, decidedInboundIds, failStaleClaims, finishRun, humanHolds, humanPresence, lastSentReplies, loadConfigs,
-  mauritiusDayStartIso, pausedThreadKeys, providerHolds, releaseClaim, settleAction, startRun,
+  claimInbound, countDrafts, decidedInboundIds, expireReleases, failStaleClaims, finishRun, humanHolds, humanPresence, lastSentReplies, loadConfigs,
+  mauritiusDayStartIso, pausedThreadKeys, providerHolds, releaseClaim, releasedHolds, settleAction, spendReleases, startRun,
 } from './store'
 
 export type PassOptions = {
@@ -41,6 +42,24 @@ export type PassOptions = {
   limit?: number
   /** Drafts in flight at once (the OpenAI key is shared with the agents' inbox). */
   concurrency?: number
+  /** Released holds (console "Re-run held") taken into this pass as candidates, newest first. */
+  releasedLimit?: number
+}
+
+const THREAD_KEY = /^(messenger|whatsapp):(\d{5,30}):(\d{5,30})$/
+
+/** The inbox thread behind an action row's key, read the way the Lead Desk reads it. Null when the channel cache no longer has it. */
+async function threadFromKey(key: string): Promise<UnifiedThread | null> {
+  const [, channel, owner, customer] = THREAD_KEY.exec(key) ?? []
+  if (channel === 'messenger') {
+    const [row] = await findCachedCustomerConversations({ pageId: owner, psid: customer })
+    return row ? { ...fromMessenger(row), key } : null
+  }
+  if (channel === 'whatsapp') {
+    const [row] = await listContactsForScopes([{ phoneNumberId: owner, waId: customer }])
+    return row ? fromWhatsApp(row) : null
+  }
+  return null
 }
 
 type Inbound = { id: string; at: string | null; text: string | null }
@@ -73,7 +92,25 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
     const { payloads, errors } = await fetchQueues(http)
     if (errors.length) console.warn('[ai-agent] queue partially unavailable', errors)
     const now = Date.now()
-    const allCandidates = queueThreads(payloads, now).filter((c) => active.some((b) => b.code === c.business.code))
+    const queued = queueThreads(payloads, now).filter((c) => active.some((b) => b.code === c.business.code))
+    // RELEASED HOLDS GET THEIR OWN CANDIDATES. The queue carries only the newest threads the inbox
+    // shows, so "Re-run held" marked 1,895 rows on 26-29 Nov and the passes kept re-reading the same
+    // 17 queue threads. Each released hold inside the reply window is resolved by its thread key and
+    // joins the pass once (newest first); the mark is spent whatever happens, and marks older than
+    // the window are expired - WhatsApp cannot be answered after 24 h anyway.
+    const windowStart = new Date(now - REPLY_WINDOW_MS).toISOString()
+    await expireReleases(windowStart).catch(() => 0)
+    const released = await releasedHolds({ sinceIso: windowStart, limit: options.releasedLimit ?? 30 }).catch(() => [])
+    const releasedByKey = new Map<string, number[]>()
+    for (const r of released) releasedByKey.set(r.threadKey, [...(releasedByKey.get(r.threadKey) ?? []), r.id])
+    const queuedKeys = new Set(queued.map((c) => c.key))
+    const releasedCandidates = (await Promise.all([...releasedByKey.keys()].filter((key) => !queuedKeys.has(key)).map(async (key) => {
+      const thread = await threadFromKey(key).catch(() => null)
+      const business = thread ? businessOfThread(thread) : null
+      return thread && business && active.some((b) => b.code === business.code) ? ({ thread, business, key } satisfies Candidate) : null
+    }))).filter((c): c is Candidate => c !== null)
+    const allCandidates = [...queued, ...releasedCandidates]
+    if (released.length) console.info('[ai-agent] released holds this pass', { released: released.length, threads: releasedByKey.size, resolved: releasedCandidates.length })
     const [presence, paused, decided, previousReplies, regions, holds] = await Promise.all([
       humanPresence({ presenceSinceIso: new Date(now - PRESENCE_WINDOW_MS).toISOString(), excludeUserId: identity.userId }),
       pausedThreadKeys(),
@@ -143,6 +180,8 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
       }
     }
     await Promise.all(Array.from({ length: Math.max(1, Math.min(options.concurrency ?? 3, queue.length || 1)) }, worker))
+    // One attempt per release: drafted, skipped (hands-off, human present, newer turn) or thread gone.
+    await spendReleases(released.map((r) => r.id)).catch(() => undefined)
 
     summary.followupsChecked = await updateFollowups({ aiUserId: identity.userId, queue: allCandidates }).catch((error) => {
       console.error('[ai-agent] follow-ups failed', error instanceof Error ? error.message : error)

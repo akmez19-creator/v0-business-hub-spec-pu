@@ -81,7 +81,7 @@ export function StatusHeader({ data, now, refreshing, onKill, onRun, onRetryHeld
           variant="outline" size="sm"
           onClick={async () => { setRetrying(true); try { await onRetryHeld() } finally { setRetrying(false) } }}
           disabled={retrying || running || !anyOn}
-          title={anyOn ? 'Give the sales-offer holds of the last 48 h one re-run through the gate - for after a fix' : 'Switch a business to Watch or Live first'}
+          title={anyOn ? 'Give the holds of the last 24 h (product, locality, offer, repeated reply) one re-run through the gate - for after a fix. Photos and complaints stay with the team.' : 'Switch a business to Watch or Live first'}
         >
           {retrying ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <RotateCcw className="h-4 w-4" aria-hidden="true" />}
           Re-run held
