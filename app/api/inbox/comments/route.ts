@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getInboxPage, getInboxPages, sendPrivateReply } from '@/lib/facebook/messages'
+import { FbGraphError } from '@/lib/facebook/graph'
+import { HOTLINE } from '@/lib/confirmation-calls'
+import { AI_AGENT_BUSINESSES } from '@/lib/inbox-ai-agent/contract'
 
 const PUBLIC_INBOX_NOTE = 'Sent you a message! Please check your inbox.'
+const businessOfPage = (pageId: string) => AI_AGENT_BUSINESSES.find((b) => b.pageId === pageId)?.code ?? null
 import { getCapabilities } from '@/lib/facebook/capabilities'
 import { isRateLimit, rateLimitResponse } from '@/lib/facebook/rate-limit-response'
 import { deleteComment, likeComment, replyToComment, setCommentHidden, blockPageUser } from '@/lib/facebook/comments'
@@ -202,9 +206,35 @@ export async function POST(request: Request) {
       case 'reply': {
         const message = (body.message ?? '').trim()
         if (!message) return NextResponse.json({ success: false, error: 'Message is empty' }, { status: 400 })
-        const sent = isInstagram
-          ? await sendInstagramPrivateReply(page, commentId, message)
-          : await sendPrivateReply(page, commentId, message)
+        let sent: { messageId: string | null }
+        try {
+          sent = isInstagram
+            ? await sendInstagramPrivateReply(page, commentId, message)
+            : await sendPrivateReply(page, commentId, message)
+        } catch (e) {
+          // Meta 10903 / 1893049: this person's own settings refuse message requests from Pages (or the
+          // "commenter" is a Page). Final - no retry can reach their inbox (Mehnaz, 29 Nov: "Deliver one
+          // to me 57934700"). The only channel left is the comment itself: a public line with the hotline,
+          // never the draft (it carries prices), posted once; the number in the comment is for a call.
+          const blocked = e instanceof FbGraphError && (e.subcode === 1893049 || e.code === 10903)
+          if (!blocked || isInstagram) throw e
+          const admin = createAdminClient()
+          const { data: row } = await admin.from('page_comments').select('replied_at, message').eq('comment_id', commentId).maybeSingle()
+          const business = businessOfPage(page.id)
+          const hotline = business ? HOTLINE[business] : null
+          const phoneInComment = (String(row?.message ?? '').match(/(?<!\d)(?:\+?230\s?)?5\d(?:[\s.-]?\d){6}(?!\d)/) ?? [null])[0]
+          let posted = false
+          if (!row?.replied_at) {
+            const note = `Hi! We can't message you privately (your settings block messages from Pages). Please WhatsApp us on ${hotline ?? 'our hotline'} or send us a message here so we can confirm your delivery.`
+            try { await replyToComment(page, commentId, note); posted = true } catch (noteError) { console.log('[v0] public fallback note failed:', noteError instanceof Error ? noteError.message : noteError) }
+            if (posted) await admin.from('page_comments').update({ replied_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq('comment_id', commentId)
+          }
+          return NextResponse.json({
+            success: false,
+            code: 'PRIVATE_REPLY_BLOCKED',
+            error: `This person's Facebook settings block private messages from Pages, so the draft cannot reach them. ${posted ? `A public reply asking them to WhatsApp ${hotline ?? 'us'} was posted under their comment.` : row?.replied_at ? 'A public reply was already posted under their comment.' : 'The public reply could not be posted either.'}${phoneInComment ? ` Their number is in the comment: call ${phoneInComment}.` : ''}`,
+          }, { status: 409 })
+        }
       void recordAgentActivity({ userId: user.id, kind: 'inbox_reply', channel: 'comment', threadKey: `comment:${commentId}` })
       const audit = parseReplyAudit((body as { audit?: unknown }).audit)
       if (audit) await recordReplyAudit({ userId: user.id, channel: 'comment', threadKey: `comment:${commentId}`, sentText: message, audit })

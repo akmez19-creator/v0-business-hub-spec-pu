@@ -22,7 +22,7 @@ const CATALOGUE = [
   'Beau Bois', 'Petit Verger', 'Circonstance', 'Moka', 'Bois Cheri Moka', 'Bambous', 'Geoffroy', 'Flic En Flac', 'Cascavelle', 'Black River', 'Tamarin',
   "Trou D'Eau Douce", 'Trou Aux Biches', 'Vallee Des Pretes', 'Chemin Grenier', 'Allee Brillant', 'Riviere du Rempart', 'Saint Martin Beau Bassin',
   'Pointe Aux Piments', 'La Caverne No.2', 'S.S.R.N.Hospital', 'Tribecca Mall', 'Bagatelle', 'Bagatelle Mall', 'Dr. A. G. Jeetoo Hospital',
-  'Reunion', 'Riverside', 'Trois Bras', 'Belle Vue Maurel', 'Mon Gout', 'GRNW', 'La Brasserie',
+  'Reunion', 'Riverside', 'Trois Bras', 'Belle Vue Maurel', 'Mon Gout', 'GRNW', 'La Brasserie', 'Jin Fei',
 ].map((name) => ({ name }))
 
 let passes = 0
@@ -244,6 +244,8 @@ whole('a street alone stays empty', 'Royal road, next to the filling station', n
   whole('Qbornes (Soorlah, 29 Nov)', 'Qbornes', 'Quatre Bornes')
   whole('Qbornes with the number', 'Qbornes 57771920', 'Quatre Bornes')
   whole('Rhill', 'Rhill', 'Rose Hill')
+  whole('jinfei glued (6 letters, two real words)', 'Yes delivery at jinfei between 9am to 4 pm', 'Jin Fei')
+  whole('jinfet typo (Vanishah, 29 Nov)', 'Delivery for 2 at jinfet', 'Jin Fei')
 }
 
 console.log(`${passes} passed, ${failures} failed`)
