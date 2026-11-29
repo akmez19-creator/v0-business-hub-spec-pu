@@ -20,7 +20,11 @@ async function readSnapshot(): Promise<Snapshot> {
   const active = '["ACTIVE"]'
   const accounts = await get<Page<Account>>('me/adaccounts', { fields: `id,account_status,timezone_name,ads.limit(${PAGE_SIZE}).effective_status(${active}){${AD_FIELDS}}`, limit: '50' })
   if (!accounts.data || accounts.paging?.next) snapshot.complete = false
-  await Promise.all((accounts.data ?? []).filter((account) => account.account_status === 1 && /^act_\d+$/.test(account.id)).map(async (account) => {
+  // Meta account_status: 1 active, 3 unsettled, 8 pending settlement, 9 in grace period - ads still
+  // deliver in all four (29 Nov: MBM and DBM were 9 with an unpaid balance and vanished from the
+  // snapshot). Only disabled (2) and closed (100/101) accounts run nothing.
+  const DELIVERING = new Set([1, 3, 8, 9])
+  await Promise.all((accounts.data ?? []).filter((account) => DELIVERING.has(account.account_status) && /^act_\d+$/.test(account.id)).map(async (account) => {
     let page = account.ads
     for (let n = 0; page && n < 4; n++) {
       snapshot.ads.push(...(page.data ?? []).map((ad) => ({ ...ad, accountTimezone: account.timezone_name })))
@@ -62,6 +66,14 @@ export async function verifySalesOffer(pageId: string, scope: Extract<SalesScope
   const priceIssue = salesPriceIssue(product, scope.qty, scope.amount)
   if (priceIssue) return priceIssue
   const labels = new Set(scope.labels)
+  // THE CLICK IS THE EVIDENCE (owner, 25 + 29 Nov: "the ad is already linked, the AI already has a lead
+  // of interest"). A customer who came in from an ad linked to this exact product was shown this
+  // product by us; whether that campaign is still on at this minute changes nothing about what they
+  // asked. Sunday 29 Nov: 1,171 MBM campaigns paused + both ad accounts in grace period -> 274 turns
+  // held, customers answering "Beau bassin" to our own question left waiting. The live Meta check
+  // below stays for enquiries that name a product without a click or post behind them.
+  const linked = (mapped ?? []).some((row) => (scope.requiredAdId && row.ad_id === scope.requiredAdId) || (scope.requiredPostId && row.post_id === scope.requiredPostId))
+  if (linked) return null
   const { ads, complete } = await liveAds()
   const live = new Map(ads.map((ad) => [ad.id, ad]))
   const ids = new Set((mapped ?? []).filter((row) => {
