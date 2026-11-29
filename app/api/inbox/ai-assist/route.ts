@@ -921,8 +921,11 @@ export async function POST(request: Request) {
     // Puit d'Amour" booked as locality "Port Louis" with empty notes - the rider got
     // nothing. The street / landmark / time the customer wrote rides on the order.
     if (locality && !afterSales && !existingChange) {
+      // A street, landmark, building or number - not just "deliver" ("you can deliver on late
+      // afternoon" is a time note, already kept in notes by the model).
+      const ADDRESS_DETAIL = /\b(?:road|rd|street|str|lane|ln|ave|avenue|morcellement|morc|cite|camp|near|pres|kot|lakaz|residence|res|apt|appartement|appt|batiment|bloc|block|route|rte|royal|coastal|lot|impasse|allee|ruelle|chemin|village|quartier|hospital|school|ecole|church|eglise|mosque|temple|shop|boutique|station|mall|pharmacy|clinic)\b|\bno\.?\s?\d|\d+\s*[a-z]?\s+(?:rue|route|avenue|road|lane|street)/i
       const addressLine = customerTextsSince
-        .filter((text) => hasAddressSignal(text))
+        .filter((text) => hasAddressSignal(text) && ADDRESS_DETAIL.test(text))
         .map((text) => text.replace(/\+?\d[\d\s.-]{6,}\d/g, ' ').replace(/\s+/g, ' ').trim())
         .filter((text) => normaliseLocality(removeLocalityMentions(text, localityNames)).replace(/[^a-z0-9]/g, '').length >= 4)
         .join(' | ')
@@ -981,6 +984,7 @@ export async function POST(request: Request) {
     // An explicit add-on may also contain a question about the same product.
     const additionAgreed = hold === 'question' && openOrders.length > 0 && isAddition && Boolean(product) && statesOrderAddition(reply)
     const waitingForConsent = strictSale && (consent.priceQuestion || clarifyOpenOrder || !consent.consent || !product || !consentMatchesProduct)
+  if (waitingForConsent) console.info('[ai-assist] consent', { consent: consent.consent, priceQuestion: consent.priceQuestion, consentProduct: consent.productId, product: product?.name ?? null, consentMatchesProduct, clarifyOpenOrder, requireConsent, returning, acknowledgement, turns: enquiry.turns.map((t) => `${t.from[0]}:${t.text.slice(0, 32)}`) })
     const turnHold = waitingForConsent ? hold ?? 'no_intent' : additionAgreed ? null : hold
     if (additionAgreed && !waitingForConsent) console.info('[ai-assist] question beside an agreed addition, booking proceeds', { text: customerNow.slice(0, 80) })
     const allKnown = Boolean(product && phone && locality && delivery.date) && out.intent !== 'complaint' && !afterSales && !turnHold && !unpriced && !colourHold

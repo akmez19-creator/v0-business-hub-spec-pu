@@ -241,6 +241,9 @@ whole('a street alone stays empty', 'Royal road, next to the filling station', n
   whole('glued suburb alone', 'Labrasserie, Curepipe', 'La Brasserie')
   whole('glued TOWN is not matched, so the suburb beside it still wins', 'Yes Manoj 52520991 La Marie portlouis', 'La Marie')
   whole('glued town alone matches nothing (the typo pass / model decide)', 'deliver portlouis', null)
+  whole('Qbornes (Soorlah, 29 Nov)', 'Qbornes', 'Quatre Bornes')
+  whole('Qbornes with the number', 'Qbornes 57771920', 'Quatre Bornes')
+  whole('Rhill', 'Rhill', 'Rose Hill')
 }
 
 console.log(`${passes} passed, ${failures} failed`)
