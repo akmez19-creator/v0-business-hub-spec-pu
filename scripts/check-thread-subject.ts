@@ -231,6 +231,12 @@ check('a greeted yes to our invitation is a yes', currentPurchaseConsent([
   check('a B1G1 product is quoted with its offer', orderInvitation('500G Waterproof Sealer', 475, 0, 'Price pls', 'English', true), '500G Waterproof Sealer is Rs 475 (Buy 1 Get 1 Free), including free home delivery. Would you like to order one?')
   check('a B1G1 quote in French', orderInvitation('Bath Mat', 475, 0, 'Prix ?', 'French', true), 'Bath Mat est à Rs 475 (1 acheté = 1 offert), livraison gratuite à domicile. Souhaitez-vous commander ?')
   check('"Yes please" accepts a B1G1 invitation', currentPurchaseConsent([{ from: 'business', text: orderInvitation('Bath Mat', 475, 0, 'Price', 'English', true) }, { from: 'customer', text: 'Yes please' }]).consent, true)
+  // Soorlah (29 Nov): "Helo can I have this item pls" with the ad screenshot, later "Yes, I'm still interested."
+  const namesPenSet = (t: string) => /make up pen/i.test(t) ? 'pen' : null
+  check('"can I have this item pls" is an order', currentPurchaseConsent([{ from: 'customer', text: 'Helo can I have this item pls' }], namesPenSet, 'pen').consent, true)
+  check('"Can I have this in blue?" is a question, not an order', currentPurchaseConsent([{ from: 'customer', text: 'Can I have this in blue?' }], namesPenSet, 'pen').consent, false)
+  check('"Yes, I\'m still interested." after our quote is the yes', currentPurchaseConsent([{ from: 'business', text: 'Make Up Pen - Set of 3, Rs 475. Which village or town for delivery?' }, { from: 'customer', text: 'Qbornes' }, { from: 'business', text: 'If you’re still interested in the Make Up Pen set, let me know.' }, { from: 'customer', text: "Yes, I'm still interested." }], namesPenSet, 'pen').consent, true)
+  check('"Not interested anymore" is not', currentPurchaseConsent([{ from: 'business', text: 'Make Up Pen - Set of 3, Rs 475.' }, { from: 'customer', text: 'Not interested anymore' }], namesPenSet, 'pen').consent, false)
   // Cot (29 Nov): invitation + "Where to deliver?" as two messages, then "Ouii" + "La preneuse".
   const robotInvite = orderInvitation('Automatic Sweeping Robot', 675, 0, 'Bonjour', 'French')
   const namesRobot = (t: string) => /sweeping robot/i.test(t) ? 'robot' : null

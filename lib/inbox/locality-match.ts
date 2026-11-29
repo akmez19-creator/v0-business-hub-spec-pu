@@ -163,11 +163,14 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
   crp: 'curepipe',
   qb: 'quatre bornes',
   'q bornes': 'quatre bornes',
+  qbornes: 'quatre bornes',
   '4 bornes': 'quatre bornes',
   rh: 'rose hill',
   'r hill': 'rose hill',
+  rhill: 'rose hill',
   pl: 'port louis',
   'p louis': 'port louis',
+  plouis: 'port louis',
   'port lwi': 'port louis',
   // The mall is spelt Tribeca; the row is "Tribecca Mall". 31 texts in 60 days
   // wrote one of these, 10 of them "tribeca" alone - typo search is off for

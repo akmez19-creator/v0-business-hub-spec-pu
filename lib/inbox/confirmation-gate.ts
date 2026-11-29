@@ -245,6 +245,9 @@ const PRICE_ENQUIRY = /\b(?:how much|what(?:'s| is) (?:the )?(?:price|cost)|(?:p
 const TRAILING_PRICE_QUESTION = /\b(?:price|prix|pri|cost)\s*\?\s*$/
 const EXPLICIT_PURCHASE = /\b(?:(?:i|we)(?: (?:want to|would like to|will)|'ll|'d like to) (?:order|buy|book|reserve|(?:take|have) (?:one|two|it|this|them|that|\d+))\b|(?:i|we) (?:want|would like) (?:one|two|it|this|them|that one|\d+)\b|please (?:place|confirm|book) (?:my|the|this|an) order\b|(?:can|could|may) (?:i|we) (?:order|buy|book|reserve)\b|(?:please )?(?:book|reserve) (?:one|two|\d+|it|this)\b|je (?:confirme (?:ma|la) commande|(?:le |la |les )?prends|voudrais commander|veux commander|veux acheter)\b|(?:je souhaite|j'aimerais) commander\b|(?:oui|wi),? (?:une|1|enn|en) (?:commande|komann)\b|mo (?:pou pran|pe pran|pran|konfirme|le komann|anvi komann|le pran)\b)/
 const WANT_NAMED_PRODUCT = /\b(?:(?:i|we) (?:want|would like|need)|je (?:veux|voudrais)|mo (?:le|anvi|oule))\b/
+/** Soorlah (29 Nov): "Helo can I have this item pls" with the ad's screenshot is an order; "Yes, I'm still interested" after our quote is the yes. */
+const WANT_THIS = /\b(?:can|could|may) (?:i|we) (?:have|get|take|order) (?:this|that|it|one|the|these)\b|\bje (?:peux|pourrais) (?:avoir|prendre) (?:ca|cela|celui|celle|un|une)\b|\bmo (?:kapav|capav) (?:gagne|pran) (?:sa|enn)\b/
+const STILL_INTERESTED = /\b(?:i'?m |i am |still |je suis |toujours |mo )?(?:interested|interesse|interese)\b/
 const NEED_QUANTITY = /\b(?:(?:i|we) need|(?:can|could|may) (?:i|we) (?:have|get|take)|(?:i|we) (?:want|would like|'?ll take)|mo bizin|il m'en faut|j'?en (?:veux|prends|voudrais)) (?:\d{1,2}|one|two|three|a |an |enn|un|une|deux|trois)\b/
 const ORDER_INVITE = /\b(?:would you like to (?:order|proceed|go ahead|buy|book)|do you want to (?:order|buy|book)|shall (?:i|we) (?:confirm|book|place)|(?:souhaitez|voulez)[- ]vous (?:commander|confirmer la commande)|(?:ou|eski ou) (?:le|oule|anvi|pou) (?:komann|konfirme))\b[^?]*\?/i
 export const isAddOnInvitation = (text: string) => /\b(?:would you like to|do you want to|shall (?:i|we)) (?:add|include)\b[^?]{1,100}\b(?:to|with) (?:your|the) (?:existing |current |open )?order[^?]*\?|\b(?:souhaitez|voulez)[- ]vous ajouter\b[^?]{1,100}\b(?:a|avec) (?:votre|la) commande[^?]*\?/.test(fold(text))
@@ -320,6 +323,7 @@ export function currentPurchaseConsent(turns: readonly Turn[], namedProduct: (te
         priceQuestion = false
         invitation = null
       } else if (!PRODUCT_INFORMATION.test(text) && !TIME_NOT_ITEMS.test(text) && (EXPLICIT_PURCHASE.test(text) || NEED_QUANTITY.test(text) || (named && WANT_NAMED_PRODUCT.test(text))
+        || (WANT_THIS.test(text) && !turn.text.includes('?')) || (quoted && STILL_INTERESTED.test(text) && !turn.text.includes('?'))
         || turn.text.split(/[,;.!?\n]+/).some((part) => ADD_REQUEST.test(enquiryWords(part))))) {
         consent = true
         priceQuestion = false
