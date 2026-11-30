@@ -9,6 +9,8 @@ import { searchDouyin } from '@/lib/product-master/douyin'
 import { findListingVideos } from '@/lib/product-master/listing-videos'
 import { prepareSearchImageFromBytes, releaseSearchImage } from '@/lib/product-master/search-image'
 import { searchWebVideos } from '@/lib/product-master/web-video-search'
+import { textMatchesProduct } from '@/lib/product-master/meta-reels'
+import { judgeRelevance } from '@/lib/product-master/relevance-judge'
 
 // Vision + 6 spaced TikTok searches + 1688 reverse image + YouTube + web search. On 30 Nov the whole
 // thing passed 60 s on a slow provider, Vercel killed the function and the panel showed
@@ -339,7 +341,7 @@ export async function POST(request: Request) {
     // Facebook reels via open web search. Facebook has no video search API at
     // all (the Graph endpoint is unsupported, not merely restricted), so the
     // only route to a reel permalink is a search engine that has indexed it.
-    const webPromise = withTimeout(searchWebVideos(phrases.slice(0, 2), 10).catch(() => null), SOURCE_TIMEOUT_MS, null)
+    const webPromise = withTimeout(searchWebVideos(phrases.slice(0, 2), 24).catch(() => null), SOURCE_TIMEOUT_MS, null)
 
     // TikTok phrasings run one per second; each gets 10 s, and no new phrasing
     // starts once the overall budget is spent - the grid shows what came back.
@@ -450,9 +452,18 @@ export async function POST(request: Request) {
       })
     }
 
+    // A reel link on a results page proves nothing by itself: it is shown only
+    // when the result's own title/snippet is about the product (30 Nov: every
+    // link on the page was listed as a "Facebook reel", most of them unrelated).
+    // Results whose only evidence is a title or snippet (Facebook, Bilibili,
+    // Douyin): the word rules above let them in, the model then reads them.
+    const judgeText = new Map<string, string>()
+    let webDropped = 0
     for (const r of web?.hits ?? []) {
       if (seen.has(r.id)) continue
+      if (!textMatchesProduct(r.context, vision.names, keywords)) { webDropped++; continue }
       seen.add(r.id)
+      judgeText.set(r.id, r.context)
       merged.push({
         id: r.id,
         title: r.title || 'Facebook reel',
@@ -499,6 +510,7 @@ export async function POST(request: Request) {
     for (const v of bili.videos) {
       if (seen.has(v.id) || !zhRelevant(v.title)) continue
       seen.add(v.id)
+      judgeText.set(v.id, v.title || '')
       merged.push({
         id: v.id,
         title: v.title || 'Bilibili video',
@@ -520,7 +532,20 @@ export async function POST(request: Request) {
     for (const v of douyin.videos) {
       if (seen.has(v.id) || !zhRelevant(v.title)) continue
       seen.add(v.id)
+      judgeText.set(v.id, v.title || '')
       merged.push({ ...v, score: Math.max(1, scoreOf(v.title || '')) })
+    }
+
+    // One short model call reads those titles and snippets; what it rejects is
+    // removed. If the model cannot be asked, the word rules' result stands.
+    const verdict = judgeText.size
+      ? await judgeRelevance({ label: vision.label, names: vision.names }, [...judgeText].map(([id, text]) => ({ id, text })), 15_000)
+      : null
+    let judgeDropped = 0
+    if (verdict) {
+      for (let i = merged.length - 1; i >= 0; i--) {
+        if (judgeText.has(merged[i].id) && !verdict.has(merged[i].id)) { merged.splice(i, 1); judgeDropped++ }
+      }
     }
 
     if (blockedReason && merged.length === 0) {
@@ -622,6 +647,7 @@ export async function POST(request: Request) {
         douyin: ranked.filter((r) => r.platform === 'douyin').length,
       },
       douyin: { videos: douyin.videos.length, error: douyin.error, terms: zhTerms.slice(0, 2) },
+      judge: { read: judgeText.size, dropped: judgeDropped, ran: Boolean(verdict) },
       // Same honesty rule as `listing` and `web`: when deep search ran and found
       // nothing, say whether it FAILED or genuinely came back empty. Also echo
       // the Chinese terms actually used, because an odd translation is the most
@@ -646,7 +672,7 @@ export async function POST(request: Request) {
       photos: listing?.photos ?? [],
       // Same distinction for Facebook: engines that refused us are NOT evidence
       // that no reels exist, and the UI must not claim otherwise.
-      web: web ? { found: web.hits.length, engines: web.enginesUsed, blockedEngines: web.blockedEngines } : null,
+      web: web ? { found: web.hits.length - webDropped, dropped: webDropped, engines: web.enginesUsed, blockedEngines: web.blockedEngines } : null,
       // A partial failure is worth saying out loud: Shorts-only results are
       // findable but not downloadable, and the user should know why.
       partial: blockedReason || '',
