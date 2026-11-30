@@ -29,6 +29,7 @@ import {
   RefreshCw,
   ScanSearch,
   Search,
+  Sparkles,
   Store,
   Upload,
 } from 'lucide-react'
@@ -48,7 +49,7 @@ export type VideoHit = {
   likes: number
   score?: number
   /** Where it came from. Absent on legacy name-search responses = TikTok. */
-  platform?: 'tiktok' | 'youtube' | 'instagram' | 'alibaba' | 'facebook' | 'bilibili'
+  platform?: 'tiktok' | 'youtube' | 'instagram' | 'alibaba' | 'facebook' | 'bilibili' | 'douyin'
   /**
    * Whether the clip can actually be pulled into the feed.
    *
@@ -104,6 +105,9 @@ const isFacebook = (hit: VideoHit) => hit.platform === 'facebook'
  * meaning here - the text will read as tofu boxes on a Latin-only font stack.
  */
 const isBilibili = (hit: VideoHit) => hit.platform === 'bilibili'
+
+/** Douyin, through the paid TMAPI Douyin plan: short Chinese product clips, downloadable. */
+const isDouyin = (hit: VideoHit) => hit.platform === 'douyin'
 
 /** A hit can be added to the feed only if its media is actually fetchable. */
 const canDownload = (hit: VideoHit) => hit.downloadable !== false
@@ -418,7 +422,12 @@ export function VideoSearchPanel({
      */
     listing: { matched: number; checked: number; videos: number; error: string } | null
     deep: { ran: boolean; videos: number; error: string; terms: string[] } | null
+    douyin?: { videos: number; error: string; terms: string[] } | null
   } | null>(null)
+
+  // One-click "Auto": photo search (deep on) -> Meta Reels -> best clips straight into the feed.
+  const [autoBusy, setAutoBusy] = useState<string | null>(null)
+  const [autoNote, setAutoNote] = useState('')
 
   /**
    * Deep search: adds Chinese video platforms, off by default.
@@ -528,8 +537,9 @@ export function VideoSearchPanel({
   // Lens search: send the product photo, get back what the AI thinks it is,
   // the other names it is really sold under, and videos of that same product
   // from TikTok and YouTube Shorts ranked by how well they match.
-  const runLensSearch = useCallback(async () => {
-    if (!lensUpload && !lensImage) return
+  type LensOutcome = { results: VideoHit[]; detected: NonNullable<typeof detected> }
+  const runLensSearch = useCallback(async (opts?: { deep?: boolean }): Promise<LensOutcome | null> => {
+    if (!lensUpload && !lensImage) return null
     setMode('image')
     setLoading(true)
     setError('')
@@ -544,13 +554,13 @@ export function VideoSearchPanel({
         body: JSON.stringify({
           ...(lensUpload ? { imageBase64: lensUpload } : { imageUrl: lensImage }),
           productName: defaultQuery,
-          deep: deepSearch,
+          deep: opts?.deep ?? deepSearch,
         }),
       })
       const json = await readJson(res)
       if (!json.success) throw new Error(json.error || 'Image search failed')
-      setResults(json.results || [])
-      setDetected({
+      const found: VideoHit[] = json.results || []
+      const det = {
         label: json.label || '',
         queries: json.queries || [],
         names: json.names || [],
@@ -560,7 +570,10 @@ export function VideoSearchPanel({
         web: json.web || null,
         listing: json.listing || null,
         deep: json.deep || null,
-      })
+        douyin: json.douyin || null,
+      }
+      setResults(found)
+      setDetected(det)
 
       // Photos ride along with the video search at no extra cost. Reset the
       // ticks on a fresh search so a previous product's picks cannot be saved
@@ -570,8 +583,10 @@ export function VideoSearchPanel({
       setPhotoNote('')
       setReelsNote('')
       setSearched(true)
+      return { results: found, detected: det }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Image search failed')
+      return null
     } finally {
       setLoading(false)
     }
@@ -585,21 +600,23 @@ export function VideoSearchPanel({
    * cap, and because measured yield is low: a hashtag matches a WORD, not a
    * product, so most of what comes back is unrelated and gets filtered out.
    */
-  const runReelsSearch = useCallback(async () => {
-    if (!detected) return
+  const runReelsSearch = useCallback(async (given?: { detected: NonNullable<typeof detected>; results: VideoHit[] }): Promise<VideoHit[]> => {
+    const det = given?.detected ?? detected
+    const base = given?.results ?? results
+    if (!det) return []
     setReelsLoading(true)
     setReelsNote('')
     try {
       const res = await fetch('/api/product-master/reels-search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ names: detected.names, keywords: detected.keywords }),
+        body: JSON.stringify({ names: det.names, keywords: det.keywords }),
       })
       const json = await readJson(res)
       if (!json.success) throw new Error(json.error || 'Reels search failed')
 
       const fresh = (json.results || []) as VideoHit[]
-      const known = new Set(results.map((r) => r.id))
+      const known = new Set(base.map((r) => r.id))
       const added = fresh.filter((r) => !known.has(r.id))
       if (added.length > 0) setResults((prev) => [...prev, ...added])
 
@@ -617,8 +634,10 @@ export function VideoSearchPanel({
       } else {
         setReelsNote(`Added ${added.length} from ${tagList}`)
       }
+      return added
     } catch (e) {
       setReelsNote(e instanceof Error ? e.message : 'Reels search failed')
+      return []
     } finally {
       setReelsLoading(false)
     }
@@ -809,6 +828,44 @@ export function VideoSearchPanel({
     queue([hit])
   }
 
+  /**
+   * One click does the whole job the owner did by hand: photo search with Deep on
+   * (TikTok, 1688, YouTube, Facebook, Bilibili, Douyin), then Meta Reels on the
+   * names that search found, then the best downloadable clips of each source go
+   * straight into the feed. Clips already in the library or already queued are skipped.
+   */
+  const AUTO_PICK: Record<string, number> = { alibaba: 4, facebook: 3, instagram: 3, tiktok: 6, douyin: 3, bilibili: 2 }
+  const runAuto = async () => {
+    if (autoBusy || !lensImage) return
+    setAutoNote('')
+    setAutoBusy('Searching every source by photo…')
+    try {
+      setDeepSearch(true)
+      const lens = await runLensSearch({ deep: true })
+      if (!lens) { setAutoNote('The photo search failed, nothing was added.'); return }
+      setAutoBusy('Searching Meta Reels…')
+      const reels = await runReelsSearch({ detected: lens.detected, results: lens.results })
+      const all = [...lens.results, ...reels]
+      const taken: Record<string, number> = {}
+      const picks = all.filter((h) => {
+        if (!canDownload(h) || savedIds.has(h.id)) return false
+        const s = jobs[h.id]
+        if (s === 'queued' || s === 'working' || s === 'done') return false
+        const source = h.platform || 'tiktok'
+        const limit = AUTO_PICK[source] ?? 0
+        if ((taken[source] ?? 0) >= limit) return false
+        taken[source] = (taken[source] ?? 0) + 1
+        return true
+      })
+      if (!picks.length) { setAutoNote(`Found ${all.length} videos, none new to add (already in the library or not downloadable).`); return }
+      if (onQueueClips) queue(picks)
+      const label: Record<string, string> = { alibaba: '1688', facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', douyin: 'Douyin', bilibili: 'Bilibili' }
+      setAutoNote(`Added ${picks.length} clips to the feed: ${Object.entries(taken).map(([k, n]) => `${n} ${label[k] ?? k}`).join(', ')}.`)
+    } finally {
+      setAutoBusy(null)
+    }
+  }
+
   /** One click to take every downloadable result on screen not added yet */
   const useAll = () => {
     queue(
@@ -859,6 +916,7 @@ export function VideoSearchPanel({
     // TikTok row above claims every hit with no platform, so a source that is
     // missing from this list does not vanish - it silently renders under the
     // wrong header, which is worse.
+    { key: 'douyin', label: 'Douyin (China)', dot: 'bg-rose-500', match: isDouyin },
     { key: 'bilibili', label: 'Bilibili (China)', dot: 'bg-sky-400', match: isBilibili },
     { key: 'youtube', label: 'YouTube Shorts', dot: 'bg-red-600', match: isYouTube },
   ] as const
@@ -912,6 +970,17 @@ export function VideoSearchPanel({
           )}
           Search by photo
         </button>
+
+        <Button
+          size="sm"
+          className="h-8 gap-1.5 px-2.5 text-xs"
+          onClick={() => void runAuto()}
+          disabled={Boolean(autoBusy) || loading || !lensImage}
+          title="Search every source (Deep + Meta Reels) and add the best clips to the feed"
+        >
+          {autoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}
+          {autoBusy ? 'Working…' : 'Auto: find & add'}
+        </Button>
 
         {/* Name search demoted to an inline box: it is the fallback, because the
             inventory label is often not what the product is filmed as. */}
@@ -1065,6 +1134,15 @@ export function VideoSearchPanel({
         photo is in use if it is not the product's own, and a Reset.
       */}
       <div className="flex flex-col gap-3">
+          {(autoBusy || autoNote) && (
+            <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+              {autoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />}
+              {autoBusy ?? autoNote}
+            </p>
+          )}
+          {detected?.douyin?.error && (
+            <p className="text-xs text-muted-foreground">Douyin not searched {'\u2014'} {detected.douyin.error}</p>
+          )}
           {(lensSource || lensUpload) && (
             <div className="flex items-center gap-2 text-[11px] text-amber-400">
               <span>
@@ -1368,7 +1446,7 @@ export function VideoSearchPanel({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={runReelsSearch}
+                  onClick={() => void runReelsSearch()}
                   disabled={reelsLoading}
                   className="h-7 px-2.5 text-[11px]"
                   title="Search Instagram/Facebook Reels by hashtag and add any matches"
