@@ -286,18 +286,30 @@ export type ReelSearchResult = {
  * phrase ("drying rope", "clothes line"), which is what the two genuine product
  * hits actually contained. Single words are therefore ignored on purpose.
  */
-function relevant(hit: ReelHit, phrases: string[]): boolean {
-  const cap = hit.caption.toLowerCase().replace(/[#_]/g, ' ').replace(/\s+/g, ' ')
-  if (!cap) return false
-  const squashed = cap.replace(/\s/g, '')
-  return phrases.some((p) => {
-    const t = p.toLowerCase().trim()
-    // Only phrases discriminate. A bare word is either the hashtag itself or
-    // too common to mean anything.
-    if (!t.includes(' ') || t.length < 7) return false
-    // "drying rope" also appears hashtagged as #dryingrope
-    return cap.includes(t) || squashed.includes(t.replace(/\s+/g, ''))
-  })
+export function relevant(hit: Pick<ReelHit, 'caption'>, phrases: string[], keywords: string[] = []): boolean {
+  const lower = hit.caption.toLowerCase()
+  if (!lower.trim()) return false
+  // Only phrases discriminate. A bare word is either the hashtag itself or
+  // too common to mean anything.
+  const usable = phrases.map((p) => p.toLowerCase().trim()).filter((t) => t.includes(' ') && t.length >= 7)
+
+  // The WORDS of the caption, hashtags taken out. 30 Nov: "#hobbit #dryingrope
+  // #mountains #newzeland #lordoftherings" was kept and downloaded for a
+  // clothesline, because #dryingrope - the very hashtag we had searched - was
+  // read as the phrase "drying rope". A hashtag we searched proves nothing.
+  const prose = lower.replace(/#[\p{L}\p{N}_]+/gu, ' ').replace(/\s+/g, ' ')
+  if (usable.some((t) => prose.includes(t))) return true
+
+  // Hashtags alone count only when the rest of them are about the product too:
+  // two product-phrase hashtags, or one plus two other product-word hashtags
+  // (#dryingrope #clothesline #laundry), never one among travel tags.
+  const tags = [...new Set([...lower.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1].replace(/_/g, '')))]
+  const squashed = usable.map((t) => t.replace(/[\s-]+/g, ''))
+  const phraseTags = tags.filter((tag) => squashed.some((s) => tag.includes(s)))
+  if (!phraseTags.length) return false
+  const words = keywords.map((k) => k.toLowerCase().replace(/[\s-]+/g, '')).filter((k) => k.length >= 4)
+  const support = tags.filter((tag) => !phraseTags.includes(tag) && words.some((k) => tag.includes(k)))
+  return phraseTags.length >= 2 || support.length >= 2
 }
 
 /**
@@ -357,7 +369,7 @@ export async function searchMetaReels(names: string[], keywords: string[]): Prom
   // Only the multi-word names can discriminate; `keywords` are single words and
   // would match every caption under the hashtag we just searched.
   const hits = all
-    .filter((h) => relevant(h, matchPhrases(names)))
+    .filter((h) => relevant(h, matchPhrases(names), keywords))
     .sort((a, b) => Number(Boolean(b.mediaUrl)) - Number(Boolean(a.mediaUrl)) || b.likes - a.likes)
 
   return { hits, tags: usable.map((r) => r.tag), error: '', examined: all.length }
