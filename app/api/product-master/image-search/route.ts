@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/server'
 import { searchVideoIndex } from '@/lib/product-master/video-resolve'
 import { searchYouTubeShorts } from '@/lib/product-master/youtube-shorts'
 import { searchBilibili } from '@/lib/product-master/bilibili'
+import { searchDouyin } from '@/lib/product-master/douyin'
 import { findListingVideos } from '@/lib/product-master/listing-videos'
 import { prepareSearchImageFromBytes, releaseSearchImage } from '@/lib/product-master/search-image'
 import { searchWebVideos } from '@/lib/product-master/web-video-search'
@@ -54,7 +55,7 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024
  * on the product photo. It is the highest-value source here because it films the
  * ACTUAL product rather than the same category filmed by a stranger.
  */
-export type HitPlatform = 'tiktok' | 'youtube' | 'alibaba' | 'facebook' | 'bilibili'
+export type HitPlatform = 'tiktok' | 'youtube' | 'alibaba' | 'facebook' | 'bilibili' | 'douyin'
 
 type SearchHit = {
   id: string
@@ -281,6 +282,8 @@ export async function POST(request: Request) {
     const biliPromise = deep
       ? withTimeout(searchBilibili(zhTerms).catch(() => ({ videos: [], error: 'Bilibili search failed.' })), SOURCE_TIMEOUT_MS, { videos: [], error: 'Bilibili search took too long.' })
       : Promise.resolve({ videos: [], error: '' })
+    // Douyin (paid TMAPI Douyin plan): same Chinese terms, runs whenever its key is set.
+    const douyinPromise = withTimeout(searchDouyin(zhTerms), SOURCE_TIMEOUT_MS, { videos: [], error: 'Douyin search took too long.' })
 
     // The supplier's own listing video, found by reverse-image search on this
     // same photo. Runs in parallel with the social searches. Alibaba pulls the
@@ -479,6 +482,13 @@ export async function POST(request: Request) {
       })
     }
 
+    const douyin = await douyinPromise
+    for (const v of douyin.videos) {
+      if (seen.has(v.id)) continue
+      seen.add(v.id)
+      merged.push({ ...v, score: Math.max(1, scoreOf(v.title || '')) })
+    }
+
     if (blockedReason && merged.length === 0) {
       return NextResponse.json({ success: false, error: blockedReason }, { status: 502 })
     }
@@ -516,8 +526,9 @@ export async function POST(request: Request) {
       // Above YouTube because Bilibili clips ARE downloadable from this server
       // (verified 5/5 as real mp4s), so they are usable footage rather than
       // watch-only reference.
-      bilibili: 3,
-      youtube: 4,
+      douyin: 3,
+      bilibili: 4,
+      youtube: 5,
     }
 
     /**
@@ -538,6 +549,7 @@ export async function POST(request: Request) {
       facebook: 10,
       tiktok: 22,
       alibaba: 10,
+      douyin: 12,
       bilibili: 12,
       youtube: 10,
     }
@@ -573,7 +585,9 @@ export async function POST(request: Request) {
         alibaba: ranked.filter((r) => r.platform === 'alibaba').length,
         facebook: ranked.filter((r) => r.platform === 'facebook').length,
         bilibili: ranked.filter((r) => r.platform === 'bilibili').length,
+        douyin: ranked.filter((r) => r.platform === 'douyin').length,
       },
+      douyin: { videos: douyin.videos.length, error: douyin.error, terms: zhTerms.slice(0, 2) },
       // Same honesty rule as `listing` and `web`: when deep search ran and found
       // nothing, say whether it FAILED or genuinely came back empty. Also echo
       // the Chinese terms actually used, because an odd translation is the most
