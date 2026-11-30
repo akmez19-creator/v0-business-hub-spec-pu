@@ -174,6 +174,22 @@ const PREVIEW_START = 3
  * pauses the rest, so cost scales with what is being looked at, not with the
  * size of the result set.
  */
+/**
+ * A search that outruns the server's time limit comes back as Vercel's plain-text error page, not JSON
+ * (30 Nov: "Unexpected token 'A', "An error o"... is not valid JSON"). Read the body as text first and
+ * turn a non-JSON answer into a sentence the agent can act on.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function readJson(res: Response): Promise<any> {
+  const text = await res.text()
+  try {
+    return JSON.parse(text)
+  } catch {
+    const timedOut = res.status === 504 || res.status === 502 || /timed? ?out|timeout/i.test(text)
+    return { success: false, error: timedOut || res.status >= 500 ? `The search took too long on the server (HTTP ${res.status}). Try again, or search with a shorter name.` : `The server answered with something unexpected (HTTP ${res.status}).` }
+  }
+}
+
 function AutoPreview({ src, poster, className }: { src: string; poster?: string | null; className?: string }) {
   const ref = useRef<HTMLVideoElement | null>(null)
 
@@ -493,8 +509,8 @@ export function VideoSearchPanel({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: term, cursor: next ? cursor : 0 }),
         })
-        const json = await res.json()
-        if (!json.success) throw new Error(json.error || 'Search failed')
+      const json = await readJson(res)
+      if (!json.success) throw new Error(json.error || 'Search failed')
         setResults((prev) => (next ? [...prev, ...json.results] : json.results))
         setCursor(json.cursor || 0)
         setHasMore(Boolean(json.hasMore))
@@ -531,7 +547,7 @@ export function VideoSearchPanel({
           deep: deepSearch,
         }),
       })
-      const json = await res.json()
+      const json = await readJson(res)
       if (!json.success) throw new Error(json.error || 'Image search failed')
       setResults(json.results || [])
       setDetected({
@@ -579,7 +595,7 @@ export function VideoSearchPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ names: detected.names, keywords: detected.keywords }),
       })
-      const json = await res.json()
+      const json = await readJson(res)
       if (!json.success) throw new Error(json.error || 'Reels search failed')
 
       const fresh = (json.results || []) as VideoHit[]

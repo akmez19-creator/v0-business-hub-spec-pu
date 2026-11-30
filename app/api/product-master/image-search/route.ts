@@ -9,7 +9,23 @@ import { findListingVideos } from '@/lib/product-master/listing-videos'
 import { prepareSearchImageFromBytes, releaseSearchImage } from '@/lib/product-master/search-image'
 import { searchWebVideos } from '@/lib/product-master/web-video-search'
 
-export const maxDuration = 60
+// Vision + 6 spaced TikTok searches + 1688 reverse image + YouTube + web search. On 30 Nov the whole
+// thing passed 60 s on a slow provider, Vercel killed the function and the panel showed
+// "Unexpected token 'A' ... is not valid JSON" (Vercel's text error page). Two guards: a higher
+// ceiling, and a per-source budget below so the route always answers with what it has.
+export const maxDuration = 120
+
+/** The whole search must answer inside this; sources still running are abandoned, not awaited. */
+const SEARCH_BUDGET_MS = 75_000
+/** One source may not hold the answer longer than this. */
+const SOURCE_TIMEOUT_MS = 25_000
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms)
+    promise.then((value) => { clearTimeout(timer); resolve(value) }, () => { clearTimeout(timer); resolve(fallback) })
+  })
+}
 
 /**
  * Rank supplier listing videos above every social hit.
@@ -241,9 +257,10 @@ export async function POST(request: Request) {
     // TikTok's provider allows roughly 1 request/second, so its phrasings are
     // spaced out. YouTube has no such limit here and runs fully in parallel,
     // which keeps the extra platform almost free in wall-clock terms.
-    const ytPromise = Promise.all(
+    const startedAt = Date.now()
+    const ytPromise = withTimeout(Promise.all(
       phrases.slice(0, 6).map((q) => searchYouTubeShorts(q, 10).catch(() => [])),
-    )
+    ), SOURCE_TIMEOUT_MS, [] as Awaited<ReturnType<typeof searchYouTubeShorts>>[])
 
     /*
      * DEEP SEARCH (opt-in). Bilibili is the only extra source that survived
@@ -262,7 +279,7 @@ export async function POST(request: Request) {
     const deep = body?.deep === true
     const zhTerms = vision.zh.length ? vision.zh : [vision.label].filter(Boolean)
     const biliPromise = deep
-      ? searchBilibili(zhTerms).catch(() => ({ videos: [], error: 'Bilibili search failed.' }))
+      ? withTimeout(searchBilibili(zhTerms).catch(() => ({ videos: [], error: 'Bilibili search failed.' })), SOURCE_TIMEOUT_MS, { videos: [], error: 'Bilibili search took too long.' })
       : Promise.resolve({ videos: [], error: '' })
 
     // The supplier's own listing video, found by reverse-image search on this
@@ -271,7 +288,7 @@ export async function POST(request: Request) {
     // uploaded photo used to be skipped entirely here, which is why "Upload" and
     // "Better photo" silently returned social results only. Now the bytes are
     // published to a temp public URL first, and removed once the search is done.
-    const listingPromise = (async () => {
+    const listingPromise = withTimeout((async () => {
       if (/^https?:\/\//i.test(imageUrl)) return findListingVideos(imageUrl).catch(() => null)
       if (!imageBase64) return null
       // `imageData` is a base64 STRING on this branch (it is only a Uint8Array
@@ -291,19 +308,24 @@ export async function POST(request: Request) {
       } finally {
         await releaseSearchImage(prepared)
       }
-    })()
+    })(), SOURCE_TIMEOUT_MS + 15_000, null)
 
     // Facebook reels via open web search. Facebook has no video search API at
     // all (the Graph endpoint is unsupported, not merely restricted), so the
     // only route to a reel permalink is a search engine that has indexed it.
-    const webPromise = searchWebVideos(phrases.slice(0, 2), 10).catch(() => null)
+    const webPromise = withTimeout(searchWebVideos(phrases.slice(0, 2), 10).catch(() => null), SOURCE_TIMEOUT_MS, null)
 
+    // TikTok phrasings run one per second; each gets 10 s, and no new phrasing
+    // starts once the overall budget is spent - the grid shows what came back.
     const tikBatches: RawSearchVideo[][] = []
     const tikPhrases = phrases.slice(0, 6)
+    let tikCutShort = false
     for (let i = 0; i < tikPhrases.length; i++) {
+      if (Date.now() - startedAt > SEARCH_BUDGET_MS - 20_000) { tikCutShort = true; break }
       if (i) await sleep(1100)
-      tikBatches.push(await searchOne(tikPhrases[i], noteBlocked).catch(() => []))
+      tikBatches.push(await withTimeout(searchOne(tikPhrases[i], noteBlocked), 10_000, [] as RawSearchVideo[]))
     }
+    if (tikCutShort) console.log('[v0] image-search: TikTok phrasings cut short by the time budget', { done: tikBatches.length, of: tikPhrases.length })
 
     const [ytBatches, listing, web] = await Promise.all([ytPromise, listingPromise, webPromise])
 
