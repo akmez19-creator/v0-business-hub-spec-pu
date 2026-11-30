@@ -829,12 +829,10 @@ export function VideoSearchPanel({
   }
 
   /**
-   * One click does the whole job the owner did by hand: photo search with Deep on
+   * One click runs every search the owner ran by hand: photo search with Deep on
    * (TikTok, 1688, YouTube, Facebook, Bilibili, Douyin), then Meta Reels on the
-   * names that search found, then the best downloadable clips of each source go
-   * straight into the feed. Clips already in the library or already queued are skipped.
+   * names that search found. It downloads nothing - a person reviews the grid.
    */
-  const AUTO_PICK: Record<string, number> = { alibaba: 4, facebook: 3, instagram: 3, tiktok: 6, douyin: 3, bilibili: 2 }
   const runAuto = async () => {
     if (autoBusy || !lensImage) return
     setAutoNote('')
@@ -845,22 +843,15 @@ export function VideoSearchPanel({
       if (!lens) { setAutoNote('The photo search failed, nothing was added.'); return }
       setAutoBusy('Searching Meta Reels…')
       const reels = await runReelsSearch({ detected: lens.detected, results: lens.results })
+      // Owner, 30 Nov: Auto downloaded irrelevant clips. It now only FINDS: a
+      // person watches the grid and adds the clips worth using (+ or Use all).
       const all = [...lens.results, ...reels]
-      const taken: Record<string, number> = {}
-      const picks = all.filter((h) => {
-        if (!canDownload(h) || savedIds.has(h.id)) return false
-        const s = jobs[h.id]
-        if (s === 'queued' || s === 'working' || s === 'done') return false
-        const source = h.platform || 'tiktok'
-        const limit = AUTO_PICK[source] ?? 0
-        if ((taken[source] ?? 0) >= limit) return false
-        taken[source] = (taken[source] ?? 0) + 1
-        return true
-      })
-      if (!picks.length) { setAutoNote(`Found ${all.length} videos, none new to add (already in the library or not downloadable).`); return }
-      if (onQueueClips) queue(picks)
-      const label: Record<string, string> = { alibaba: '1688', facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', douyin: 'Douyin', bilibili: 'Bilibili' }
-      setAutoNote(`Added ${picks.length} clips to the feed: ${Object.entries(taken).map(([k, n]) => `${n} ${label[k] ?? k}`).join(', ')}.`)
+      const counts: Record<string, number> = {}
+      for (const h of all) counts[h.platform || 'tiktok'] = (counts[h.platform || 'tiktok'] ?? 0) + 1
+      const label: Record<string, string> = { alibaba: '1688', facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', douyin: 'Douyin', bilibili: 'Bilibili', youtube: 'YouTube' }
+      setAutoNote(all.length
+        ? `Found ${all.length} videos (${Object.entries(counts).map(([k, n]) => `${n} ${label[k] ?? k}`).join(', ')}). Watch them and press + on the ones to add - nothing was downloaded.`
+        : 'No videos found for this photo.')
     } finally {
       setAutoBusy(null)
     }
@@ -976,10 +967,10 @@ export function VideoSearchPanel({
           className="h-8 gap-1.5 px-2.5 text-xs"
           onClick={() => void runAuto()}
           disabled={Boolean(autoBusy) || loading || !lensImage}
-          title="Search every source (Deep + Meta Reels) and add the best clips to the feed"
+          title="Search every source (Deep + Meta Reels). Nothing is downloaded: you pick the clips."
         >
           {autoBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}
-          {autoBusy ? 'Working…' : 'Auto: find & add'}
+          {autoBusy ? 'Searching…' : 'Find everywhere'}
         </Button>
 
         {/* Name search demoted to an inline box: it is the fallback, because the
