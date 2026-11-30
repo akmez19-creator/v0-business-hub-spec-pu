@@ -21,6 +21,29 @@ const SEARCH_BUDGET_MS = 75_000
 /** One source may not hold the answer longer than this. */
 const SOURCE_TIMEOUT_MS = 25_000
 
+/**
+ * The product's core Chinese word: the longest piece most of the AI's Chinese
+ * terms share ("防风晾衣绳", "晾衣绳测评", "便携晾衣绳" -> "晾衣绳").
+ */
+function zhCore(terms: string[]): string {
+  const list = terms.map((t) => t.replace(/\s+/g, '')).filter((t) => /[\u4e00-\u9fff]/.test(t))
+  if (!list.length) return ''
+  const need = Math.max(1, Math.ceil(list.length / 2))
+  let best = ''
+  for (const term of list) {
+    for (let len = Math.min(8, term.length); len >= 2 && len > best.length; len--) {
+      for (let i = 0; i + len <= term.length; i++) {
+        const piece = term.slice(i, i + len)
+        if (/^[\u4e00-\u9fff]+$/.test(piece) && list.filter((t) => t.includes(piece)).length >= need) { best = piece; break }
+      }
+    }
+  }
+  return best
+}
+
+/** Lessons, exams and vlogs that merely mention the word (Bilibili, 30 Nov: "高中物理…晾衣杆模型"). */
+const ZH_OFF_TOPIC = /物理|力学|受力|悬挂点|数学|化学|高中|初中|小学|必修|习题|考试|高考|中考|网课|讲解|模型|课程|第.{1,3}[课讲节]|动画|游戏|我的世界|minecraft|windows|电脑|软件|开源|剪贴板|截图|音乐|歌曲|翻唱|装修|vlog|日常/i
+
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
     const timer = setTimeout(() => resolve(fallback), ms)
@@ -462,8 +485,19 @@ export async function POST(request: Request) {
      * term, not from an English keyword appearing in a Chinese title.
      */
     const bili = await biliPromise
+    // Chinese titles score 0 on English keywords, so they used to pass on a floor
+    // of 1 with no check at all - physics lessons and renovation vlogs that merely
+    // say "clothesline" filled the row (30 Nov). Now the title must carry the
+    // product's core Chinese word and not be a lesson or vlog.
+    const core = zhCore(zhTerms)
+    const zhRelevant = (title: string) => {
+      const t = (title || '').replace(/\s+/g, '')
+      if (ZH_OFF_TOPIC.test(t)) return false
+      if (!core) return true
+      return t.includes(core) || zhTerms.some((z) => z.length >= 2 && t.includes(z.replace(/\s+/g, '')))
+    }
     for (const v of bili.videos) {
-      if (seen.has(v.id)) continue
+      if (seen.has(v.id) || !zhRelevant(v.title)) continue
       seen.add(v.id)
       merged.push({
         id: v.id,
@@ -484,7 +518,7 @@ export async function POST(request: Request) {
 
     const douyin = await douyinPromise
     for (const v of douyin.videos) {
-      if (seen.has(v.id)) continue
+      if (seen.has(v.id) || !zhRelevant(v.title)) continue
       seen.add(v.id)
       merged.push({ ...v, score: Math.max(1, scoreOf(v.title || '')) })
     }
@@ -592,7 +626,7 @@ export async function POST(request: Request) {
       // nothing, say whether it FAILED or genuinely came back empty. Also echo
       // the Chinese terms actually used, because an odd translation is the most
       // likely reason a deep search returns nothing useful.
-      deep: deep ? { ran: true, videos: bili.videos.length, error: bili.error, terms: zhTerms } : null,
+      deep: deep ? { ran: true, videos: ranked.filter((r) => r.platform === 'bilibili').length, found: bili.videos.length, core, error: bili.error, terms: zhTerms } : null,
       // Why the supplier row is empty, when it is. Distinguishing "no credit" or
       // "photo could not be uploaded" from "this product has no listing video"
       // matters, because only one of those is worth retrying.
