@@ -1145,7 +1145,7 @@ export function ReelsStudioTab({
   ) => {
     const probe = document.createElement('canvas').getContext('2d')
     if (!probe) return null
-    const font = (px: number) => `900 ${px}px 'Arial Black', Arial, sans-serif`
+    const font = (px: number) => `900 ${px}px 'Arial Black', Arial, var(--font-cjk), sans-serif`
     let base = Math.max(8, Math.round(refW * (sizePct / 100)))
 
     // Widest a line may be before the tag has to give
@@ -1342,7 +1342,8 @@ export function ReelsStudioTab({
   }, [priceOn, priceOld, priceNew, promoLayout, activePriceStyle, priceSize, previewW, activeOffer])
 
   // Mirror of renderBannerPng's sizing math so the PREVIEW banner is pixel-
-  // faithful to what gets burned: same Arial Black 900 font, same shrink-to-
+  // faithful to what gets burned: same Arial Black 900 font (Noto Sans SC for
+  // Chinese, which Arial Black cannot draw), same shrink-to-
   // fit loop (92% max width), same padding ratios (0.42/0.75 of font size).
   const measureRef = useRef<CanvasRenderingContext2D | null>(null)
   const measureBanner = (text: string, sizePct: number, boxW: number) => {
@@ -1350,11 +1351,11 @@ export function ReelsStudioTab({
     const ctx = measureRef.current
     let fontSize = Math.round(boxW * (sizePct / 100))
     if (!ctx) return { fontSize, bw: 0, bh: 0, padX: 0, padY: 0 }
-    ctx.font = `900 ${fontSize}px 'Arial Black', Arial, sans-serif`
+    ctx.font = `900 ${fontSize}px 'Arial Black', Arial, var(--font-cjk), sans-serif`
     const maxW = boxW * 0.92
     while (ctx.measureText(text).width > maxW && fontSize > 4) {
       fontSize -= 1
-      ctx.font = `900 ${fontSize}px 'Arial Black', Arial, sans-serif`
+      ctx.font = `900 ${fontSize}px 'Arial Black', Arial, var(--font-cjk), sans-serif`
     }
     const tw = ctx.measureText(text).width
     const padX = fontSize * 0.75
@@ -2087,11 +2088,11 @@ export function ReelsStudioTab({
       if (!text) return reject(new Error('no text'))
 
       let fontSize = Math.round(vw * (sizePct / 100))
-      ctx.font = `900 ${fontSize}px 'Arial Black', Arial, sans-serif`
+      ctx.font = `900 ${fontSize}px 'Arial Black', Arial, var(--font-cjk), sans-serif`
       const maxW = vw * 0.92
       while (ctx.measureText(text).width > maxW && fontSize > 14) {
         fontSize -= 2
-        ctx.font = `900 ${fontSize}px 'Arial Black', Arial, sans-serif`
+        ctx.font = `900 ${fontSize}px 'Arial Black', Arial, var(--font-cjk), sans-serif`
       }
       const tw = ctx.measureText(text).width
       const padX = fontSize * 0.75
@@ -3614,7 +3615,7 @@ export function ReelsStudioTab({
                               ? `linear-gradient(135deg, ${activeStyle.bubble}, ${activeStyle.bubble2})`
                               : (activeStyle.bubble ?? 'transparent'),
                           color: activeStyle.text,
-                          fontFamily: "'Arial Black', Arial, sans-serif",
+                          fontFamily: "'Arial Black', Arial, var(--font-cjk), sans-serif",
                           fontWeight: 900,
                           lineHeight: 1,
                           WebkitTextStroke: activeStyle.stroke
