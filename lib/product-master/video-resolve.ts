@@ -260,7 +260,7 @@ export const ALLOWED_HOSTS =
   // .cdninstagram.com is where Instagram Reel mp4s are served from. Meta also
   // uses .fbcdn.net for the same content, so BOTH are needed - a reel resolved
   // to a cdninstagram host would otherwise be refused by our own proxy.
-  /(\.fbcdn\.net|\.cdninstagram\.com|\.tiktokcdn[^/]*\.com|tikwm\.com|\.googlevideo\.com|\.akamaized\.net|\.mm\.bing\.net|duckduckgo\.com|\.alicdn\.com|\.aliexpress-media\.com|\.susercontent\.com|\.shopeemobile\.com|\.shopee\.[a-z.]+|\.media-amazon\.com|\.ssl-images-amazon\.com|\.lazcdn\.com|\.slatic\.net|\.dhresource\.com|\.byteimg\.com|\.tbcdn\.cn|\.taobaocdn\.com|\.video\.taobao\.com|\.bilivideo\.com|\.hdslb\.com|\.douyinvod\.com|\.douyincdn\.com|\.douyinpic\.com|\.douyinstatic\.com|\.zjcdn\.com|\.amemv\.com|\.snssdk\.com|\.bytecdn\.cn|\.ixigua\.com)$/i
+  /(\.fbcdn\.net|\.cdninstagram\.com|\.tiktokcdn[^/]*\.com|tikwm\.com|\.googlevideo\.com|\.akamaized\.net|\.mm\.bing\.net|duckduckgo\.com|\.alicdn\.com|\.aliexpress-media\.com|\.susercontent\.com|\.shopeemobile\.com|\.shopee\.[a-z.]+|\.media-amazon\.com|\.ssl-images-amazon\.com|\.lazcdn\.com|\.slatic\.net|\.dhresource\.com|\.byteimg\.com|\.tbcdn\.cn|\.taobaocdn\.com|\.video\.taobao\.com|\.bilivideo\.com|\.hdslb\.com|\.douyinvod\.com|\.douyincdn\.com|\.douyinpic\.com|\.douyinstatic\.com|\.iesdouyin\.com|\.zjcdn\.com|\.amemv\.com|\.snssdk\.com|\.bytecdn\.cn|\.ixigua\.com)$/i
 
 /** True when we are willing to download from this url's host. */
 export function hostAllowed(url: string): boolean {

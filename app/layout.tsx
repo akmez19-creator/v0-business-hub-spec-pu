@@ -1,6 +1,6 @@
 import React from "react"
 import type { Metadata } from 'next'
-import { Geist, Geist_Mono, Source_Serif_4 } from 'next/font/google'
+import { Geist, Geist_Mono, Source_Serif_4, Noto_Sans_SC } from 'next/font/google'
 import { Analytics } from '@vercel/analytics/next'
 import './globals.css'
 
@@ -10,6 +10,10 @@ const _geistMono = Geist_Mono({ subsets: ["latin"] });
 // real face, `font-serif` falls back to Times, which reads as a mistake rather
 // than a choice. Body copy stays on Geist.
 const _sourceSerif = Source_Serif_4({ subsets: ["latin"] });
+// The Reels Studio burns titles onto video with the canvas, and Arial Black has
+// no Chinese glyphs - a Chinese title came out as empty boxes. Noto Sans SC is
+// the fallback face for those characters, in the preview and in the burn.
+const _notoSansSc = Noto_Sans_SC({ subsets: ["latin"], weight: ["900"], variable: "--font-cjk" });
 
 export const metadata: Metadata = {
   title: 'Business Hub - Delivery & Client Management',
@@ -46,7 +50,7 @@ export default function RootLayout({
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
-      <body className={`font-sans antialiased`} suppressHydrationWarning>
+      <body className={`font-sans antialiased ${_notoSansSc.variable}`} suppressHydrationWarning>
         {children}
         <Analytics />
       </body>
