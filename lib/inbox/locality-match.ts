@@ -202,6 +202,11 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
   'f side': 'forest side',
   'petit riviere': 'petite riviere',
   pointe: 'pointe aux sables',
+  // Jin Fei as customers type it (60 days: jinfei, jinfet, jin feui) - the typo pass is off for whole messages.
+  jinfet: 'jin fei',
+  'jin feui': 'jin fei',
+  'jin fey': 'jin fei',
+  jinfey: 'jin fei',
   // Grand River North West is written as initials; "36 route Paille G.R.West"
   // (28 Nov) matched nothing and the model booked Quatre Bornes.
   'g r n w': 'grnw',
@@ -493,8 +498,11 @@ function matchLocalityText<T>(
   // found the suburb beside it ("vallée des prêtres Portlouis" went from Vallee
   // Des Pretes to Port Louis in the 30-day replay). The town is the fallback
   // anyway; the suburb is what the rider needs.
-  if (!g.includes(' ') && g.length >= 7) {
-    const glued = scored.find((s) => s.n.includes(' ') && !CONTAINER_TOWNS.has(s.n) && s.n.replace(/ /g, '') === g)
+  // 6 letters when both halves are real words of 3+ ("jinfei" = Jin Fei, Vanishah 29 Nov: 7 customers in 60
+  // days wrote it glued); 7+ otherwise.
+  if (!g.includes(' ') && g.length >= 6) {
+    const glued = scored.find((s) => s.n.includes(' ') && !CONTAINER_TOWNS.has(s.n) && s.n.replace(/ /g, '') === g
+      && (g.length >= 7 || s.n.split(' ').every((w) => w.length >= 3)))
     if (glued) return { row: glued.row, how: 'exact' }
   }
 
