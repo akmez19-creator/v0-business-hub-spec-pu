@@ -610,7 +610,7 @@ export function VideoSearchPanel({
       const res = await fetch('/api/product-master/reels-search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ names: det.names, keywords: det.keywords }),
+        body: JSON.stringify({ names: det.names, keywords: det.keywords, label: det.label }),
       })
       const json = await readJson(res)
       if (!json.success) throw new Error(json.error || 'Reels search failed')

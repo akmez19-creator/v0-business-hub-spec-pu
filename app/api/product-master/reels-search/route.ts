@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { searchMetaReels } from '@/lib/product-master/meta-reels'
+import { judgeRelevance } from '@/lib/product-master/relevance-judge'
 
 export const maxDuration = 60
 
@@ -32,7 +33,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: 'Run a photo search first' }, { status: 400 })
     }
 
-    const { hits, tags, error, examined } = await searchMetaReels(names.slice(0, 8), keywords.slice(0, 12))
+    const found = await searchMetaReels(names.slice(0, 8), keywords.slice(0, 12))
+    const { tags, error, examined } = found
+
+    // The word rules keep a reel when its caption carries a product phrase; the
+    // model then reads the caption and drops the ones that are not about the
+    // product (a hobbit travel reel, a household documentary, an industrial dryer).
+    const label = typeof body?.label === 'string' ? body.label : null
+    const verdict = await judgeRelevance({ label, names }, found.hits.map((h) => ({ id: h.id, text: h.caption })))
+    const hits = verdict ? found.hits.filter((h) => verdict.has(h.id)) : found.hits
+    const dropped = found.hits.length - hits.length
 
     const results = hits.map((h) => ({
       id: `ig-${h.id}`,
@@ -55,7 +65,7 @@ export async function POST(request: Request) {
       downloadable: Boolean(h.mediaUrl),
     }))
 
-    return NextResponse.json({ success: true, results, tags, examined, error })
+    return NextResponse.json({ success: true, results, tags, examined, dropped, judged: Boolean(verdict), error })
   } catch (e) {
     return NextResponse.json(
       { success: false, error: e instanceof Error ? e.message : 'Reels search failed' },

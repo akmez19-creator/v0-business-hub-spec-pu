@@ -48,6 +48,12 @@ export type WebVideoHit = {
   id: string
   pageUrl: string
   title: string
+  /**
+   * The search result's own words around this link (its title and snippet), so
+   * the caller can check the reel is about the product. Empty when the page gave
+   * no readable text next to the link.
+   */
+  context: string
   platform: 'facebook'
   /** Which engine surfaced it, for the honest "where did this come from" note */
   engine: string
@@ -110,24 +116,116 @@ function isBotWall(html: string): boolean {
   return /anomaly\.js|cc=botnet|unusual traffic|are you a robot|\/sorry\/index|captcha-delivery/i.test(html)
 }
 
-function extractReels(html: string, engine: string): WebVideoHit[] {
+/** Markup, scripts and entities out; what a person would read stays. */
+function readable(raw: string): string {
+  return raw
+    .replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/^[^<]*>|<[^>]*$/g, ' ')
+    .replace(/&amp;/g, '&').replace(/&#x27;|&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&[a-z0-9#]+;/gi, ' ')
+    .replace(/\\u[0-9a-f]{4}|\\n|\\"/gi, ' ')
+    .replace(/https?:\/\/\S+|(?:www\.)?facebook\.com\/\S*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Every reel link on the page, WITH the words the engine printed around it.
+ *
+ * 30 Nov: every reel id found anywhere on the results page was shown as a
+ * "Facebook reel" with no title and no check - related results, other shops'
+ * reels and whatever else the page listed all landed in the grid as if they
+ * were this product. Each link now keeps the result's OWN title and snippet,
+ * so the caller can drop a reel whose result text is not about the product.
+ *
+ * Two page layouts exist, and reading the wrong side of the link leaks the
+ * neighbouring result's words in (a curry reel was "about clotheslines" because
+ * the next result's title sat right after its snippet):
+ *  - the link is an href (Bing, Brave): the title and snippet FOLLOW the tag,
+ *    up to the next result's link; whatever precedes belongs to the result above.
+ *  - the link is printed as text under the title (DuckDuckGo): the title is the
+ *    nearest heading/link BEFORE it, the snippet runs AFTER it up to the next heading.
+ *
+ * `echo` is the search text itself: engines print it back in the page title,
+ * and it would otherwise make a link look relevant.
+ */
+export function extractReels(html: string, engine: string, echo = ''): WebVideoHit[] {
+  let page = html
+  for (const piece of [echo, encodeURIComponent(echo), echo.replace(/ /g, '+')]) {
+    if (piece.length >= 3) page = page.split(piece).join(' ')
+  }
+  // Data blobs inside <script> repeat the links with no readable layout around them.
+  const noScripts = page.replace(/<script[\s\S]*?<\/script>/gi, ' ')
+  REEL_RE.lastIndex = 0
+  if (REEL_RE.test(noScripts)) page = noScripts
+  REEL_RE.lastIndex = 0
+
+  const matches = [...page.matchAll(REEL_RE)].map((m) => ({ id: m[1], start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }))
   const seen = new Map<string, WebVideoHit>()
-  for (const m of html.matchAll(REEL_RE)) {
-    const id = m[1]
-    if (seen.has(id)) continue
-    seen.set(id, {
-      id: `fb-${id}`,
-      pageUrl: `https://www.facebook.com/reel/${id}/`,
-      // The engine's own <title> text is unreliable to associate with a given
-      // link by regex, and resolveFacebook() only ever reports the useless
-      // literal "facebook-video". An empty title is honest; the caller labels
-      // these by the query that found them.
-      title: '',
+  matches.forEach((m, i) => {
+    const prev = matches.slice(0, i).reverse().find((o) => o.id !== m.id)
+    const next = matches.slice(i + 1).find((o) => o.id !== m.id)
+    const upTo = Math.min(next?.start ?? page.length, m.end + 1500)
+    const insideTag = page.lastIndexOf('<', m.start) > page.lastIndexOf('>', m.start)
+    let title = ''
+    let snippet = ''
+    if (insideTag) {
+      const tagEnd = page.indexOf('>', m.end)
+      // The next result's own tag opens before its link: stop at that tag.
+      const stop = next ? Math.max(page.lastIndexOf('<', next.start), tagEnd + 1) : upTo
+      const own = tagEnd >= 0 ? page.slice(tagEnd + 1, Math.min(stop, upTo)) : ''
+      const closing = own.search(/<\/(?:a|h[1-4])>/i)
+      title = readable(closing >= 0 ? own.slice(0, closing) : own.slice(0, 200)).slice(0, 160)
+      snippet = readable(closing >= 0 ? own.slice(closing) : '').slice(0, 320)
+    } else {
+      const above = page.slice(Math.max(prev?.end ?? 0, m.start - 1500), m.start)
+      const blocks = [...above.matchAll(/<(h[1-4]|a)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((b) => readable(b[2])).filter((t) => t.length >= 8)
+      title = (blocks[blocks.length - 1] ?? '').slice(0, 160)
+      const below = page.slice(m.end, upTo)
+      const heading = below.search(/<h[1-4]\b/i)
+      snippet = readable(heading >= 0 ? below.slice(0, heading) : below).slice(0, 320)
+    }
+    const context = `${title} ${snippet}`.trim()
+    const known = seen.get(m.id)
+    if (known) {
+      if (context && !known.context.includes(context)) known.context = `${known.context} ${context}`.trim().slice(0, 900)
+      if (!known.title) known.title = (title || snippet).slice(0, 110)
+      return
+    }
+    seen.set(m.id, {
+      id: `fb-${m.id}`,
+      pageUrl: `https://www.facebook.com/reel/${m.id}/`,
+      title: (title || snippet).slice(0, 110),
+      context,
       platform: 'facebook',
       engine,
     })
+  })
+  // The card title: the result's words without the site's own name around them.
+  const tidy = (t: string) => t.replace(/^(?:\s*(?:facebook(?:\.com)?|www\.)\s*)+/i, '').replace(/\s*\|\s*facebook\b/gi, '').trim()
+  for (const hit of seen.values()) {
+    const title = tidy(hit.title)
+    hit.title = (title.length >= 8 ? title : tidy(hit.context)).slice(0, 110)
   }
   return [...seen.values()]
+}
+
+/** A JSON search answer: each result object carries its own url, title and description. */
+function reelsFromJson(node: unknown, engine: string, out = new Map<string, WebVideoHit>(), depth = 0): WebVideoHit[] {
+  if (!node || typeof node !== 'object' || depth > 8) return [...out.values()]
+  if (Array.isArray(node)) {
+    for (const item of node) reelsFromJson(item, engine, out, depth + 1)
+    return [...out.values()]
+  }
+  const obj = node as Record<string, unknown>
+  const id = typeof obj.url === 'string' ? /facebook\.com\/reel\/(\d{8,})/.exec(obj.url)?.[1] : undefined
+  if (id && !out.has(id)) {
+    const title = readable(typeof obj.title === 'string' ? obj.title : '')
+    const description = readable(typeof obj.description === 'string' ? obj.description : '')
+    out.set(id, { id: `fb-${id}`, pageUrl: `https://www.facebook.com/reel/${id}/`, title: title.slice(0, 110), context: `${title} ${description}`.trim(), platform: 'facebook', engine })
+  }
+  for (const value of Object.values(obj)) reelsFromJson(value, engine, out, depth + 1)
+  return [...out.values()]
 }
 
 /**
@@ -147,9 +245,9 @@ async function askBraveApi(query: string): Promise<{ hits: WebVideoHit[]; blocke
       signal: AbortSignal.timeout(12_000),
     })
     if (!res.ok) return { hits: [], blocked: res.status === 429 || res.status === 401 }
-    // Scan the whole payload rather than a specific field, so a schema tweak
-    // cannot silently zero this out
-    return { hits: extractReels(JSON.stringify(await res.json()), 'brave-api'), blocked: false }
+    // Walk the whole payload rather than one field, so a schema tweak cannot
+    // silently zero this out; each result object brings its own title and description.
+    return { hits: reelsFromJson(await res.json(), 'brave-api'), blocked: false }
   } catch {
     return { hits: [], blocked: false }
   }
@@ -173,7 +271,7 @@ async function askEngine(engine: { name: string; url: (q: string) => string }, q
     }
     if (!res.ok) return { hits: [], blocked: false }
 
-    return { hits: extractReels(html, engine.name), blocked: false }
+    return { hits: extractReels(html, engine.name, query), blocked: false }
   } catch {
     // A timeout is not a block, but it is not worth an immediate retry either
     return { hits: [], blocked: false }
