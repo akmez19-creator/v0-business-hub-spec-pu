@@ -69,7 +69,7 @@ export async function POST(request: Request) {
     }
 
     if (body?.extendDays !== undefined) {
-      return extendCampaign(campaignId, body.extendDays, accessToken, body?.dateOnly === true)
+      return extendCampaign(campaignId, body.extendDays, accessToken, body?.dateOnly === true, body?.targetEnd)
     }
 
     const percent: number | 'optimum' | 'optimum2' | undefined = body?.percent
@@ -314,9 +314,17 @@ async function graphWriteRetrying(id: string, fields: Record<string, string>, ac
 // `dateOnly` = the repair path: the budget for these days was ALREADY raised
 // by an earlier attempt whose date step was refused, so only the end date
 // moves. The client sends it when the error it got says `budgetRaised`.
-async function extendCampaign(campaignId: string, rawDays: unknown, accessToken: string, dateOnly = false) {
-  const extendDays = typeof rawDays === 'number' ? Math.trunc(rawDays) : Number.parseInt(String(rawDays), 10)
-  if (!Number.isFinite(extendDays) || extendDays < MIN_EXTEND_DAYS || extendDays > MAX_EXTEND_DAYS) {
+//
+// `targetEnd` (ISO) makes the call IDEMPOTENT: the dialog sends the end date it
+// showed ("ends Sun 6 Dec"). If the campaign already ends on or after it - a
+// previous attempt worked but its answer was lost (1 Dec, Solar Wall Light:
+// extended on Facebook while the dialog spun on "Extending 0/1") - nothing is
+// written and success is returned. Without it a retry added N MORE days.
+async function extendCampaign(campaignId: string, rawDays: unknown, accessToken: string, dateOnly = false, rawTarget?: unknown) {
+  const target = typeof rawTarget === 'string' ? new Date(rawTarget).getTime() : Number.NaN
+  const hasTarget = Number.isFinite(target)
+  let extendDays = typeof rawDays === 'number' ? Math.trunc(rawDays) : Number.parseInt(String(rawDays), 10)
+  if (!hasTarget && (!Number.isFinite(extendDays) || extendDays < MIN_EXTEND_DAYS || extendDays > MAX_EXTEND_DAYS)) {
     return NextResponse.json(
       { error: `extendDays must be between ${MIN_EXTEND_DAYS} and ${MAX_EXTEND_DAYS}` },
       { status: 400 },
@@ -351,8 +359,30 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
   }
   // An ended campaign restarts from now; a running one keeps its own clock.
   const base = Math.max(currentEnd, now)
-  const newEnd = new Date(base + extendDays * 86_400_000)
   const daysLeft = Math.max(0, Math.ceil((currentEnd - now) / 86_400_000))
+
+  if (hasTarget) {
+    if (target > now + MAX_EXTEND_DAYS * 86_400_000 + 86_400_000) {
+      return NextResponse.json({ error: `The new end date is more than ${MAX_EXTEND_DAYS} days away` }, { status: 400 })
+    }
+    // Already there: an earlier attempt did the work. Report it, change nothing.
+    if (currentEnd >= target - 60_000) {
+      return NextResponse.json({
+        success: true,
+        alreadyExtended: true,
+        campaignId,
+        field: lifetime > 0 ? 'lifetime_budget' : 'daily_budget',
+        previous: Math.round((lifetime > 0 ? lifetime : daily) / 100),
+        next: Math.round((lifetime > 0 ? lifetime : daily) / 100),
+        added: 0,
+        extendDays: 0,
+        previousStopTime: current.stop_time,
+        newStopTime: current.stop_time,
+      })
+    }
+    extendDays = Math.max(1, Math.round((target - base) / 86_400_000))
+  }
+  const newEnd = hasTarget ? new Date(target) : new Date(base + extendDays * 86_400_000)
 
   let next: number | null = null
   let added = 0

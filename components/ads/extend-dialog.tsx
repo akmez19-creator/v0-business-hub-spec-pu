@@ -40,6 +40,7 @@ export function ExtendDialog({
   open,
   busy,
   progress,
+  status,
   onOpenChange,
   onConfirm,
 }: {
@@ -47,6 +48,8 @@ export function ExtendDialog({
   open: boolean
   busy: boolean
   progress?: { done: number; total: number } | null
+  /** What is happening right now (waiting for Facebook, retrying in Ns…). */
+  status?: string | null
   onOpenChange: (open: boolean) => void
   onConfirm: (days: number) => void
 }) {
@@ -79,7 +82,9 @@ export function ExtendDialog({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !busy && onOpenChange(v)}>
-      <DialogContent className="max-h-[92dvh] max-w-3xl overflow-y-auto">
+      {/* sm:max-w-3xl, not max-w-3xl: the base dialog's own sm:max-w-lg won at
+          every screen size and squeezed the table into a sliver. */}
+      <DialogContent className="max-h-[92dvh] w-[calc(100vw-1.5rem)] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>{single ? `Extend ${targets[0]?.name ?? ''}` : `Extend ${targets.length} ending campaigns`}</DialogTitle>
           <DialogDescription>
@@ -118,7 +123,7 @@ export function ExtendDialog({
                 className="h-8 w-20 rounded-md border border-input bg-background px-2 text-sm text-foreground"
               />
             </label>
-            <div className="rounded-lg border border-border">
+            <div className="w-fit max-w-full overflow-hidden rounded-lg border border-border">
               <Calendar
                 mode="single"
                 selected={picked}
@@ -198,6 +203,13 @@ export function ExtendDialog({
             ) : null}
           </div>
         </div>
+
+        {busy && status ? (
+          <p role="status" className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+            {status}
+          </p>
+        ) : null}
 
         <DialogFooter className="gap-2 sm:gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button>
