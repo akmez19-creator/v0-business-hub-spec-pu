@@ -333,6 +333,26 @@ export function CashCollectionPage({ userId, deliveries, contractors, availableD
   )
 }
 
+/** - / count / + for one note or coin, used when the storekeeper counts himself. */
+function DenomStepper({ denom, count, onBump, onSet, small = false }: { denom: number; count: number; onBump: (d: number, by: number) => void; onSet: (d: number, value: string) => void; small?: boolean }) {
+  return (
+    <div className="flex items-center justify-center gap-1">
+      <button type="button" onClick={() => onBump(denom, -1)} disabled={count === 0} className={cn("flex shrink-0 items-center justify-center rounded-md bg-black/25 font-black disabled:opacity-30", small ? "h-6 w-6 text-sm" : "h-7 w-7 text-base")} aria-label={`One less Rs ${denom}`}>−</button>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={0}
+        value={count === 0 ? '' : count}
+        placeholder="0"
+        onChange={(e) => onSet(denom, e.target.value)}
+        aria-label={`Number of Rs ${denom}`}
+        className={cn("min-w-0 rounded-md bg-black/20 text-center font-black outline-none placeholder:opacity-50 focus:ring-2 focus:ring-white/40 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none", small ? "h-6 w-8 text-sm" : "h-7 w-10 text-lg")}
+      />
+      <button type="button" onClick={() => onBump(denom, 1)} className={cn("flex shrink-0 items-center justify-center rounded-md bg-black/25 font-black", small ? "h-6 w-6 text-sm" : "h-7 w-7 text-base")} aria-label={`One more Rs ${denom}`}>+</button>
+    </div>
+  )
+}
+
 // Counting Sheet Component
 function CountingSheet({
   userId,
@@ -376,8 +396,22 @@ function CountingSheet({
   
   const [saving, setSaving] = useState(false)
 
-  // For storekeeper, the "counted" is what contractor counted (read-only view)
-  const counted = contractorCounted
+  // UNCOUNTED DAY (owner, 2 Dec): Kavish handed over a day's cash the contractor
+  // never counted in the app, so "To collect" was Rs 0 and Collect stayed grey -
+  // the storekeeper had no way to log money he was holding. When the contractor
+  // has not counted, the storekeeper counts it here, note by note.
+  const selfCount = !hasContractorCount
+  const [ownDenoms, setOwnDenoms] = useState<Record<number, number>>(() => Object.fromEntries(ALL_DENOMS.map((d) => [d, 0])) as Record<number, number>)
+  const bump = (d: number, by: number) => setOwnDenoms((prev) => ({ ...prev, [d]: Math.max(0, (prev[d] || 0) + by) }))
+  const setCount = (d: number, value: string) => {
+    const n = Number.parseInt(value, 10)
+    setOwnDenoms((prev) => ({ ...prev, [d]: Number.isFinite(n) && n > 0 ? Math.min(n, 9999) : 0 }))
+  }
+  const denoms = selfCount ? ownDenoms : contractorDenoms
+  const ownTotal = ALL_DENOMS.reduce((t, d) => t + d * (ownDenoms[d] || 0), 0)
+
+  // Contractor counted: his count, read-only. Not counted: the storekeeper's own count.
+  const counted = selfCount ? ownTotal : contractorCounted
   // Compare against expected amount
   const diff = counted - totalExpected
 
@@ -410,13 +444,15 @@ function CountingSheet({
 
       if (error) throw error
 
-      // Save collection session using contractor's denominations
+      // Save the collection session with the notes and coins actually counted:
+      // the contractor's, or the storekeeper's own when the contractor did not count.
       const denomsFormatted: Record<string, number> = {}
-      for (const [denom, count] of Object.entries(contractorDenoms)) {
+      for (const [denom, count] of Object.entries(denoms)) {
         denomsFormatted[`denomination_${denom}`] = count as number
       }
+      const countNote = selfCount ? 'Counted at the store by the storekeeper (the contractor had not counted)' : null
 
-      await supabase.from('cash_collection_sessions').insert({
+      const { error: sessionError } = await supabase.from('cash_collection_sessions').insert({
         contractor_id: contractor.id,
         collection_date: date,
         expected_cash: totalExpected,
@@ -425,8 +461,10 @@ function CountingSheet({
         collected_by: userId,
         status: diff === 0 ? 'matched' : diff > 0 ? 'over' : 'short',
         shortage: diff < 0 ? Math.abs(diff) : 0,
-        notes: shortageNote,
+        notes: [countNote, shortageNote].filter(Boolean).join(' | ') || null,
       })
+      // The cash is already marked collected above; a failed record is reported, not undone.
+      if (sessionError) console.error('Cash count record not saved:', sessionError.message)
 
       onSuccess()
     } catch (err) {
@@ -489,7 +527,16 @@ function CountingSheet({
         </Card>
       )}
 
-      {/* Status Card - Read Only View */}
+      {selfCount && (
+        <Card className="border border-amber-500/50 bg-amber-500/10">
+          <CardContent className="py-3 px-4">
+            <p className="text-xs font-semibold text-amber-500">Not counted by the contractor - count it here</p>
+            <p className="text-[11px] text-muted-foreground">Enter how many of each note and coin you received. Expected for this day: {fmtRs(totalExpected)}.</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Status Card */}
       <Card className={cn(
         "border-2",
         diff === 0 ? "border-emerald-500" : diff > 0 ? "border-blue-500" : "border-amber-500"
@@ -535,7 +582,7 @@ function CountingSheet({
           {/* Notes Grid - High Value */}
           <div className="grid grid-cols-4 gap-2 mb-2">
             {NOTES_HIGH.map(d => {
-              const count = contractorDenoms[d] || 0
+              const count = denoms[d] || 0
               const hasCount = count > 0
               return (
                 <div key={d} className={cn(
@@ -543,12 +590,12 @@ function CountingSheet({
                   "bg-gradient-to-br border",
                   DENOM_COLORS[d].bg,
                   DENOM_COLORS[d].text,
-                  hasCount ? "border-white/30 shadow-lg" : "border-white/10 opacity-40"
+                  hasCount ? "border-white/30 shadow-lg" : selfCount ? "border-white/20" : "border-white/10 opacity-40"
                 )}>
                   <p className="text-[10px] font-medium opacity-70 mb-0.5">
                     {d >= 1000 ? `Rs ${d/1000}K` : `Rs ${d}`}
                   </p>
-                  <p className="text-2xl font-black">{count}</p>
+                  {selfCount ? <DenomStepper denom={d} count={count} onBump={bump} onSet={setCount} /> : <p className="text-2xl font-black">{count}</p>}
                   {hasCount && (
                     <p className="text-[9px] opacity-60 mt-0.5">= {fmtRs(d * count)}</p>
                   )}
@@ -560,7 +607,7 @@ function CountingSheet({
           {/* Notes Grid - Low Value */}
           <div className="grid grid-cols-3 gap-2">
             {NOTES_LOW.map(d => {
-              const count = contractorDenoms[d] || 0
+              const count = denoms[d] || 0
               const hasCount = count > 0
               return (
                 <div key={d} className={cn(
@@ -568,10 +615,10 @@ function CountingSheet({
                   "bg-gradient-to-br border",
                   DENOM_COLORS[d].bg,
                   DENOM_COLORS[d].text,
-                  hasCount ? "border-white/30 shadow-lg" : "border-white/10 opacity-40"
+                  hasCount ? "border-white/30 shadow-lg" : selfCount ? "border-white/20" : "border-white/10 opacity-40"
                 )}>
                   <p className="text-[10px] font-medium opacity-70 mb-0.5">Rs {d}</p>
-                  <p className="text-2xl font-black">{count}</p>
+                  {selfCount ? <DenomStepper denom={d} count={count} onBump={bump} onSet={setCount} /> : <p className="text-2xl font-black">{count}</p>}
                   {hasCount && (
                     <p className="text-[9px] opacity-60 mt-0.5">= {fmtRs(d * count)}</p>
                   )}
@@ -595,18 +642,19 @@ function CountingSheet({
           
           <div className="grid grid-cols-4 gap-2">
             {COINS.map(d => {
-              const count = contractorDenoms[d] || 0
+              const count = denoms[d] || 0
               const hasCount = count > 0
               return (
                 <div key={d} className={cn(
-                  "relative rounded-full aspect-square flex flex-col items-center justify-center transition-all",
+                  "relative flex flex-col items-center justify-center transition-all",
+                  selfCount ? "rounded-xl p-2" : "rounded-full aspect-square",
                   "bg-gradient-to-br border",
                   DENOM_COLORS[d].bg,
                   DENOM_COLORS[d].text,
-                  hasCount ? "border-white/30 shadow-lg" : "border-white/10 opacity-40"
+                  hasCount ? "border-white/30 shadow-lg" : selfCount ? "border-white/20" : "border-white/10 opacity-40"
                 )}>
                   <p className="text-[9px] font-medium opacity-70">Rs {d}</p>
-                  <p className="text-xl font-black">{count}</p>
+                  {selfCount ? <DenomStepper denom={d} count={count} onBump={bump} onSet={setCount} small /> : <p className="text-xl font-black">{count}</p>}
                 </div>
               )
             })}
