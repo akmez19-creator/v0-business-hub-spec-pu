@@ -3176,6 +3176,13 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
                         className="btn-holo flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-500/10 text-purple-400 text-[9px] font-bold border border-purple-400/15 shrink-0">
                         <Package className="w-3 h-3" /> Modify
                       </button>
+                      {/* 3D Drive from here (owner, 2 Dec: the button only lived on the panel
+                          before "Start Route", so a rider already navigating never saw it) */}
+                      <button onClick={() => setDrive3d(true)}
+                        className="btn-holo flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500 text-slate-950 text-[9px] font-black border border-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.45)] shrink-0"
+                        aria-label="Open 3D Drive">
+                        <Navigation className="w-3 h-3" /> 3D
+                      </button>
                       <button onClick={() => { stopNavigation(); if (multiStopNav) { setMultiStopNav(false); setOptimizedStops([]); setCurrentStopIdx(0); setActiveRegion(null); const map = mapRef.current; if (map) { ['opt-route-casing','opt-route-line','opt-route-core'].forEach(l => { try { if (map.getLayer(l)) map.removeLayer(l) } catch {} }); try { if (map.getSource('opt-route')) map.removeSource('opt-route') } catch {} } } }}
                         className="btn-holo flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-white/[0.03] text-white/40 text-[9px] font-bold border border-white/[0.06] hover:text-red-400">
                         <X className="w-3 h-3" /> Exit
@@ -3496,18 +3503,37 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
         </div>
       )}
 
-      {drive3d && optimizedStops.length > 0 && (
+      {drive3d && (() => {
+        // Already navigating: the rest of the round from the current stop, or the
+        // single client. Otherwise the whole optimised order.
+        const pins = navigating
+          ? (multiStopNav ? optimizedStops.slice(currentStopIdx).map((s) => s.pin) : navTarget ? [navTarget] : [])
+          : optimizedStops.map((s) => s.pin)
+        return pins.length > 0
+      })() && (
         <Drive3D
-          stops={optimizedStops.map((s) => {
+          stops={(navigating
+            ? (multiStopNav ? optimizedStops.slice(currentStopIdx).map((s) => s.pin) : navTarget ? [navTarget] : [])
+            : optimizedStops.map((s) => s.pin)
+          ).map((p) => {
             // Live pin, so a stop recorded on the normal map shows as done here
-            const live = allPins.find((p) => p.id === s.pin.id) ?? s.pin
+            const live = allPins.find((x) => x.id === p.id) ?? p
             const o = REGION_OVERRIDES[live.locality ?? '']
             return { id: live.id, name: live.customerName, lat: o ? o.lat : live.lat, lng: o ? o.lng : live.lng, amount: live.amount, locality: live.locality, status: live.status }
           })}
           mapboxToken={mapboxToken}
           onArrive={(id) => {
-            // Back to the normal map, with the client's card open to record the delivery
             setDrive3d(false)
+            if (navigating) {
+              // Back to the navigation card for that client, to record the delivery
+              const idx = optimizedStops.findIndex((s) => s.pin.id === id)
+              if (multiStopNav && idx >= 0 && idx !== currentStopIdx) {
+                setCurrentStopIdx(idx)
+                startNavigationRef.current(optimizedStops[idx].pin)
+              }
+              return
+            }
+            // Back to the normal map, with the client's card open to record the delivery
             const pin = allPins.find((p) => p.id === id)
             if (pin) setSelectedPin(pin)
           }}
