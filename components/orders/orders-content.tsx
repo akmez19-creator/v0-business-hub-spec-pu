@@ -640,9 +640,11 @@ export function OrdersContent({
   }
 
   function handleProofFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setProofFile(file)
+  const file = e.target.files?.[0]
+  // Reset so choosing the same screenshot again still fires a change.
+  e.target.value = ''
+  if (!file) return
+  setProofFile(file)
     const url = URL.createObjectURL(file)
     setProofPreview(url)
   }
@@ -2256,12 +2258,13 @@ export function OrdersContent({
                   <Camera className="w-10 h-10 text-primary" />
                   <span className="text-sm font-medium text-primary">Take Photo or Upload Screenshot</span>
                   <span className="text-xs text-muted-foreground">Tap to open camera or select image</span>
+                  {/* No `capture` (it hides the gallery on a phone) and no `hidden`
+                      (a display:none file input does not open from a label on mobile). */}
                   <input
                     type="file"
                     accept="image/*"
-                    capture="environment"
                     onChange={handleProofFileChange}
-                    className="hidden"
+                    className="sr-only"
                   />
                 </label>
               )}
