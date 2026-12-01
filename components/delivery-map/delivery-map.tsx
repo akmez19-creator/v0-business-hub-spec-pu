@@ -18,6 +18,7 @@ import { ModifyOrderSheet } from './modify-order-sheet'
 import { CmsReasonPopup } from './cms-reason-popup'
 import { NwdReasonPopup } from './nwd-reason-popup'
 import { Drive3D } from './drive-3d'
+import { MapAi } from './map-ai'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 
@@ -2608,6 +2609,31 @@ router.refresh()
           <div style={{ width: '3px', height: '30px', background: 'linear-gradient(180deg, #f59e0b, transparent)', marginTop: '-4px' }} />
           <div style={{ width: '14px', height: '14px', borderRadius: '50%', background: 'rgba(245,158,11,0.4)', border: '2px solid #f59e0b', animation: 'pulse 1.5s infinite' }} />
         </div>
+      )}
+
+      {/* Map AI: small red button on the left, reads the round's notes and data */}
+      {!navigating && !drive3d && (
+        <MapAi
+          pins={allPins.map((p) => ({
+            id: p.id,
+            name: p.customerName,
+            locality: p.locality,
+            status: p.status,
+            amount: p.amount,
+            qty: p.qty,
+            products: p.products,
+            notes: p.deliveryNotes ?? null,
+            address: p.addressDetail ?? null,
+            remark: p.riderRemarks ?? null,
+            priority: p.riderPriority ?? null,
+            pin: p.source,
+            lat: p.lat,
+            lng: p.lng,
+            phone: Boolean(p.contact1),
+            salesType: p.salesType ?? null,
+          }))}
+          position={driverLocation}
+        />
       )}
 
       {/* Mini-map radar */}
