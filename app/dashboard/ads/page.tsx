@@ -19,6 +19,9 @@ import {
 } from '@/components/ui/popover'
 import { Calendar } from '@/components/ui/calendar'
 import { TvDashboard } from '@/components/ads/tv-dashboard'
+import { useCampaignExtender } from '@/components/ads/use-campaign-extender'
+import { type ExtendTarget } from '@/components/ads/extend-dialog'
+import { MIN_EXTEND_DAYS } from '@/lib/ads/extension-plan'
 import { AdAttributionPanel } from '@/components/ads/ad-attribution-panel'
 import { AdvertisedPriceList, type AdvertisedProduct } from '@/components/ads/advertised-price-list'
 import { costPerResultRs, RESULT_LABEL, type ResultKind } from '@/lib/ads-conversions'
@@ -940,6 +943,68 @@ function AdsManagerContent() {
   const inAccountFilter = (c: Campaign) =>
     accountFilter.length === 0 || accountFilter.includes(c.accountId || '')
   const accountFiltered = campaigns.filter(inAccountFilter)
+  // EXTEND from the dashboard (owner, 2 Dec): the same dialog and rules as the
+  // TV wall (components/ads/use-campaign-extender.tsx). Each campaign row gets
+  // a tick box and +4D; ticking several shows an "Extend selected" bar.
+  const [extendStops, setExtendStops] = useState<Record<string, string>>({})
+  const [extendNotes, setExtendNotes] = useState<Record<string, string>>({})
+  const [extendPicked, setExtendPicked] = useState<Set<string>>(new Set())
+  const extendTargetOf = (c: Campaign): ExtendTarget | null => {
+    const stopTime = extendStops[c.id] ?? c.stop_time
+    const lifetime = Number.parseInt(c.lifetime_budget || '0', 10) || 0
+    if (!stopTime || lifetime <= 0) return null
+    return { id: c.id, name: c.name, stopTime, lifetime, remaining: Number.parseInt(c.budget_remaining || '0', 10) || 0 }
+  }
+  const extendCandidates = campaigns
+    .filter((c) => c.status === 'ACTIVE')
+    .map(extendTargetOf)
+    .filter((t): t is ExtendTarget => t !== null)
+  const extender = useCampaignExtender({
+    candidates: extendCandidates,
+    onExtended: (id, r) => {
+      setExtendNotes((m) => ({ ...m, [id]: r.note }))
+      const stop = r.newStopTime
+      if (stop) setExtendStops((m) => ({ ...m, [id]: stop }))
+    },
+  })
+  const toggleExtendPick = (id: string) => setExtendPicked((prev) => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  const renderExtendControls = (campaign: Campaign) => {
+    const target = extendTargetOf(campaign)
+    if (!target) return null
+    const picked = extendPicked.has(campaign.id)
+    return (
+      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+        <label className="inline-flex cursor-pointer items-center gap-1 text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={picked}
+            onChange={() => toggleExtendPick(campaign.id)}
+            className="h-3.5 w-3.5 accent-violet-500"
+            aria-label={`Select ${campaign.name} to extend`}
+          />
+          Select
+        </label>
+        <button
+          type="button"
+          disabled={extender.busy}
+          onClick={() => extender.openFor([campaign.id], [target])}
+          className="rounded bg-violet-500/15 px-1.5 py-0.5 font-bold text-violet-500 transition-colors hover:bg-violet-500/25 disabled:opacity-50"
+          title="Extend the end date: choose the days, add budget or keep it"
+        >
+          {extender.busyId === campaign.id ? '\u2026' : `+${MIN_EXTEND_DAYS}D`}
+        </button>
+        {extendNotes[campaign.id] && (
+          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-medium text-emerald-600 dark:text-emerald-400">{extendNotes[campaign.id]}</span>
+        )}
+      </div>
+    )
+  }
+
   const filteredCampaigns = showTodayOnly
     ? accountFiltered.filter(c => parseFloat(c.spend || '0') > 0 || c.status === 'ACTIVE')
     : accountFiltered
@@ -1973,6 +2038,7 @@ function AdsManagerContent() {
                                     {campaign.objective?.replace(/_/g, ' ')}
                                   </p>
                                   {renderCampaignBudget(campaign)}
+                                  {renderExtendControls(campaign)}
                                   {renderLastEdit(campaign)}
                                   {renderAdIds(campaign)}
                                 </div>
@@ -2041,6 +2107,7 @@ function AdsManagerContent() {
                           {campaign.objective?.replace(/_/g, ' ')}
                         </p>
                         {renderCampaignBudget(campaign)}
+                        {renderExtendControls(campaign)}
                         {renderLastEdit(campaign)}
                         {renderAdIds(campaign)}
                       </div>
@@ -2108,6 +2175,26 @@ function AdsManagerContent() {
           )}
         </CardContent>
       </Card>
+
+      {/* Several campaigns ticked: extend them together in the same dialog */}
+      {extendPicked.size > 0 && (
+        <div className="sticky bottom-4 z-30 mx-auto flex w-fit items-center gap-3 rounded-xl border border-violet-500/40 bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur">
+          <span className="text-sm font-semibold">{extendPicked.size} selected</span>
+          <Button
+            size="sm"
+            disabled={extender.busy}
+            onClick={() => {
+              const extra = campaigns.filter((c) => extendPicked.has(c.id)).map(extendTargetOf).filter((t): t is ExtendTarget => t !== null)
+              extender.openFor([...extendPicked], extra)
+            }}
+            className="bg-violet-600 text-white hover:bg-violet-500"
+          >
+            Extend selected
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setExtendPicked(new Set())}>Clear</Button>
+        </div>
+      )}
+      {extender.dialog}
       
       {/* Link Product Dialog */}
       <Dialog open={linkDialogOpen} onOpenChange={setLinkDialogOpen}>

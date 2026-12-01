@@ -8,7 +8,8 @@ import { costPerResultRs, RESULT_LABEL, type ResultKind } from '@/lib/ads-conver
 import { TvRulesCat } from '@/components/ads/tv-rules-cat'
 import { TvPeriodPicker } from '@/components/ads/tv-period-picker'
 import { TvPurchaseTests } from '@/components/ads/tv-purchase-tests'
-import { ExtendDialog, type ExtendTarget } from '@/components/ads/extend-dialog'
+import { type ExtendTarget } from '@/components/ads/extend-dialog'
+import { useCampaignExtender } from '@/components/ads/use-campaign-extender'
 import { MIN_EXTEND_DAYS, planExtension } from '@/lib/ads/extension-plan'
 import { ProductThumb } from '@/components/ui/product-thumb'
 import { type TvPeriod, periodLabel, periodPhrase } from '@/lib/ads/tv-period'
@@ -522,108 +523,30 @@ export function TvDashboard({
   const withLiveStop = (c: TvCampaign): TvCampaign =>
     stopTimeOverrides[c.id] ? { ...c, stop_time: stopTimeOverrides[c.id] } : c
 
-  // One extension request = exactly what the row's +4D sends. On failure the
-  // server says whether the budget already went up (then the only safe retry
-  // is `dateOnly` - a second plain attempt would fund the days twice) and
-  // whether Facebook merely throttled us (then waiting is enough).
-  // `lost` = no readable answer (timeout, dropped connection, server cut off):
-  // the change may or may not have happened, so the retry must not raise the
-  // budget again - it re-asks with dateOnly + the same target end date, which
-  // the server answers "already extended" when the first try did the work.
-  type ExtendFailure = { error: string; budgetRaised: boolean; rateLimited: boolean; lost: boolean }
-  const requestExtend = async (
-    c: TvCampaign,
-    extraDays: number,
-    targetEnd: string,
-    dateOnly = false,
-    keepBudget = false,
-  ): Promise<ExtendFailure | null> => {
-    try {
-      const res = await fetch('/api/facebook-ads/budget', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ campaignId: c.id, extendDays: extraDays, targetEnd, dateOnly, keepBudget }),
-        signal: AbortSignal.timeout(75_000),
-      })
-      const json = await res.json().catch(() => null)
-      if (!json) return { error: `Facebook took too long to answer (HTTP ${res.status})`, budgetRaised: false, rateLimited: false, lost: true }
-      if (!res.ok || !json.success) {
-        return {
-          error: json.error || 'Facebook rejected the budget change',
-          budgetRaised: json.budgetRaised === true || dateOnly,
-          rateLimited: json.rateLimited === true,
-          lost: false,
-        }
-      }
-      const ends = json.newStopTime
-        ? new Date(json.newStopTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-        : null
-      setBoostedNotes((m) => ({
-        ...m,
-        [c.id]: json.alreadyExtended
-          ? `Already extended${ends ? ` \u00b7 ends ${ends}` : ''}`
-          : `+${json.extendDays ?? extraDays}d \u2192 Rs ${json.next.toLocaleString()}${ends ? ` \u00b7 ends ${ends}` : ''}`,
-      }))
-      if (json.newStopTime) setStopTimeOverrides((m) => ({ ...m, [c.id]: json.newStopTime }))
-      return null
-    } catch {
-      return { error: 'No answer from Facebook (connection or timeout)', budgetRaised: false, rateLimited: false, lost: true }
-    }
-  }
-
-  // What the dialog shows while a campaign is being extended.
-  const [extendStatus, setExtendStatus] = useState<string | null>(null)
-
-  // Throttled, half-done or unanswered attempts are retried with the SAME
-  // target end date, so a retry can never add days twice. At most 3 tries and
-  // about 1 minute of waiting, then a clear error instead of an endless spinner.
-  const extendWithRetry = async (c: TvCampaign, extraDays: number, targetEnd: string, keepBudget = false): Promise<string | null> => {
-    let dateOnly = false
-    let failure: ExtendFailure | null = null
-    const waits = [10_000, 25_000]
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (attempt > 0) {
-        const wait = waits[attempt - 1]
-        for (let left = Math.round(wait / 1000); left > 0; left -= 1) {
-          setExtendStatus(`${failure?.rateLimited ? 'Facebook is busy' : 'No answer yet'} - checking again in ${left}s (try ${attempt + 1} of 3)`)
-          await new Promise((r) => setTimeout(r, 1000))
-        }
-      }
-      setExtendStatus(attempt === 0 ? `${c.name}: ${keepBudget ? 'moving the end date on Facebook…' : 'raising the budget, then moving the end date on Facebook…'}` : `${c.name}: checking Facebook again (try ${attempt + 1} of 3)…`)
-      failure = await requestExtend(c, extraDays, targetEnd, dateOnly, keepBudget)
-      if (!failure) { setExtendStatus(null); return null }
-      if (failure.budgetRaised || failure.lost) dateOnly = true
-      if (!failure.rateLimited && !failure.budgetRaised && !failure.lost) break
-    }
-    setExtendStatus(null)
-    return failure ? failure.error : null
-  }
-
-  /** The end date the dialog promised for this campaign. */
-  const targetEndFor = (c: TvCampaign, extraDays: number) => {
-    const lifetime = Number.parseInt(c.lifetime_budget || '0', 10) || 0
-    const remaining = Number.parseInt(c.budget_remaining || '0', 10) || 0
-    const plan = c.stop_time ? planExtension({ lifetime, remaining, stopTime: c.stop_time, extraDays }) : null
-    if (plan) return plan.newEnd
-    const end = c.stop_time ? new Date(c.stop_time).getTime() : Date.now()
-    return new Date(Math.max(Number.isNaN(end) ? Date.now() : end, Date.now()) + extraDays * 86_400_000).toISOString()
-  }
-
-  // The extend dialog: opens with the row's campaign (+4D) or the ending batch
-  // ticked; every running campaign with an end date can be ticked as well.
-  const [extendTargets, setExtendTargets] = useState<TvCampaign[] | null>(null)
-  const extendableCampaigns = groups.flatMap((g) =>
-    g.campaigns.filter((c) => {
-      const status = statusOverrides[c.id] ?? c.status
-      return status === 'ACTIVE' && Boolean(stopTimeOf(c)) && (Number.parseInt(c.lifetime_budget || '0', 10) || 0) > 0
-    }).map(withLiveStop),
-  )
+  // Extending lives in a shared hook (components/ads/use-campaign-extender.tsx)
+  // so the TV wall and the Ads dashboard do exactly the same thing: tick several
+  // campaigns, add budget or keep it, safe retries with a target end date.
   const toExtendTarget = (c: TvCampaign): ExtendTarget => ({
     id: c.id,
     name: c.name,
     stopTime: c.stop_time ?? '',
     lifetime: Number.parseInt(c.lifetime_budget || '0', 10) || 0,
     remaining: Number.parseInt(c.budget_remaining || '0', 10) || 0,
+  })
+  // Every running lifetime campaign with an end date can be ticked in the dialog.
+  const extendableCampaigns = groups.flatMap((g) =>
+    g.campaigns.filter((c) => {
+      const status = statusOverrides[c.id] ?? c.status
+      return status === 'ACTIVE' && Boolean(stopTimeOf(c)) && (Number.parseInt(c.lifetime_budget || '0', 10) || 0) > 0
+    }).map(withLiveStop),
+  )
+  const extender = useCampaignExtender({
+    candidates: extendableCampaigns.map(toExtendTarget),
+    onExtended: (id, r) => {
+      setBoostedNotes((m) => ({ ...m, [id]: r.note }))
+      const stop = r.newStopTime
+      if (stop) setStopTimeOverrides((m) => ({ ...m, [id]: stop }))
+    },
   })
 
   const extendCampaign = (c0: TvCampaign) => {
@@ -632,14 +555,11 @@ export function TvDashboard({
       alert('This campaign has no end date - nothing to extend')
       return
     }
-    setExtendTargets([c])
+    extender.openFor([c.id], [toExtendTarget(c)])
   }
 
   // EXTEND ALL ENDING: every running lifetime campaign on the wall with 2 days
-  // or less left, in one go - the owner extends in batches to one date, so
-  // 45 campaigns ending the same night is the normal case, not the exception.
-  // Same route, one campaign at a time (budget first, then the ad sets), so
-  // a refusal on one never blocks the others; failures are listed at the end.
+  // or less left, ticked in one go - the owner extends in batches to one date.
   const endingCampaigns = groups.flatMap((g) =>
     g.campaigns.filter((c) => {
       const status = statusOverrides[c.id] ?? c.status
@@ -649,53 +569,11 @@ export function TvDashboard({
       return left !== null && left <= 2
     }),
   )
-  const [bulkExtend, setBulkExtend] = useState<{ done: number; total: number } | null>(null)
 
   const extendAllEnding = () => {
-    const targets = endingCampaigns.map(withLiveStop)
-    if (targets.length === 0) return
-    setExtendTargets(targets)
-  }
-
-  const runExtend = async (ids: string[], extraDays: number, addBudget: boolean) => {
-    const byId = new Map([...extendableCampaigns, ...(extendTargets ?? [])].map((c) => [c.id, c]))
-    const targets = ids.map((id) => byId.get(id)).filter((c): c is TvCampaign => Boolean(c))
-    const keepBudget = !addBudget
-    if (targets.length === 0) return
-    if (targets.length === 1) {
-      const c = targets[0]
-      setBoostingKey(`${c.id}:extend`)
-      setBulkExtend({ done: 0, total: 1 })
-      const error = await extendWithRetry(c, extraDays, targetEndFor(c, extraDays), keepBudget)
-      setBoostingKey(null)
-      setBulkExtend(null)
-      setExtendTargets(null)
-      if (error) alert(error)
-      return
-    }
-    setBulkExtend({ done: 0, total: targets.length })
-    // Fixed now, from the dates the dialog showed: later refreshes of the wall
-    // must not move the goalposts mid-batch.
-    const targetEnds = new Map(targets.map((c) => [c.id, targetEndFor(c, extraDays)]))
-    const failures: string[] = []
-    for (let i = 0; i < targets.length; i += 1) {
-      const c = targets[i]
-      // Breathing room between campaigns: 33 back-to-back on 15 Oct tripped
-      // Facebook's write throttle after the very first one
-      if (i > 0) await new Promise((r) => setTimeout(r, 4_000))
-      setBoostingKey(`${c.id}:extend`)
-      const error = await extendWithRetry(c, extraDays, targetEnds.get(c.id)!, keepBudget)
-      if (error) failures.push(`${c.name}: ${error}`)
-      setBulkExtend({ done: i + 1, total: targets.length })
-    }
-    setBoostingKey(null)
-    setBulkExtend(null)
-    setExtendTargets(null)
-    if (failures.length > 0) {
-      alert(
-        `${targets.length - failures.length}/${targets.length} extended.\n\nNot extended:\n${failures.join('\n')}`,
-      )
-    }
+    const ids = endingCampaigns.map((c) => c.id)
+    if (ids.length === 0) return
+    extender.openFor(ids)
   }
 
   // The animated cat mascot, present by default on the wall (toggleable
@@ -1242,6 +1120,24 @@ export function TvDashboard({
                         </span>
                       )
                     })()}
+                    {/* Extend: ALWAYS shown on a lifetime campaign with an end
+                        date (owner, 2 Dec) - it used to disappear behind the
+                        result note after any boost or extension. Opens the
+                        dialog with this campaign ticked; tick more there. */}
+                    {daysUntilEnd(stopTimeOf(c)) !== null && (Number.parseInt(c.lifetime_budget || '0', 10) || 0) > 0 && (
+                      <button
+                        type="button"
+                        disabled={extender.busy || boostingKey !== null}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          extendCampaign(c)
+                        }}
+                        className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-violet-400 transition-colors hover:bg-violet-500/30 disabled:opacity-50"
+                        title="Extend the end date: choose the days, add budget or keep it, tick more campaigns"
+                      >
+                        {extender.busyId === c.id ? '\u2026' : `+${MIN_EXTEND_DAYS}D`}
+                      </button>
+                    )}
                     {/* Budget boost: add 20% / 50% of the remaining budget.
                         Shows the applied result inline once done. */}
                     {boostedNotes[c.id] ? (
@@ -1271,23 +1167,6 @@ export function TvDashboard({
                             </span>
                           )
                         })()}
-                        {/* Extend the end date (min 4 days) and fund the extra
-                            days at the current daily pace. Lifetime campaigns
-                            with an end date only. */}
-                        {daysUntilEnd(c.stop_time) !== null && (Number.parseInt(c.lifetime_budget || '0', 10) || 0) > 0 && (
-                          <button
-                            type="button"
-                            disabled={boostingKey !== null}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              extendCampaign(c)
-                            }}
-                            className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-violet-400 transition-colors hover:bg-violet-500/30 disabled:opacity-50"
-                            title={`Extend the end date by ${MIN_EXTEND_DAYS}+ days and grow the budget by the same days at the current daily pace`}
-                          >
-                            {boostingKey === `${c.id}:extend` ? '\u2026' : `+${MIN_EXTEND_DAYS}D`}
-                          </button>
-                        )}
                         {([20, 50] as const).map((pct) => (
                           <button
                             key={pct}
@@ -2070,15 +1949,15 @@ export function TvDashboard({
           {endingCampaigns.length > 0 && (
             <button
               type="button"
-              disabled={bulkExtend !== null || boostingKey !== null}
+              disabled={extender.busy || boostingKey !== null}
               onClick={extendAllEnding}
               className="flex h-9 items-center gap-1.5 rounded-lg bg-red-600 px-3 text-xs font-black uppercase tracking-wide text-white shadow-[0_0_14px_rgba(220,38,38,0.6)] transition-colors hover:bg-red-500 disabled:cursor-wait disabled:opacity-70"
-              title={`Extend every running campaign on the wall that ends within 2 days (${endingCampaigns.length}) by ${MIN_EXTEND_DAYS}+ days, each funded at its own daily pace`}
+              title={`Extend every running campaign on the wall that ends within 2 days (${endingCampaigns.length}) - tick or untick campaigns, add budget or keep it`}
             >
-              {bulkExtend ? (
+              {extender.busy ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Extending {bulkExtend.done}/{bulkExtend.total}
+                  Extending…
                 </>
               ) : (
                 <>
@@ -2209,19 +2088,7 @@ export function TvDashboard({
         />
       )}
 
-      {extendTargets && (
-        <ExtendDialog
-          key={extendTargets.map((c) => c.id).join(',')}
-          candidates={[...new Map([...extendTargets, ...extendableCampaigns].map((c) => [c.id, c])).values()].map(toExtendTarget)}
-          initialSelected={extendTargets.map((c) => c.id)}
-          open
-          busy={bulkExtend !== null}
-          progress={bulkExtend}
-          status={extendStatus}
-          onOpenChange={(v) => { if (!v) setExtendTargets(null) }}
-          onConfirm={(days, ids, addBudget) => void runExtend(ids, days, addBudget)}
-        />
-      )}
+      {extender.dialog}
 
       {/* Band 3: cost-per-client zones, pages and booked revenue. Three
           segmented groups on one quiet line; the zone colours are the only
