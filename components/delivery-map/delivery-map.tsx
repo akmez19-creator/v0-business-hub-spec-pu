@@ -4567,18 +4567,21 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
                   <Camera className="w-10 h-10 text-orange-400" />
                   <span className="text-sm font-medium text-orange-400">Take Photo or Upload Screenshot</span>
                   <span className="text-xs text-white/30">Tap to open camera or select image</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0]
-                      if (!file) return
-                      setMapProofFile(file)
-                      setMapProofPreview(URL.createObjectURL(file))
-                    }}
-                    className="hidden"
-                  />
+  {/* No `capture`: on a phone it jumps straight to the camera and hides the
+      gallery, so a Juice screenshot could never be chosen. No `hidden` either:
+      a display:none file input inside a label does not open on mobile. */}
+  <input
+  type="file"
+  accept="image/*"
+  onChange={(e) => {
+  const file = e.target.files?.[0]
+  e.target.value = ''
+  if (!file) return
+  setMapProofFile(file)
+  setMapProofPreview(URL.createObjectURL(file))
+  }}
+  className="sr-only"
+  />
                 </label>
               )}
               <button
