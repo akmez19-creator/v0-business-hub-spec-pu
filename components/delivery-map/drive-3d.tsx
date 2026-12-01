@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, ArrowUp, ArrowUpLeft, ArrowUpRight, CornerUpLeft, CornerUpRight, Crosshair, Flag, Loader2, Map as MapIcon, RotateCcw, Volume2, VolumeX, X } from 'lucide-react'
 
 /**
@@ -394,9 +395,17 @@ export function Drive3D({
   const eta = route && leg ? Date.now() + (route.duration - leg.duration * (1 - legShare)) * 1000 : null
   const collected = stops.filter((s) => s.status === 'delivered').reduce((sum, s) => sum + (s.amount || 0), 0)
 
-  return (
-    <div className="fixed inset-0 z-[80] bg-black text-white">
-      <div ref={containerRef} className="absolute inset-0" />
+  // Portal to <body>: inside the map page a parent stacking context let the
+  // rider filter ("All (52)") sit on top of the 3D screen.
+  if (typeof document === 'undefined') return null
+  return createPortal(
+    <div className="fixed inset-0 z-[9999] bg-black text-white">
+      {/* The map goes in a wrapper: mapbox-gl.css sets `.mapboxgl-map
+          { position: relative }`, which beat `absolute inset-0` on the
+          container itself and left the map 0 px tall - a black screen (2 Dec). */}
+      <div className="absolute inset-0">
+        <div ref={containerRef} className="h-full w-full" />
+      </div>
 
       {/* Next turn */}
       <div className="pointer-events-none absolute inset-x-3 top-3 flex flex-col gap-2">
@@ -484,6 +493,7 @@ export function Drive3D({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
