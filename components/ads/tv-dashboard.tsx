@@ -8,6 +8,8 @@ import { costPerResultRs, RESULT_LABEL, type ResultKind } from '@/lib/ads-conver
 import { TvRulesCat } from '@/components/ads/tv-rules-cat'
 import { TvPeriodPicker } from '@/components/ads/tv-period-picker'
 import { TvPurchaseTests } from '@/components/ads/tv-purchase-tests'
+import { ExtendDialog, type ExtendTarget } from '@/components/ads/extend-dialog'
+import { MIN_EXTEND_DAYS, planExtension } from '@/lib/ads/extension-plan'
 import { ProductThumb } from '@/components/ui/product-thumb'
 import { type TvPeriod, periodLabel, periodPhrase } from '@/lib/ads/tv-period'
 
@@ -55,19 +57,16 @@ export function daysUntilEnd(stopTime: string | null | undefined, now = Date.now
   return Math.max(0, Math.ceil((end - now) / 86_400_000))
 }
 
-// Extension preview, the same arithmetic the server applies: the remaining
-// budget spread over the days left is the campaign's daily pace, and every
-// extra day adds one more day at that pace. A campaign already past its end
-// has no pace left, so it falls back to its lifetime average. USD minor units.
-export const MIN_EXTEND_DAYS = 4
+// Extension preview: exactly the server's rule (lib/ads/extension-plan.ts) -
+// the extra days are funded at remaining / days left, but never under $1/day.
+export { MIN_EXTEND_DAYS } from '@/lib/ads/extension-plan'
 export function extensionPreview(c: TvCampaign, extraDays: number, now = Date.now()) {
   const lifetime = Number.parseInt(c.lifetime_budget || '0', 10) || 0
   const remaining = Number.parseInt(c.budget_remaining || '0', 10) || 0
-  const left = daysUntilEnd(c.stop_time, now)
-  if (lifetime <= 0 || left === null) return null
-  const pace = left > 0 && remaining > 0 ? remaining / left : lifetime / Math.max(1, left)
-  const added = Math.round(pace * extraDays)
-  return { lifetime, remaining, left, pace, added, next: lifetime + added }
+  if (!c.stop_time) return null
+  const plan = planExtension({ lifetime, remaining, stopTime: c.stop_time, extraDays, now })
+  if (!plan) return null
+  return { lifetime, remaining, left: plan.daysLeft, pace: plan.perDay, added: plan.added, next: plan.next }
 }
 
 // Money booked against one ad id (order value - nothing here is paid yet)
@@ -576,32 +575,23 @@ export function TvDashboard({
     return failure ? failure.error : null
   }
 
-  const extendCampaign = async (c0: TvCampaign) => {
+  // The extend dialog: one campaign (row's +4D) or the whole ending batch.
+  const [extendTargets, setExtendTargets] = useState<TvCampaign[] | null>(null)
+  const toExtendTarget = (c: TvCampaign): ExtendTarget => ({
+    id: c.id,
+    name: c.name,
+    stopTime: c.stop_time ?? '',
+    lifetime: Number.parseInt(c.lifetime_budget || '0', 10) || 0,
+    remaining: Number.parseInt(c.budget_remaining || '0', 10) || 0,
+  })
+
+  const extendCampaign = (c0: TvCampaign) => {
     const c = withLiveStop(c0)
-    const left = daysUntilEnd(c.stop_time)
-    const answer = window.prompt(
-      `Extend "${c.name}" by how many days? (minimum ${MIN_EXTEND_DAYS})` +
-        (left !== null ? `\nCurrently ends in ${left} day${left !== 1 ? 's' : ''}.` : ''),
-      String(MIN_EXTEND_DAYS),
-    )
-    if (answer === null) return
-    const extraDays = Number.parseInt(answer.trim(), 10)
-    if (!Number.isFinite(extraDays) || extraDays < MIN_EXTEND_DAYS) {
-      alert(`Enter at least ${MIN_EXTEND_DAYS} days`)
+    if (!c.stop_time) {
+      alert('This campaign has no end date - nothing to extend')
       return
     }
-    const preview = extensionPreview(c, extraDays)
-    const toRs = (minor: number) => formatRs((minor / 100) * USD_TO_RS)
-    const summary = preview
-      ? `Remaining ${toRs(preview.remaining)} over ${preview.left} day${preview.left !== 1 ? 's' : ''} = ${toRs(preview.pace)}/day.\n` +
-        `+${extraDays} days adds ${toRs(preview.added)} \u2192 new budget ${toRs(preview.next)}.`
-      : `Budget grows at the campaign's daily pace for ${extraDays} more days.`
-    if (!window.confirm(`Extend "${c.name}" by ${extraDays} days?\n\n${summary}`)) return
-
-    setBoostingKey(`${c.id}:extend`)
-    const error = await extendWithRetry(c, extraDays)
-    setBoostingKey(null)
-    if (error) alert(error)
+    setExtendTargets([c])
   }
 
   // EXTEND ALL ENDING: every running lifetime campaign on the wall with 2 days
@@ -620,44 +610,24 @@ export function TvDashboard({
   )
   const [bulkExtend, setBulkExtend] = useState<{ done: number; total: number } | null>(null)
 
-  const extendAllEnding = async () => {
+  const extendAllEnding = () => {
     const targets = endingCampaigns.map(withLiveStop)
     if (targets.length === 0) return
-    const answer = window.prompt(
-      `Extend ALL ${targets.length} ending campaign${targets.length !== 1 ? 's' : ''} on the wall by how many days? (minimum ${MIN_EXTEND_DAYS})`,
-      String(MIN_EXTEND_DAYS),
-    )
-    if (answer === null) return
-    const extraDays = Number.parseInt(answer.trim(), 10)
-    if (!Number.isFinite(extraDays) || extraDays < MIN_EXTEND_DAYS) {
-      alert(`Enter at least ${MIN_EXTEND_DAYS} days`)
-      return
-    }
-    const toRs = (minor: number) => formatRs((minor / 100) * USD_TO_RS)
-    let added = 0
-    let priced = 0
-    for (const c of targets) {
-      const p = extensionPreview(c, extraDays)
-      if (p) {
-        added += p.added
-        priced += 1
-      }
-    }
-    const lines = targets
-      .slice(0, 12)
-      .map((c) => `\u2022 ${c.name}`)
-      .join('\n')
-    const more = targets.length > 12 ? `\n\u2026 and ${targets.length - 12} more` : ''
-    if (
-      !window.confirm(
-        `Extend ${targets.length} campaign${targets.length !== 1 ? 's' : ''} by ${extraDays} days?\n\n` +
-          `Each keeps its own daily pace. Budgets grow by about ${toRs(added)} in total` +
-          (priced < targets.length ? ` (${targets.length - priced} without a pace estimate)` : '') +
-          `.\n\n${lines}${more}`,
-      )
-    )
-      return
+    setExtendTargets(targets)
+  }
 
+  const runExtend = async (targets: TvCampaign[], extraDays: number) => {
+    if (targets.length === 1) {
+      const c = targets[0]
+      setBoostingKey(`${c.id}:extend`)
+      setBulkExtend({ done: 0, total: 1 })
+      const error = await extendWithRetry(c, extraDays)
+      setBoostingKey(null)
+      setBulkExtend(null)
+      setExtendTargets(null)
+      if (error) alert(error)
+      return
+    }
     setBulkExtend({ done: 0, total: targets.length })
     const failures: string[] = []
     for (let i = 0; i < targets.length; i += 1) {
@@ -672,6 +642,7 @@ export function TvDashboard({
     }
     setBoostingKey(null)
     setBulkExtend(null)
+    setExtendTargets(null)
     if (failures.length > 0) {
       alert(
         `${targets.length - failures.length}/${targets.length} extended.\n\nNot extended:\n${failures.join('\n')}`,
@@ -2187,6 +2158,18 @@ export function TvDashboard({
           getSnapshot={getWallSnapshot}
           alertCount={tickerItems.length + stalledItems.length}
           clientsToday={period.kind === 'today' ? totalClients : null}
+        />
+      )}
+
+      {extendTargets && (
+        <ExtendDialog
+          key={extendTargets.map((c) => c.id).join(',')}
+          targets={extendTargets.map(toExtendTarget)}
+          open
+          busy={bulkExtend !== null}
+          progress={bulkExtend}
+          onOpenChange={(v) => { if (!v) setExtendTargets(null) }}
+          onConfirm={(days) => void runExtend(extendTargets, days)}
         />
       )}
 
