@@ -69,7 +69,7 @@ export async function POST(request: Request) {
     }
 
     if (body?.extendDays !== undefined) {
-      return extendCampaign(campaignId, body.extendDays, accessToken, body?.dateOnly === true, body?.targetEnd)
+      return extendCampaign(campaignId, body.extendDays, accessToken, body?.dateOnly === true, body?.targetEnd, body?.keepBudget === true)
     }
 
     const percent: number | 'optimum' | 'optimum2' | undefined = body?.percent
@@ -320,7 +320,9 @@ async function graphWriteRetrying(id: string, fields: Record<string, string>, ac
 // previous attempt worked but its answer was lost (1 Dec, Solar Wall Light:
 // extended on Facebook while the dialog spun on "Extending 0/1") - nothing is
 // written and success is returned. Without it a retry added N MORE days.
-async function extendCampaign(campaignId: string, rawDays: unknown, accessToken: string, dateOnly = false, rawTarget?: unknown) {
+// `keepBudget`: move the date only; the budget changes ONLY when Facebook's
+// $1-per-day floor demands it, and then by exactly the shortfall.
+async function extendCampaign(campaignId: string, rawDays: unknown, accessToken: string, dateOnly = false, rawTarget?: unknown, keepBudget = false) {
   const target = typeof rawTarget === 'string' ? new Date(rawTarget).getTime() : Number.NaN
   const hasTarget = Number.isFinite(target)
   let extendDays = typeof rawDays === 'number' ? Math.trunc(rawDays) : Number.parseInt(String(rawDays), 10)
@@ -393,13 +395,14 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
   } else if (lifetime > 0) {
     // Same rule the wall previews: pace = remaining / days left, but never
     // under $1 per extra day (lib/ads/extension-plan.ts).
-    const plan = planExtension({ lifetime, remaining, stopTime: current.stop_time, extraDays: extendDays, now })!
+    const plan = planExtension({ lifetime, remaining, stopTime: current.stop_time, extraDays: extendDays, now, addBudget: !keepBudget })!
     next = plan.next
     added = plan.added
     perDay = plan.perDay
     minRate = plan.minRate
 
-    const budgetWrite = await graphWriteRetrying(campaignId, { lifetime_budget: String(next) }, accessToken)
+    // Keep-budget with enough left: nothing to write, only the date moves.
+    const budgetWrite = next === lifetime ? { ok: true, error: undefined, rateLimited: false } : await graphWriteRetrying(campaignId, { lifetime_budget: String(next) }, accessToken)
     if (!budgetWrite.ok) {
       return NextResponse.json(
         {
@@ -437,7 +440,7 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
   const adsetIds: string[] = Array.isArray(adsets?.data) ? adsets.data.map((a: { id: string }) => a.id) : []
   // Whatever fails from here on, the budget is already up: the client must
   // retry with dateOnly, never with a fresh budget raise.
-  const budgetRaised = lifetime > 0 && !dateOnly
+  const budgetRaised = lifetime > 0 && !dateOnly && next !== lifetime
   const raisedNote = budgetRaised && next !== null ? ` (the budget was already raised to ${(next / 100).toFixed(2)})` : ''
   if (!adsetsRes.ok || adsets.error || adsetIds.length === 0) {
     return NextResponse.json(
