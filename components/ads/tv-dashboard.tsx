@@ -526,24 +526,32 @@ export function TvDashboard({
   // server says whether the budget already went up (then the only safe retry
   // is `dateOnly` - a second plain attempt would fund the days twice) and
   // whether Facebook merely throttled us (then waiting is enough).
-  type ExtendFailure = { error: string; budgetRaised: boolean; rateLimited: boolean }
+  // `lost` = no readable answer (timeout, dropped connection, server cut off):
+  // the change may or may not have happened, so the retry must not raise the
+  // budget again - it re-asks with dateOnly + the same target end date, which
+  // the server answers "already extended" when the first try did the work.
+  type ExtendFailure = { error: string; budgetRaised: boolean; rateLimited: boolean; lost: boolean }
   const requestExtend = async (
     c: TvCampaign,
     extraDays: number,
+    targetEnd: string,
     dateOnly = false,
   ): Promise<ExtendFailure | null> => {
     try {
       const res = await fetch('/api/facebook-ads/budget', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ campaignId: c.id, extendDays: extraDays, dateOnly }),
+        body: JSON.stringify({ campaignId: c.id, extendDays: extraDays, targetEnd, dateOnly }),
+        signal: AbortSignal.timeout(75_000),
       })
-      const json = await res.json()
+      const json = await res.json().catch(() => null)
+      if (!json) return { error: `Facebook took too long to answer (HTTP ${res.status})`, budgetRaised: false, rateLimited: false, lost: true }
       if (!res.ok || !json.success) {
         return {
           error: json.error || 'Facebook rejected the budget change',
           budgetRaised: json.budgetRaised === true || dateOnly,
           rateLimited: json.rateLimited === true,
+          lost: false,
         }
       }
       const ends = json.newStopTime
@@ -551,28 +559,53 @@ export function TvDashboard({
         : null
       setBoostedNotes((m) => ({
         ...m,
-        [c.id]: `+${extraDays}d \u2192 Rs ${json.next.toLocaleString()}${ends ? ` \u00b7 ends ${ends}` : ''}`,
+        [c.id]: json.alreadyExtended
+          ? `Already extended${ends ? ` \u00b7 ends ${ends}` : ''}`
+          : `+${json.extendDays ?? extraDays}d \u2192 Rs ${json.next.toLocaleString()}${ends ? ` \u00b7 ends ${ends}` : ''}`,
       }))
       if (json.newStopTime) setStopTimeOverrides((m) => ({ ...m, [c.id]: json.newStopTime }))
       return null
     } catch {
-      return { error: 'Network error - could not reach Facebook', budgetRaised: false, rateLimited: false }
+      return { error: 'No answer from Facebook (connection or timeout)', budgetRaised: false, rateLimited: false, lost: true }
     }
   }
 
-  // Extend with the throttle in mind: a throttled or half-done attempt is
-  // retried (date only once the budget is up) after a pause, up to 3 times.
-  const extendWithRetry = async (c: TvCampaign, extraDays: number): Promise<string | null> => {
+  // What the dialog shows while a campaign is being extended.
+  const [extendStatus, setExtendStatus] = useState<string | null>(null)
+
+  // Throttled, half-done or unanswered attempts are retried with the SAME
+  // target end date, so a retry can never add days twice. At most 3 tries and
+  // about 1 minute of waiting, then a clear error instead of an endless spinner.
+  const extendWithRetry = async (c: TvCampaign, extraDays: number, targetEnd: string): Promise<string | null> => {
     let dateOnly = false
     let failure: ExtendFailure | null = null
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      if (attempt > 0) await new Promise((r) => setTimeout(r, 20_000 * attempt))
-      failure = await requestExtend(c, extraDays, dateOnly)
-      if (!failure) return null
-      if (failure.budgetRaised) dateOnly = true
-      if (!failure.rateLimited && !failure.budgetRaised) break
+    const waits = [10_000, 25_000]
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt > 0) {
+        const wait = waits[attempt - 1]
+        for (let left = Math.round(wait / 1000); left > 0; left -= 1) {
+          setExtendStatus(`${failure?.rateLimited ? 'Facebook is busy' : 'No answer yet'} - checking again in ${left}s (try ${attempt + 1} of 3)`)
+          await new Promise((r) => setTimeout(r, 1000))
+        }
+      }
+      setExtendStatus(attempt === 0 ? 'Raising the budget, then moving the end date on Facebook…' : `Checking Facebook again (try ${attempt + 1} of 3)…`)
+      failure = await requestExtend(c, extraDays, targetEnd, dateOnly)
+      if (!failure) { setExtendStatus(null); return null }
+      if (failure.budgetRaised || failure.lost) dateOnly = true
+      if (!failure.rateLimited && !failure.budgetRaised && !failure.lost) break
     }
+    setExtendStatus(null)
     return failure ? failure.error : null
+  }
+
+  /** The end date the dialog promised for this campaign. */
+  const targetEndFor = (c: TvCampaign, extraDays: number) => {
+    const lifetime = Number.parseInt(c.lifetime_budget || '0', 10) || 0
+    const remaining = Number.parseInt(c.budget_remaining || '0', 10) || 0
+    const plan = c.stop_time ? planExtension({ lifetime, remaining, stopTime: c.stop_time, extraDays }) : null
+    if (plan) return plan.newEnd
+    const end = c.stop_time ? new Date(c.stop_time).getTime() : Date.now()
+    return new Date(Math.max(Number.isNaN(end) ? Date.now() : end, Date.now()) + extraDays * 86_400_000).toISOString()
   }
 
   // The extend dialog: one campaign (row's +4D) or the whole ending batch.
@@ -621,7 +654,7 @@ export function TvDashboard({
       const c = targets[0]
       setBoostingKey(`${c.id}:extend`)
       setBulkExtend({ done: 0, total: 1 })
-      const error = await extendWithRetry(c, extraDays)
+      const error = await extendWithRetry(c, extraDays, targetEndFor(c, extraDays))
       setBoostingKey(null)
       setBulkExtend(null)
       setExtendTargets(null)
@@ -629,6 +662,9 @@ export function TvDashboard({
       return
     }
     setBulkExtend({ done: 0, total: targets.length })
+    // Fixed now, from the dates the dialog showed: later refreshes of the wall
+    // must not move the goalposts mid-batch.
+    const targetEnds = new Map(targets.map((c) => [c.id, targetEndFor(c, extraDays)]))
     const failures: string[] = []
     for (let i = 0; i < targets.length; i += 1) {
       const c = targets[i]
@@ -636,7 +672,7 @@ export function TvDashboard({
       // Facebook's write throttle after the very first one
       if (i > 0) await new Promise((r) => setTimeout(r, 4_000))
       setBoostingKey(`${c.id}:extend`)
-      const error = await extendWithRetry(c, extraDays)
+      const error = await extendWithRetry(c, extraDays, targetEnds.get(c.id)!)
       if (error) failures.push(`${c.name}: ${error}`)
       setBulkExtend({ done: i + 1, total: targets.length })
     }
@@ -2168,6 +2204,7 @@ export function TvDashboard({
           open
           busy={bulkExtend !== null}
           progress={bulkExtend}
+          status={extendStatus}
           onOpenChange={(v) => { if (!v) setExtendTargets(null) }}
           onConfirm={(days) => void runExtend(extendTargets, days)}
         />
