@@ -3237,6 +3237,14 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
             <button onClick={() => setToolbarExpanded(false)} className="btn-holo w-11 h-8 flex items-center justify-center text-white/30 hover:text-white/60 transition">
               <X className="w-3 h-3" />
             </button>
+            {/* 3D DRIVE in one tap from anywhere (owner, 2 Dec): the current round if
+                navigating, else the optimised order, else every pending client with a pin. */}
+            <button onClick={() => { setToolbarExpanded(false); setDrive3d(true) }}
+              className="btn-holo w-11 h-11 flex flex-col items-center justify-center gap-0.5 bg-cyan-500 text-slate-950 shadow-[0_0_14px_rgba(34,211,238,0.5)]"
+              aria-label="3D Drive" title="3D Drive: navigate the round in 3D">
+              <Navigation className="w-4 h-4" aria-hidden="true" />
+              <span className="text-[8px] font-black leading-none">DRIVE</span>
+            </button>
 <button onClick={() => {
   const next = viewMode === '3d' ? 'overview' : '3d'; setViewMode(next); viewModeRef.current = next
   if (mapRef.current) {
@@ -3505,17 +3513,36 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
 
       {drive3d && (() => {
         // Already navigating: the rest of the round from the current stop, or the
-        // single client. Otherwise the whole optimised order.
-        const pins = navigating
+        // single client. Else the optimised order. Else (menu button, nothing
+        // planned yet) every pending client with a pin, nearest-next from the rider.
+        const DONE_STATUSES = ['delivered', 'nwd', 'cms']
+        let pins: DeliveryPin[] = navigating
           ? (multiStopNav ? optimizedStops.slice(currentStopIdx).map((s) => s.pin) : navTarget ? [navTarget] : [])
           : optimizedStops.map((s) => s.pin)
-        return pins.length > 0
-      })() && (
+        if (pins.length === 0) {
+          const left = safeRegionGroups.flatMap((g) => g.routable).filter((p) => !DONE_STATUSES.includes(p.status) && p.lat && p.lng)
+          let at = driverLocation ?? (left[0] ? { lat: left[0].lat, lng: left[0].lng } : null)
+          pins = []
+          while (at && left.length) {
+            let best = 0
+            let bestD = Infinity
+            left.forEach((p, i) => { const d = (p.lat - at!.lat) ** 2 + (p.lng - at!.lng) ** 2; if (d < bestD) { bestD = d; best = i } })
+            const [next] = left.splice(best, 1)
+            pins.push(next)
+            at = { lat: next.lat, lng: next.lng }
+          }
+        }
+        if (pins.length === 0) {
+          return (
+            <div role="alert" className="fixed inset-x-4 bottom-6 z-[80] mx-auto max-w-sm rounded-xl border border-cyan-400/30 bg-slate-950/95 p-4 text-sm text-white">
+              No client with a pin is waiting, so there is nothing to drive to.
+              <button onClick={() => setDrive3d(false)} className="mt-3 block w-full rounded-lg bg-white/10 py-2 font-bold">OK</button>
+            </div>
+          )
+        }
+        return (
         <Drive3D
-          stops={(navigating
-            ? (multiStopNav ? optimizedStops.slice(currentStopIdx).map((s) => s.pin) : navTarget ? [navTarget] : [])
-            : optimizedStops.map((s) => s.pin)
-          ).map((p) => {
+          stops={pins.map((p) => {
             // Live pin, so a stop recorded on the normal map shows as done here
             const live = allPins.find((x) => x.id === p.id) ?? p
             const o = REGION_OVERRIDES[live.locality ?? '']
@@ -3539,7 +3566,8 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
           }}
           onClose={() => setDrive3d(false)}
         />
-      )}
+        )
+      })()}
 
       {/* Optimized Route Panel */}
       {optimizedStops.length > 0 && !navigating && !showClientList && (
