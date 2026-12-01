@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { MAX_EXTEND_DAYS, MIN_EXTEND_DAYS, planExtension } from '@/lib/ads/extension-plan'
 
 const FACEBOOK_API_VERSION = 'v21.0'
 const FACEBOOK_GRAPH_URL = `https://graph.facebook.com/${FACEBOOK_API_VERSION}`
@@ -26,7 +27,7 @@ const FACEBOOK_GRAPH_URL = `https://graph.facebook.com/${FACEBOOK_API_VERSION}`
 //
 // EXTEND (extendDays >= 4): push the end date out by N days AND grow the
 // lifetime budget by N days at the campaign's current daily pace:
-//   pace       = remaining / days_left   (lifetime / days when nothing is left)
+//   pace       = remaining / days_left, but at least $1/day (lib/ads/extension-plan.ts)
 //   new budget = lifetime + N x pace
 //   new end    = stop_time + N days      (from now if it already ended)
 // so the extra days are funded, not spread thinner. Facebook refuses a later
@@ -45,10 +46,6 @@ const SETTLE_WINDOW_MS = 24 * 3_600_000
 // Throttle retries on the date step can wait ~25 s in total
 export const maxDuration = 60
 
-const MIN_EXTEND_DAYS = 4
-const MAX_EXTEND_DAYS = 60
-// Facebook's floor for a lifetime budget is about 1.00 per scheduled day
-const MIN_PER_DAY_MINOR = 100
 
 export async function POST(request: Request) {
   const supabase = await createClient()
@@ -359,16 +356,18 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
 
   let next: number | null = null
   let added = 0
+  let perDay = 0
+  let minRate = false
   if (lifetime > 0 && dateOnly) {
     next = lifetime
   } else if (lifetime > 0) {
-    const pace = daysLeft > 0 && remaining > 0 ? remaining / daysLeft : lifetime / Math.max(1, daysLeft)
-    added = Math.round(pace * extendDays)
-    const spent = Math.max(0, lifetime - remaining)
-    // Never below what Facebook needs to schedule every remaining day
-    const floor = spent + (daysLeft + extendDays) * MIN_PER_DAY_MINOR
-    next = Math.max(lifetime + added, floor)
-    added = next - lifetime
+    // Same rule the wall previews: pace = remaining / days left, but never
+    // under $1 per extra day (lib/ads/extension-plan.ts).
+    const plan = planExtension({ lifetime, remaining, stopTime: current.stop_time, extraDays: extendDays, now })!
+    next = plan.next
+    added = plan.added
+    perDay = plan.perDay
+    minRate = plan.minRate
 
     const budgetWrite = await graphWriteRetrying(campaignId, { lifetime_budget: String(next) }, accessToken)
     if (!budgetWrite.ok) {
@@ -467,6 +466,8 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
     added: Math.round(added / 100),
     remainingBefore: Math.round(remaining / 100),
     extendDays,
+    perDayUsd: Math.round(perDay) / 100,
+    minRate,
     daysLeftBefore: daysLeft,
     previousStopTime: current.stop_time,
     newStopTime: confirmedStop,
