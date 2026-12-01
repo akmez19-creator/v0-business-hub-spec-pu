@@ -54,8 +54,16 @@ export function planExtension(input: {
   stopTime: string
   extraDays: number
   now?: number
+  /**
+   * false = "keep the budget" (owner, 1 Dec): only the date moves and what is
+   * left is spread over more days. The one exception is Facebook's own floor
+   * of $1 per scheduled day - below it the new date is refused - so a campaign
+   * that cannot cover that gets exactly the shortfall, shown as catch-up.
+   */
+  addBudget?: boolean
 }): ExtensionPlan | null {
   const { lifetime, extraDays } = input
+  const addBudget = input.addBudget !== false
   const now = input.now ?? Date.now()
   const end = new Date(input.stopTime).getTime()
   if (!(lifetime > 0) || Number.isNaN(end) || !(extraDays > 0)) return null
@@ -64,9 +72,9 @@ export function planExtension(input: {
   const daysLeft = Math.max(0, Math.ceil((end - now) / 86_400_000))
 
   const pace = daysLeft > 0 && remaining > 0 ? remaining / daysLeft : 0
-  const minRate = pace < MIN_PER_DAY_MINOR
-  const perDay = minRate ? MIN_PER_DAY_MINOR : pace
-  const forNewDays = Math.round(perDay * extraDays)
+  const minRate = addBudget && pace < MIN_PER_DAY_MINOR
+  const perDay = addBudget ? (minRate ? MIN_PER_DAY_MINOR : pace) : remaining / Math.max(1, daysLeft + extraDays)
+  const forNewDays = addBudget ? Math.round(perDay * extraDays) : 0
 
   const floor = spent + (daysLeft + extraDays) * MIN_PER_DAY_MINOR
   const next = Math.max(lifetime + forNewDays, floor)
