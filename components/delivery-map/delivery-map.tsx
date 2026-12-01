@@ -17,6 +17,7 @@ import { cancelPendingCmsModification } from '@/lib/modification-actions'
 import { ModifyOrderSheet } from './modify-order-sheet'
 import { CmsReasonPopup } from './cms-reason-popup'
 import { NwdReasonPopup } from './nwd-reason-popup'
+import { Drive3D } from './drive-3d'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 
@@ -426,6 +427,8 @@ export function DeliveryMap({
   const [clientSearch, setClientSearch] = useState('')
   const [activeRegion, setActiveRegion] = useState<string | null>(null)
   const [optimizedStops, setOptimizedStops] = useState<OptimizedStop[]>([])
+  // Full-screen 3D drive over the optimised order (components/delivery-map/drive-3d.tsx)
+  const [drive3d, setDrive3d] = useState(false)
   const [currentStopIdx, setCurrentStopIdx] = useState(0)
   const [optimizing, setOptimizing] = useState(false)
   const [multiStopNav, setMultiStopNav] = useState(false)
@@ -3467,6 +3470,25 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
         </div>
       )}
 
+      {drive3d && optimizedStops.length > 0 && (
+        <Drive3D
+          stops={optimizedStops.map((s) => {
+            // Live pin, so a stop recorded on the normal map shows as done here
+            const live = allPins.find((p) => p.id === s.pin.id) ?? s.pin
+            const o = REGION_OVERRIDES[live.locality ?? '']
+            return { id: live.id, name: live.customerName, lat: o ? o.lat : live.lat, lng: o ? o.lng : live.lng, amount: live.amount, locality: live.locality, status: live.status }
+          })}
+          mapboxToken={mapboxToken}
+          onArrive={(id) => {
+            // Back to the normal map, with the client's card open to record the delivery
+            setDrive3d(false)
+            const pin = allPins.find((p) => p.id === id)
+            if (pin) setSelectedPin(pin)
+          }}
+          onClose={() => setDrive3d(false)}
+        />
+      )}
+
       {/* Optimized Route Panel */}
       {optimizedStops.length > 0 && !navigating && !showClientList && (
         <div className="absolute bottom-3 left-3 right-3 z-25 max-w-sm mx-auto slide-up">
@@ -3565,10 +3587,16 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
             </div>
             <div className="glow-line-warm" />
             {/* Start Route */}
-            <div className="p-3">
+            <div className="p-3 flex flex-col gap-2">
               <button onClick={startMultiStopNav}
                 className="btn-holo w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-500/15 to-cyan-500/15 border border-amber-400/20 text-white text-sm font-bold uppercase tracking-[0.15em] shadow-[0_0_20px_rgba(251,191,36,0.1)]">
                 Start Route ({optimizedStops.length} stops)
+              </button>
+              {/* Full-screen 3D game-style navigation over the same optimised order */}
+              <button onClick={() => setDrive3d(true)}
+                className="w-full py-3.5 rounded-xl bg-cyan-500 text-slate-950 text-sm font-black uppercase tracking-[0.15em] shadow-[0_0_24px_rgba(34,211,238,0.45)] flex items-center justify-center gap-2 active:scale-[0.98] transition">
+                <Navigation className="w-4 h-4" aria-hidden="true" />
+                3D Drive
               </button>
             </div>
           </div>
