@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { ProgressRing } from '@/components/ui/gamification'
 import { requestWithdrawal } from '@/lib/payment-actions'
+import { PayCalendar } from '@/components/pay/pay-calendar'
 
 interface EarningsContentProps {
   paymentSettings: any
@@ -108,6 +109,8 @@ export function RiderEarningsContent({
           pendingWithdrawals={pendingWithdrawals}
         />
       )}
+
+      <PayCalendar title="Your deliveries, day by day" />
 
       {/* Period Selector */}
       <div className="glass-card rounded-2xl p-4">
