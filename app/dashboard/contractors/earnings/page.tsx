@@ -1,9 +1,10 @@
-import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
+import { muToday, SYSTEM_LIVE_FROM } from '@/lib/business-date'
+import { addDays, isWorkingDay, mondayOf } from '@/lib/allocation/week'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorEarningsContent } from '@/components/contractor/earnings-content'
-import { NON_PAYOUT_FILTER } from '@/lib/types'
+import { NON_PAYOUT_SALES_TYPES } from '@/lib/types'
 
 export default async function ContractorEarningsPage() {
   const supabase = await createClient()
@@ -53,7 +54,14 @@ export default async function ContractorEarningsPage() {
     .eq('contractor_id', contractor.id)
 
   const allRiderIds = (allRiders || []).map(r => r.id)
-  const contractorAsRider = allRiders?.find(r => (r as { profile_id?: string | null }).profile_id && (r as { profile_id?: string | null }).profile_id === contractor.profile_id) || null
+  // The contractor riding his own round: same login, or (2 Dec) a rider with no
+  // login of its own carrying the contractor's name - KAVISH, JEFFREY, AZHAR were
+  // set up that way, so their own deliveries showed as "Riders Paid".
+  const sameName = (a?: string | null, b?: string | null) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase() && !!(a || '').trim()
+  const contractorAsRider =
+    allRiders?.find(r => r.profile_id && r.profile_id === contractor.profile_id) ||
+    allRiders?.find(r => !r.profile_id && sameName(r.name, contractor.name)) ||
+    null
 
   // Payment settings for all riders
   const { data: allPaymentSettings } = await supabase
@@ -69,35 +77,16 @@ export default async function ContractorEarningsPage() {
     riderRateMap[ps.rider_id] = Number(ps.per_delivery_rate || 90)
   }
 
-  // Date helpers
-  const now = new Date()
-  const today = now.toISOString().split('T')[0]
-
-  // Past working day (skip weekends: if Mon -> Fri, if Sun -> Fri, if Sat -> Fri)
-  const pastWorkDay = new Date(now)
-  pastWorkDay.setDate(pastWorkDay.getDate() - 1)
-  while (pastWorkDay.getDay() === 0 || pastWorkDay.getDay() === 6) {
-    pastWorkDay.setDate(pastWorkDay.getDate() - 1)
-  }
-  const pastWorkDayStr = pastWorkDay.toISOString().split('T')[0]
-
-  // This week (Monday-based)
-  const weekStart = new Date(now)
-  const dayOfWeek = weekStart.getDay()
-  const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1
-  weekStart.setDate(weekStart.getDate() - diffToMonday)
-  const weekStartStr = weekStart.toISOString().split('T')[0]
-
-  // This month
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
-  const monthStartStr = monthStart.toISOString().split('T')[0]
-
-  // Past month
-  const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+  // Dates are Mauritius days (the server clock is UTC). Rounds run Mon-Sat,
+  // so the past working day only skips Sunday.
+  const today = muToday()
+  let pastWorkDayStr = addDays(today, -1)
+  while (!isWorkingDay(pastWorkDayStr)) pastWorkDayStr = addDays(pastWorkDayStr, -1)
+  const weekStartStr = mondayOf(today)
+  const monthStartStr = `${today.slice(0, 8)}01`
+  const lastMonthEndStr = addDays(monthStartStr, -1)
   // System live from SYSTEM_LIVE_FROM: a "last month" that predates it is trial data and is not owed.
-  const lastMonthStartStr = [lastMonthStart.toISOString().split('T')[0], SYSTEM_LIVE_FROM].sort()[1]
-  const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0)
-  const lastMonthEndStr = lastMonthEnd.toISOString().split('T')[0]
+  const lastMonthStartStr = [`${lastMonthEndStr.slice(0, 8)}01`, SYSTEM_LIVE_FROM].sort()[1]
 
   // Contractor rate (what admin pays per delivery) vs rider rates (what contractor pays riders)
   const contractorRate = Number(contractor.rate_per_delivery || 0)
@@ -130,37 +119,42 @@ export default async function ContractorEarningsPage() {
     return totalCost
   }
 
-  // Month delivered rows (covers today + week)
-  let monthRows: any[] = []
-  if (allRiderIds.length > 0) {
-    const { data } = await supabase
-      .from('deliveries')
-      .select('customer_name, contact_1, delivery_date, rider_id')
-      .in('rider_id', allRiderIds)
-      .eq('status', 'delivered')
-      .not('sales_type', 'in', NON_PAYOUT_FILTER)
-      .gte('delivery_date', monthStartStr)
-    monthRows = data || []
+  // Paid deliveries are counted on the day DELIVERED (active_date), like the TV
+  // wall, Finance and the storekeeper's Rider pay (lib/rider-pay.ts). The booked
+  // day (delivery_date) left out every client postponed from an earlier day
+  // (2 Dec: Kavish 21 shown, 23 delivered). Aliased to `delivery_date` so the
+  // helpers below keep one key. Paged: a single read stops at 1,000 rows.
+  // Exchange / trade-in / drop-off / refund / free item are not paid; a blank
+  // type is a sale (`.not(... in ...)` would silently drop it).
+  async function deliveredBetween(from: string, to?: string) {
+    if (allRiderIds.length === 0) return []
+    const rows: { customer_name: string; contact_1: string; delivery_date: string; rider_id: string; sales_type: string | null }[] = []
+    for (let page = 0; ; page += 1) {
+      let q = supabase
+        .from('deliveries')
+        .select('id, customer_name, contact_1, delivery_date:active_date, rider_id, sales_type')
+        .in('rider_id', allRiderIds)
+        .eq('status', 'delivered')
+        .gte('active_date', from)
+      if (to) q = q.lte('active_date', to)
+      const { data, error } = await q.order('id').range(page * 1000, page * 1000 + 999)
+      if (error) throw new Error(`Could not read deliveries: ${error.message}`)
+      rows.push(...(data || []))
+      if (!data || data.length < 1000) break
+    }
+    return rows.filter(r => !NON_PAYOUT_SALES_TYPES.includes(r.sales_type as (typeof NON_PAYOUT_SALES_TYPES)[number]))
   }
 
-  // Last month rows
-  let lastMonthRows: any[] = []
-  if (allRiderIds.length > 0) {
-    const { data } = await supabase
-      .from('deliveries')
-      .select('customer_name, contact_1, delivery_date, rider_id')
-      .in('rider_id', allRiderIds)
-      .eq('status', 'delivered')
-      .not('sales_type', 'in', NON_PAYOUT_FILTER)
-      .gte('delivery_date', lastMonthStartStr)
-      .lte('delivery_date', lastMonthEndStr)
-    lastMonthRows = data || []
-  }
+  // One read from the earliest period start: this week can begin in the previous
+  // month (Mon 30 Nov), and so can the past working day on the 1st.
+  const recentRows: any[] = await deliveredBetween([pastWorkDayStr, weekStartStr, monthStartStr].sort()[0])
+  const monthRows: any[] = recentRows.filter(r => r.delivery_date >= monthStartStr)
+  const lastMonthRows: any[] = await deliveredBetween(lastMonthStartStr, lastMonthEndStr)
 
   // Filter rows by period
-  const todayRows = monthRows.filter(r => r.delivery_date === today)
-  const pastWorkDayRows = monthRows.filter(r => r.delivery_date === pastWorkDayStr)
-  const weekRows = monthRows.filter(r => r.delivery_date >= weekStartStr)
+  const todayRows = recentRows.filter(r => r.delivery_date === today)
+  const pastWorkDayRows = recentRows.filter(r => r.delivery_date === pastWorkDayStr)
+  const weekRows = recentRows.filter(r => r.delivery_date >= weekStartStr)
 
   // Helper: compute self-rider stats for a set of rows
   const selfRate = contractorAsRider ? (riderRateMap[contractorAsRider.id] || 90) : 0
@@ -278,7 +272,7 @@ export default async function ContractorEarningsPage() {
         contractorRate={contractorRate}
         monthlySalary={monthlySalary}
         periodStats={periodStats}
-        pastWorkDayLabel={pastWorkDay.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
+        pastWorkDayLabel={new Date(`${pastWorkDayStr}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}
         totalPaidOut={totalPaidOut}
         totalRiders={allRiders?.length || 0}
         riderEarnings={riderEarnings}
