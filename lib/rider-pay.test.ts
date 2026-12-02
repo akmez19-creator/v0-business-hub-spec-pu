@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { STANDARD_RATE, summariseRiderPay, type PayOrder } from './rider-pay'
+import { monthPay, STANDARD_RATE, summariseRiderPay, type PayOrder } from './rider-pay'
 
 const contractors = [
   { id: 'c-jeff', name: 'Jeffrey', rate_per_delivery: 90, monthly_salary: 0 },
@@ -109,6 +109,18 @@ describe('paid by week', () => {
   it('the weeks always add up to the total still to pay', () => {
     const p = pay([...many(30, '2026-11-04'), ...many(20, '2026-11-11'), ...many(5, '2026-11-18')], { 'c-jeff': 2000 })
     expect(p.payWeeks.reduce((n, w) => n + w.toPay, 0)).toBe(p.toPay)
+  })
+
+  it('a week crossing into a new month splits its days between the months (Hishaam, 2 Dec)', () => {
+    const p = pay([...many(35, '2026-11-30'), ...many(51, '2026-12-01'), ...many(41, '2026-12-02')])
+    expect(monthPay(p, '2026-12')).toEqual({ deliveries: 92, earned: 8280, paid: 0, toPay: 8280 })
+    expect(monthPay(p, '2026-11')).toEqual({ deliveries: 35, earned: 3150, paid: 0, toPay: 3150 })
+  })
+
+  it('a payment covers the oldest days first, even inside a week that crosses months', () => {
+    const p = pay([...many(10, '2026-11-30'), ...many(10, '2026-12-01')], { 'c-jeff': 1200 })
+    expect(monthPay(p, '2026-11')).toMatchObject({ earned: 900, paid: 900, toPay: 0 })
+    expect(monthPay(p, '2026-12')).toMatchObject({ earned: 900, paid: 300, toPay: 600 })
   })
 
   it('a fixed-salary contractor has weekly values but nothing to pay by the week', () => {

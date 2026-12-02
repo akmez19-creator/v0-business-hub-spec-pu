@@ -209,6 +209,32 @@ export function summariseRiderPay(input: {
   return { contractors, unattributed, lastDay }
 }
 
+/**
+ * A contractor's money for ONE calendar month, built day by day. A pay week
+ * can straddle two months (Mon 30 Nov - Sat 5 Dec): summing whole weeks by
+ * their first day put 1-2 Dec under November, so December showed its deliveries
+ * as already "paid" when nothing was (2 Dec: Hishaam Rs 8,280 "paid", Rs 0 paid
+ * out). Payouts cover the oldest days first, as they do across weeks.
+ */
+export function monthPay(c: Pick<ContractorPay, 'rate' | 'salary' | 'payWeeks'>, month: string) {
+  let deliveries = 0
+  let earned = 0
+  let paid = 0
+  for (const w of [...c.payWeeks].sort((a, b) => a.monday.localeCompare(b.monday))) {
+    let paidLeft = w.paid
+    for (const d of [...w.days].sort((a, b) => a.day.localeCompare(b.day))) {
+      const value = d.deliveries * c.rate
+      const p = Math.min(paidLeft, value)
+      paidLeft -= p
+      if (!d.day.startsWith(month)) continue
+      deliveries += d.deliveries
+      earned += value
+      paid += p
+    }
+  }
+  return { deliveries, earned, paid, toPay: c.salary > 0 ? 0 : earned - paid }
+}
+
 const PAGE = 1000
 
 type Page = PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>
