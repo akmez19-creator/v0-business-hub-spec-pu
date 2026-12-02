@@ -4,7 +4,7 @@ import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorEarningsContent } from '@/components/contractor/earnings-content'
-import { NON_PAYOUT_SALES_TYPES } from '@/lib/types'
+import { findContractorAsRider, readPaidDeliveries } from '@/lib/paid-deliveries'
 
 export default async function ContractorEarningsPage() {
   const supabase = await createClient()
@@ -54,14 +54,7 @@ export default async function ContractorEarningsPage() {
     .eq('contractor_id', contractor.id)
 
   const allRiderIds = (allRiders || []).map(r => r.id)
-  // The contractor riding his own round: same login, or (2 Dec) a rider with no
-  // login of its own carrying the contractor's name - KAVISH, JEFFREY, AZHAR were
-  // set up that way, so their own deliveries showed as "Riders Paid".
-  const sameName = (a?: string | null, b?: string | null) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase() && !!(a || '').trim()
-  const contractorAsRider =
-    allRiders?.find(r => r.profile_id && r.profile_id === contractor.profile_id) ||
-    allRiders?.find(r => !r.profile_id && sameName(r.name, contractor.name)) ||
-    null
+  const contractorAsRider = findContractorAsRider(allRiders, contractor)
 
   // Payment settings for all riders
   const { data: allPaymentSettings } = await supabase
@@ -119,31 +112,10 @@ export default async function ContractorEarningsPage() {
     return totalCost
   }
 
-  // Paid deliveries are counted on the day DELIVERED (active_date), like the TV
-  // wall, Finance and the storekeeper's Rider pay (lib/rider-pay.ts). The booked
-  // day (delivery_date) left out every client postponed from an earlier day
-  // (2 Dec: Kavish 21 shown, 23 delivered). Aliased to `delivery_date` so the
-  // helpers below keep one key. Paged: a single read stops at 1,000 rows.
-  // Exchange / trade-in / drop-off / refund / free item are not paid; a blank
-  // type is a sale (`.not(... in ...)` would silently drop it).
-  async function deliveredBetween(from: string, to?: string) {
-    if (allRiderIds.length === 0) return []
-    const rows: { customer_name: string; contact_1: string; delivery_date: string; rider_id: string; sales_type: string | null }[] = []
-    for (let page = 0; ; page += 1) {
-      let q = supabase
-        .from('deliveries')
-        .select('id, customer_name, contact_1, delivery_date:active_date, rider_id, sales_type')
-        .in('rider_id', allRiderIds)
-        .eq('status', 'delivered')
-        .gte('active_date', from)
-      if (to) q = q.lte('active_date', to)
-      const { data, error } = await q.order('id').range(page * 1000, page * 1000 + 999)
-      if (error) throw new Error(`Could not read deliveries: ${error.message}`)
-      rows.push(...(data || []))
-      if (!data || data.length < 1000) break
-    }
-    return rows.filter(r => !NON_PAYOUT_SALES_TYPES.includes(r.sales_type as (typeof NON_PAYOUT_SALES_TYPES)[number]))
-  }
+  // Paid deliveries on the day DELIVERED, paged (lib/paid-deliveries.ts): the
+  // booked day left out every client postponed from an earlier day (2 Dec:
+  // Kavish 21 shown, 23 delivered).
+  const deliveredBetween = (from: string, to?: string) => readPaidDeliveries(supabase, { riderIds: allRiderIds, from, to })
 
   // One read from the earliest period start: this week can begin in the previous
   // month (Mon 30 Nov), and so can the past working day on the 1st.

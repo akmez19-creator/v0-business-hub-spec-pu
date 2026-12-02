@@ -4,7 +4,8 @@ import { muToday } from '@/lib/business-date'
 import { createClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorDashboardContent } from '@/components/contractor/dashboard-content'
-import { NON_PAYOUT_FILTER, isPayoutEligible } from '@/lib/types'
+import { isPayoutEligible } from '@/lib/types'
+import { findContractorAsRider, muMonths, readPaidDeliveries } from '@/lib/paid-deliveries'
 import { isPendingReattempt } from '@/lib/reschedule-stock'
 
 export default async function ContractorDashboardPage() {
@@ -66,8 +67,9 @@ export default async function ContractorDashboardPage() {
     .eq('contractor_id', contractor.id)
 
   const allRiderIds = allRiders?.map(r => r.id) || []
-  // "You" = the rider row linked to the contractor's own login, never a name match (Kheyur drives as HISHAAM).
-  const contractorAsRider = allRiders?.find(r => r.profile_id && r.profile_id === contractor.profile_id) || null
+  // "You" = the rider row on the contractor's own login, else a login-less rider
+  // with his name (KAVISH). Never a rider with another login: Kheyur drives as HISHAAM.
+  const contractorAsRider = findContractorAsRider(allRiders, contractor)
   const teamRiders = allRiders?.filter(r =>
     contractorAsRider ? r.id !== contractorAsRider.id : true
   ) || []
@@ -88,11 +90,8 @@ export default async function ContractorDashboardPage() {
 
   // Date helpers
   const today = muToday()
-  const weekStart = new Date()
-  weekStart.setDate(weekStart.getDate() - weekStart.getDay())
-  const weekStartStr = weekStart.toISOString().split('T')[0]
-  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
-  const monthStartStr = monthStart.toISOString().split('T')[0]
+  // Mauritius dates; the week runs from Monday (it started on Sunday before).
+  const { weekStart: weekStartStr, thisMonthStart: monthStartStr } = muMonths(today)
 
   function computeEarnings(rows: { customer_name: string; contact_1: string; delivery_date: string; rider_id: string }[]) {
     const seen = new Set<string>()
@@ -146,36 +145,14 @@ export default async function ContractorDashboardPage() {
     .filter(e => e.status === 'delivered' && isPayoutEligible(e.sales_type))
     .reduce((s, e) => s + (riderRateMap[e.rider_id] || 90), 0)
 
-  // Month delivered (covers week) - same client
-  let monthRows: any[] = []
-  if (allRiderIds.length > 0) {
-    const { data } = await supabase
-      .from('deliveries')
-      .select('customer_name, contact_1, delivery_date, rider_id')
-      .in('rider_id', allRiderIds)
-      .eq('status', 'delivered')
-      .not('sales_type', 'in', NON_PAYOUT_FILTER)
-      .gte('delivery_date', monthStartStr)
-    monthRows = data || []
-  }
-
-  const weekRows = monthRows.filter(r => r.delivery_date >= weekStartStr)
+  // Paid deliveries on the day DELIVERED, paged (lib/paid-deliveries.ts; owner
+  // 2 Dec: same rule as the TV wall and Finance). Owner, 4 Nov: live from
+  // SYSTEM_LIVE_FROM - earlier rounds were a trial and are not owed.
+  const lifetimeRows: any[] = await readPaidDeliveries(supabase, { riderIds: allRiderIds, from: SYSTEM_LIVE_FROM })
+  const monthRows = lifetimeRows.filter(r => r.delivery_date >= monthStartStr)
+  const weekRows = lifetimeRows.filter(r => r.delivery_date >= weekStartStr)
   const weekStats = computeEarnings(weekRows)
   const monthStats = computeEarnings(monthRows)
-
-  // Lifetime - same client
-  let lifetimeRows: any[] = []
-  if (allRiderIds.length > 0) {
-    const { data } = await supabase
-      .from('deliveries')
-      .select('customer_name, contact_1, delivery_date, rider_id')
-      .in('rider_id', allRiderIds)
-      .eq('status', 'delivered')
-      // Owner, 4 Nov: the system is live from SYSTEM_LIVE_FROM - earlier rounds were a trial and are not owed.
-      .gte('delivery_date', SYSTEM_LIVE_FROM)
-      .not('sales_type', 'in', NON_PAYOUT_FILTER)
-    lifetimeRows = data || []
-  }
   const lifetimeStats = computeEarnings(lifetimeRows)
 
   // Payouts - same client

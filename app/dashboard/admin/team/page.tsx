@@ -4,7 +4,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge'
 import { AddRiderDialog } from '@/components/admin/add-rider-dialog'
 import type { Profile } from '@/lib/types'
-import { ROLE_LABELS, NON_PAYOUT_FILTER } from '@/lib/types'
+import { ROLE_LABELS } from '@/lib/types'
+import { muMonths, readPaidDeliveries } from '@/lib/paid-deliveries'
 import { Users, Bike, Building2, UserCheck } from 'lucide-react'
 import { ContractorFinanceControls } from '@/components/admin/contractor-finance-controls'
 
@@ -75,17 +76,11 @@ export default async function TeamOverviewPage() {
   }
 
   // Date ranges
-  const now = new Date()
-  const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0]
-  const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0]
-  const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0]
+  const { thisMonthStart, lastMonthStart, lastMonthEnd } = muMonths()
 
-  // Get delivered counts per rider (lifetime, exclude non-payout types)
-  const { data: deliveryCounts } = await supabase
-    .from('deliveries')
-    .select('rider_id, customer_name, contact_1, delivery_date')
-    .eq('status', 'delivered')
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
+  // Delivered counts per rider (lifetime, exclude non-payout types), on the day
+  // DELIVERED and paged: this single read used to stop at 1,000 of 3,357 rows.
+  const deliveryCounts = await readPaidDeliveries(supabase, { riderIds: (riderRecords || []).map(r => r.id), from: '1900-01-01' })
 
   // Compute earnings per contractor
   const contractorEarningsMap: Record<string, number> = {}

@@ -4,7 +4,7 @@ import { muToday } from '@/lib/business-date'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { RiderMobileLayout } from '@/components/rider/mobile-layout'
 import { RiderEarningsContent } from '@/components/rider/earnings-content'
-import { NON_PAYOUT_FILTER } from '@/lib/types'
+import { muMonths, readPaidDeliveries } from '@/lib/paid-deliveries'
 
 export default async function RiderEarningsPage() {
   const supabase = await createClient()
@@ -59,16 +59,9 @@ export default async function RiderEarningsPage() {
   const riderRate = Number(paymentSettings?.per_delivery_rate || 90)
 
   // Date helpers
+  // Mauritius dates; the week runs from Monday (it started on Sunday before).
   const today = muToday()
-  const weekStart = new Date()
-  weekStart.setDate(weekStart.getDate() - weekStart.getDay())
-  const weekStartStr = weekStart.toISOString().split('T')[0]
-  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
-  const monthStartStr = monthStart.toISOString().split('T')[0]
-  const lastMonthStart = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1)
-  const lastMonthStartStr = lastMonthStart.toISOString().split('T')[0]
-  const lastMonthEnd = new Date(new Date().getFullYear(), new Date().getMonth(), 0)
-  const lastMonthEndStr = lastMonthEnd.toISOString().split('T')[0]
+  const { weekStart: weekStartStr, thisMonthStart: monthStartStr, lastMonthStart: lastMonthStartStr, lastMonthEnd: lastMonthEndStr } = muMonths(today)
 
   function countUniqueClients(rows: { customer_name: string; contact_1: string; delivery_date: string }[]) {
     const seen = new Set<string>()
@@ -78,46 +71,16 @@ export default async function RiderEarningsPage() {
     return seen.size
   }
 
-  // Month delivered rows
-  const { data: monthRows } = await supabase
-    .from('deliveries')
-    .select('customer_name, contact_1, delivery_date')
-    .eq('rider_id', rider.id)
-    .eq('status', 'delivered')
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
-    .gte('delivery_date', monthStartStr)
+  // Paid deliveries on the day DELIVERED, paged (lib/paid-deliveries.ts; owner
+  // 2 Dec: same rule as the TV wall and Finance). Every period comes from one read.
+  const lifetimeRows = await readPaidDeliveries(supabase, { riderIds: [rider.id], from: SYSTEM_LIVE_FROM })
+  const inRange = (from: string, to?: string) => lifetimeRows.filter(r => r.delivery_date >= from && (!to || r.delivery_date <= to))
 
-  // Last month rows
-  const { data: lastMonthData } = await supabase
-    .from('deliveries')
-    .select('customer_name, contact_1, delivery_date')
-    .eq('rider_id', rider.id)
-    .eq('status', 'delivered')
-    .gte('delivery_date', SYSTEM_LIVE_FROM)
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
-    .gte('delivery_date', lastMonthStartStr)
-    .lte('delivery_date', lastMonthEndStr)
-
-  const lastMonthClients = countUniqueClients(lastMonthData || [])
-
-  const allMonthRows = monthRows || []
-  const todayRows = allMonthRows.filter(r => r.delivery_date === today)
-  const weekRows = allMonthRows.filter(r => r.delivery_date >= weekStartStr)
-
-  const todayClients = countUniqueClients(todayRows)
-  const weekClients = countUniqueClients(weekRows)
-  const monthClients = countUniqueClients(allMonthRows)
-
-  // Lifetime
-  const { data: lifetimeRows } = await supabase
-    .from('deliveries')
-    .select('customer_name, contact_1, delivery_date')
-    .eq('rider_id', rider.id)
-    .eq('status', 'delivered')
-    .gte('delivery_date', SYSTEM_LIVE_FROM)
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
-
-  const lifetimeClients = countUniqueClients(lifetimeRows || [])
+  const lastMonthClients = countUniqueClients(inRange(lastMonthStartStr, lastMonthEndStr))
+  const todayClients = countUniqueClients(inRange(today, today))
+  const weekClients = countUniqueClients(inRange(weekStartStr))
+  const monthClients = countUniqueClients(inRange(monthStartStr))
+  const lifetimeClients = countUniqueClients(lifetimeRows)
 
   // Payouts received
   const { data: payoutsData } = await supabase
