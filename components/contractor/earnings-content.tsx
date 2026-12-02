@@ -24,6 +24,7 @@ import {
   Banknote,
 } from 'lucide-react'
 import { requestWithdrawal, processWithdrawal, confirmWithdrawalPaid } from '@/lib/payment-actions'
+import { PayCalendar } from '@/components/pay/pay-calendar'
 
 interface PeriodStat {
   contractorEarnings: number
@@ -236,6 +237,8 @@ export function ContractorEarningsContent({
           </div>
         </div>
       </div>
+
+      <PayCalendar title="Your deliveries, day by day" />
 
       {/* All Periods Overview */}
       <div className="glass-card rounded-2xl p-4">
