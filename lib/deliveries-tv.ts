@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { muToday } from './business-date'
 import { nextWorkingDay, type Holiday } from './orders/quick-order'
-import { loadRiderPay, mondayOf } from './rider-pay'
+import { loadRiderPay, mondayOf, monthPay } from './rider-pay'
 import { DAY_START, minutesMU, roundClock, toMinutes, type RoundClock } from './round-clock'
 import { hhmm } from './time-windows'
 import { isPayoutEligible } from './types'
@@ -396,7 +396,7 @@ export async function loadDeliveriesTv(db: SupabaseClient, requestedDay?: string
     const c = contractorOf.get(riderId)
     if (!c) continue
     const m = c.months.find((x) => x.month === month)
-    const monthToPay = c.payWeeks.filter((w) => w.from.startsWith(month)).reduce((n, w) => n + w.toPay, 0)
+    const monthToPay = monthPay(c, month).toPay
     const w = weekOf(c)
     const dayDeliveries = paidToday.get(riderId) ?? 0
     payouts[riderId] = {
@@ -439,7 +439,7 @@ export async function loadDeliveriesTv(db: SupabaseClient, requestedDay?: string
     .map((c) => {
       const m = c.months.find((x) => x.month === month)
       const w = weekOf(c)
-      const toPay = c.payWeeks.filter((x) => x.from.startsWith(month)).reduce((n, x) => n + x.toPay, 0)
+      const toPay = monthPay(c, month).toPay
       const today = dayByContractor.get(c.contractorId)
       return {
         name: c.name,
