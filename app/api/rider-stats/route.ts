@@ -2,7 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { muToday, SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { loadDayPay } from '@/lib/rider-day-pay'
 import { NextResponse } from 'next/server'
-import { NON_PAYOUT_FILTER } from '@/lib/types'
+import { readPaidDeliveries } from '@/lib/paid-deliveries'
 import { isPendingReattempt } from '@/lib/reschedule-stock'
 
 export async function GET() {
@@ -54,13 +54,8 @@ export async function GET() {
   const riderRate = isDaily ? dailyRate : Number(psRows?.[0]?.per_delivery_rate || 90)
 
   // Count lifetime delivered (unique clients per day) — exclude non-payout types
-  const { data: deliveredRows } = await supabase
-    .from('deliveries')
-    .select('customer_name, contact_1, delivery_date')
-    .eq('rider_id', rider.id)
-    .eq('status', 'delivered')
-    .gte('delivery_date', SYSTEM_LIVE_FROM)
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
+  // On the day DELIVERED, paged (lib/paid-deliveries.ts)
+  const deliveredRows = await readPaidDeliveries(supabase, { riderIds: [rider.id], from: SYSTEM_LIVE_FROM })
 
   const seen = new Set<string>()
   for (const r of (deliveredRows || [])) {

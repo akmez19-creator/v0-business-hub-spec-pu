@@ -4,7 +4,8 @@ import { loadDayPay } from '@/lib/rider-day-pay'
 import { createClient } from '@/lib/supabase/server'
 import { RiderMobileLayout } from '@/components/rider/mobile-layout'
 import { RiderDashboardContent } from '@/components/rider/dashboard-content'
-import { NON_PAYOUT_FILTER, isPayoutEligible } from '@/lib/types'
+import { isPayoutEligible } from '@/lib/types'
+import { muMonths, readPaidDeliveries } from '@/lib/paid-deliveries'
 import { isPendingReattempt } from '@/lib/reschedule-stock'
 
 export default async function RiderDashboardPage() {
@@ -74,12 +75,9 @@ export default async function RiderDashboardPage() {
   const dayPay = isDaily ? await loadDayPay(rider.id, dailyRate) : null
 
   // Date helpers
+  // Mauritius dates; the week runs from Monday (it started on Sunday before).
   const today = muToday()
-  const weekStart = new Date()
-  weekStart.setDate(weekStart.getDate() - weekStart.getDay())
-  const weekStartStr = weekStart.toISOString().split('T')[0]
-  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
-  const monthStartStr = monthStart.toISOString().split('T')[0]
+  const { weekStart: weekStartStr, thisMonthStart: monthStartStr } = muMonths(today)
 
   /**
    * Groups by the day the order is DUE (`active_date`), falling back to
@@ -131,32 +129,15 @@ export default async function RiderDashboardPage() {
   const todayLeft = todayEntries.filter(e => e.reattempt || ['pending', 'assigned', 'picked_up'].includes(e.status)).length
   const todayFailed = todayEntries.filter(e => !e.reattempt && ['nwd', 'cms'].includes(e.status)).length
 
-  // Month delivered rows (covers week too) - same client
-  const { data: monthRows } = await supabase
-    .from('deliveries')
-    .select('customer_name, contact_1, delivery_date')
-    .eq('rider_id', rider.id)
-    .eq('status', 'delivered')
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
-    .gte('delivery_date', monthStartStr)
-
-  const allMonthRows = monthRows || []
-  const todayDeliveredRows = allMonthRows.filter(r => r.delivery_date === today)
-  const weekRows = allMonthRows.filter(r => r.delivery_date >= weekStartStr)
+  // Paid deliveries on the day DELIVERED, paged (lib/paid-deliveries.ts; owner
+  // 2 Dec: same rule as the TV wall and Finance). One read, every period from it.
+  const lifetimeRows = await readPaidDeliveries(supabase, { riderIds: [rider.id], from: SYSTEM_LIVE_FROM })
+  const allMonthRows = lifetimeRows.filter(r => r.delivery_date >= monthStartStr)
+  const weekRows = lifetimeRows.filter(r => r.delivery_date >= weekStartStr)
 
   const weekDelivered = countUniqueClients(weekRows)
   const monthDelivered = countUniqueClients(allMonthRows)
-
-  // Lifetime delivered - same client
-  const { data: lifetimeRows } = await supabase
-    .from('deliveries')
-    .select('customer_name, contact_1, delivery_date')
-    .eq('rider_id', rider.id)
-    .eq('status', 'delivered')
-    .gte('delivery_date', SYSTEM_LIVE_FROM)
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
-
-  const lifetimeDelivered = countUniqueClients(lifetimeRows || [])
+  const lifetimeDelivered = countUniqueClients(lifetimeRows)
 
   // Payouts received - same client
   const { data: payoutsData } = await supabase

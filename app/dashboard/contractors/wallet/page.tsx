@@ -2,7 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorWalletContent } from '@/components/contractor/wallet-content'
-import { NON_PAYOUT_FILTER } from '@/lib/types'
+import { findContractorAsRider, muMonths, readPaidDeliveries } from '@/lib/paid-deliveries'
 
 export default async function ContractorWalletPage() {
   const supabase = await createClient()
@@ -46,6 +46,8 @@ export default async function ContractorWalletPage() {
     riders?.push({ ...selfRider, contractor_id: contractor.id, profile_id: user.id })
   }
 
+  const contractorAsRider = findContractorAsRider(riders, contractor)
+
   // Get rider payment settings (rates)
   const { data: riderRateRows } = await adminDb
     .from('rider_payment_settings')
@@ -76,29 +78,13 @@ export default async function ContractorWalletPage() {
     .eq('owner_id', contractor.id)
     .single()
 
-  // Get date ranges
-  const now = new Date()
-  const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0]
-  const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0]
-  const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0]
+  // Mauritius months (the server clock is UTC)
+  const { thisMonthStart, lastMonthStart, lastMonthEnd } = muMonths()
 
-  // Unique delivered clients per rider (this month + last month)
-  const { data: thisMonthDeliveries } = await supabase
-    .from('deliveries')
-    .select('rider_id, customer_name, contact_1, delivery_date')
-    .in('rider_id', allRiderIds.length > 0 ? allRiderIds : ['none'])
-    .eq('status', 'delivered')
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
-    .gte('delivery_date', thisMonthStart)
-
-  const { data: lastMonthDeliveries } = await supabase
-    .from('deliveries')
-    .select('rider_id, customer_name, contact_1, delivery_date')
-    .in('rider_id', allRiderIds.length > 0 ? allRiderIds : ['none'])
-    .eq('status', 'delivered')
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
-    .gte('delivery_date', lastMonthStart)
-    .lte('delivery_date', lastMonthEnd)
+  // Unique delivered clients per rider (this month + last month), on the day
+  // DELIVERED and paged (lib/paid-deliveries.ts)
+  const thisMonthDeliveries = await readPaidDeliveries(supabase, { riderIds: allRiderIds, from: thisMonthStart })
+  const lastMonthDeliveries = await readPaidDeliveries(supabase, { riderIds: allRiderIds, from: lastMonthStart, to: lastMonthEnd })
 
   // Get payouts to riders (from this contractor's riders)
   const { data: riderPayouts } = await adminDb
@@ -155,7 +141,7 @@ export default async function ContractorWalletPage() {
     const payouts = (riderPayouts || []).filter(p => p.recipient_id === r.id)
     const totalPaid = payouts.reduce((s, p) => s + Number(p.amount || 0), 0)
     const pendingWithdrawals = (riderWithdrawals || []).filter(w => w.requester_id === r.id)
-    const isSelf = r.profile_id === user.id
+    const isSelf = r.profile_id === user.id || r.id === contractorAsRider?.id
 
     return {
       id: r.id,
@@ -186,12 +172,7 @@ export default async function ContractorWalletPage() {
 
   // Calculate REAL contractor earnings from deliveries (not wallet record)
   // All delivered rows across all riders under this contractor
-  const { data: allDelivered } = await adminDb
-    .from('deliveries')
-    .select('customer_name, contact_1, delivery_date, rider_id')
-    .in('rider_id', allRiderIds.length > 0 ? allRiderIds : ['none'])
-    .eq('status', 'delivered')
-    .not('sales_type', 'in', NON_PAYOUT_FILTER)
+  const allDelivered = await readPaidDeliveries(adminDb, { riderIds: allRiderIds, from: '1900-01-01' })
 
   const seenAll = new Set<string>()
   for (const d of (allDelivered || [])) {

@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorRidersContent } from '@/components/contractor/riders-content'
-import { NON_PAYOUT_FILTER } from '@/lib/types'
+import { findContractorAsRider, muMonths, readPaidDeliveries } from '@/lib/paid-deliveries'
 
 export default async function ContractorRidersPage() {
   const supabase = await createClient()
@@ -60,9 +60,10 @@ export default async function ContractorRidersPage() {
   const riderIds = riders.map(r => r.id)
   
   // Check if contractor also acts as rider
-  // "You (as rider)" = the rider row LINKED to the contractor's own login - never by name. Hishaam's van is driven
-  // by Kheyur under the rider name HISHAAM; a name match showed Kheyur as "You" (4 Nov).
-  const contractorAsRider = riders.find(r => r.profile_id && r.profile_id === contractor.profile_id) || null
+  // "You (as rider)" = the rider row LINKED to the contractor's own login, else a rider with NO login carrying his
+  // name (KAVISH). Never a rider with another login: Hishaam's van is driven by Kheyur under the rider name HISHAAM;
+  // a name match showed Kheyur as "You" (4 Nov).
+  const contractorAsRider = findContractorAsRider(riders, contractor)
 
   // Get deliveries for all riders (last 30 days)
   const thirtyDaysAgo = new Date()
@@ -85,24 +86,12 @@ export default async function ContractorRidersPage() {
     .in('rider_id', riderIds.length > 0 ? riderIds : ['no-riders'])
 
   // Get delivered for earnings with monthly breakdown
-  const now = new Date()
-  const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0]
-  const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0]
-  const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0]
+  const { thisMonthStart, lastMonthStart, lastMonthEnd } = muMonths()
 
-  let lifetimeDeliveries: any[] = []
-  if (riderIds.length > 0) {
-    const { data } = await supabase
-      .from('deliveries')
-      .select('rider_id, customer_name, contact_1, delivery_date')
-      .in('rider_id', riderIds)
-      .eq('status', 'delivered')
-      // System live from SYSTEM_LIVE_FROM (owner, 4 Nov): trial rounds before it are not owed, so "Last" and
-      // "Owed" start there too.
-      .gte('delivery_date', SYSTEM_LIVE_FROM)
-      .not('sales_type', 'in', NON_PAYOUT_FILTER)
-    lifetimeDeliveries = data || []
-  }
+  // On the day DELIVERED, paged (lib/paid-deliveries.ts; owner 2 Dec: same rule as the TV wall and Finance).
+  // System live from SYSTEM_LIVE_FROM (owner, 4 Nov): trial rounds before it are not owed, so "Last" and
+  // "Owed" start there too.
+  const lifetimeDeliveries: any[] = await readPaidDeliveries(supabase, { riderIds, from: SYSTEM_LIVE_FROM })
 
   // Get payouts already made to each rider
   let riderPayouts: any[] = []
