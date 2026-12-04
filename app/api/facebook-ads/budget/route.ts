@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { MAX_EXTEND_DAYS, MIN_EXTEND_DAYS, planExtension } from '@/lib/ads/extension-plan'
+import { isPaused, parseAdsUsage, type AdsUsage } from '@/lib/facebook/ads-usage'
 
 const FACEBOOK_API_VERSION = 'v21.0'
 const FACEBOOK_GRAPH_URL = `https://graph.facebook.com/${FACEBOOK_API_VERSION}`
@@ -92,6 +93,8 @@ export async function POST(request: Request) {
         { status: 502 },
       )
     }
+    const usage = parseAdsUsage(readRes.headers)
+    if (isPaused(usage)) return pausedResponse(usage, accessToken)
 
     // ---- ONE CHANGE PER DAY ----
     // Facebook's activity log for this account (9-15 Oct) showed 125 budget
@@ -286,25 +289,69 @@ const isRateLimit = (code: number | undefined, message: string | undefined) =>
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+// One Facebook call never hangs the request: without this a slow answer kept
+// the dialog on "Extending 0/1" until the platform cut the function at 60 s.
+const CALL_TIMEOUT_MS = 12_000
+const fbFetch = (url: string, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
+
+// Facebook has paused edits on this ad account: answer at once, change nothing,
+// and say when it opens again. Retrying only spends more of the same quota.
+async function pausedResponse(usage: AdsUsage, accessToken: string, extra: Record<string, unknown> = {}) {
+  let account = 'this ad account'
+  if (usage.accountId) {
+    try {
+      const res = await fbFetch(`${FACEBOOK_GRAPH_URL}/act_${usage.accountId}?fields=name&access_token=${accessToken}`)
+      const json = await res.json()
+      if (typeof json?.name === 'string' && json.name) account = json.name
+    } catch {
+      // the name is a nicety
+    }
+  }
+  const retryAt = new Date(Date.now() + usage.waitMinutes * 60_000)
+  const at = retryAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Indian/Mauritius' })
+  console.warn('[facebook-ads/budget] account paused by Facebook', { account, accountId: usage.accountId, percent: usage.percent, waitMinutes: usage.waitMinutes })
+  return NextResponse.json(
+    {
+      error: `Facebook has paused changes on ${account} for about ${usage.waitMinutes} min (too many calls on that account: ${Math.round(usage.percent)}% of its limit). ${extra.budgetRaised ? 'The budget was raised but the end date did not move yet; after the pause extend it with "Keep budget" so the money is not added twice.' : 'Nothing was changed.'} Try again after ${at}.`,
+      code: 'account_paused',
+      paused: true,
+      retryAt: retryAt.toISOString(),
+      waitMinutes: usage.waitMinutes,
+      rateLimited: false,
+      ...extra,
+    },
+    { status: 429 },
+  )
+}
+
 async function graphWrite(campaignId: string, fields: Record<string, string>, accessToken: string) {
-  const res = await fetch(`${FACEBOOK_GRAPH_URL}/${campaignId}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ ...fields, access_token: accessToken }),
-  })
-  const json = await res.json()
-  const code: number | undefined = typeof json.error?.code === 'number' ? json.error.code : undefined
-  const message = json.error?.message as string | undefined
-  return { ok: res.ok && !json.error, error: message, rateLimited: !res.ok || json.error ? isRateLimit(code, message) : false }
+  try {
+    const res = await fbFetch(`${FACEBOOK_GRAPH_URL}/${campaignId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ ...fields, access_token: accessToken }),
+    })
+    const json = await res.json()
+    const code: number | undefined = typeof json.error?.code === 'number' ? json.error.code : undefined
+    const message = json.error?.message as string | undefined
+    const ok = res.ok && !json.error
+    if (!ok) console.warn('[facebook-ads/budget] write refused', { id: campaignId, fields: Object.keys(fields), code, subcode: json.error?.error_subcode, message })
+    return { ok, error: message, code, rateLimited: ok ? false : isRateLimit(code, message), usage: parseAdsUsage(res.headers) }
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === 'TimeoutError'
+    return { ok: false, error: timedOut ? 'Facebook did not answer within 12 s' : 'No connection to Facebook', code: undefined, rateLimited: false, usage: null }
+  }
 }
 
 // Same write, but a throttled answer is retried with growing pauses instead
-// of being reported. Three waits = ~25 s, inside the route's 60 s budget.
+// of being reported - unless Facebook says the account is paused for minutes
+// (then waiting seconds is pointless) or the request would run past `deadline`.
 const RETRY_WAITS_MS = [3_000, 8_000, 14_000]
-async function graphWriteRetrying(id: string, fields: Record<string, string>, accessToken: string) {
+async function graphWriteRetrying(id: string, fields: Record<string, string>, accessToken: string, deadline = Number.POSITIVE_INFINITY) {
   let last = await graphWrite(id, fields, accessToken)
   for (const wait of RETRY_WAITS_MS) {
-    if (last.ok || !last.rateLimited) return last
+    if (last.ok || !last.rateLimited || isPaused(last.usage)) return last
+    if (Date.now() + wait + CALL_TIMEOUT_MS > deadline) return last
     await sleep(wait)
     last = await graphWrite(id, fields, accessToken)
   }
@@ -333,15 +380,31 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
     )
   }
 
-  const readRes = await fetch(
-    `${FACEBOOK_GRAPH_URL}/${campaignId}?fields=lifetime_budget,daily_budget,budget_remaining,start_time,stop_time&access_token=${accessToken}`,
-  )
+  // Everything below must finish well inside maxDuration (60 s), or the
+  // platform cuts the request and the dialog only learns "no answer".
+  const deadline = Date.now() + 45_000
+  let readRes: Response
+  try {
+    readRes = await fbFetch(
+      `${FACEBOOK_GRAPH_URL}/${campaignId}?fields=account_id,lifetime_budget,daily_budget,budget_remaining,start_time,stop_time&access_token=${accessToken}`,
+    )
+  } catch {
+    return NextResponse.json({ error: 'Facebook did not answer when reading the campaign. Nothing was changed.', rateLimited: false, budgetRaised: false }, { status: 504 })
+  }
   const current = await readRes.json()
   if (!readRes.ok || current.error) {
     return NextResponse.json(
       { error: current.error?.message || 'Could not read the campaign from Facebook' },
       { status: 502 },
     )
+  }
+  // Reads still pass while Facebook refuses writes, so this is the moment to
+  // know: a paused account would only fail every write below, slowly.
+  const usage = parseAdsUsage(readRes.headers)
+  if (isPaused(usage)) {
+    const target = typeof rawTarget === 'string' ? new Date(rawTarget).getTime() : Number.NaN
+    const alreadyThere = Number.isFinite(target) && current.stop_time && new Date(current.stop_time).getTime() >= target - 60_000
+    if (!alreadyThere) return pausedResponse({ ...usage, accountId: usage.accountId ?? (current.account_id || null) }, accessToken, { budgetRaised: false })
   }
   if (!current.stop_time) {
     return NextResponse.json(
@@ -402,7 +465,8 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
     minRate = plan.minRate
 
     // Keep-budget with enough left: nothing to write, only the date moves.
-    const budgetWrite = next === lifetime ? { ok: true, error: undefined, rateLimited: false } : await graphWriteRetrying(campaignId, { lifetime_budget: String(next) }, accessToken)
+    const budgetWrite = next === lifetime ? { ok: true, error: undefined, rateLimited: false, usage: null } : await graphWriteRetrying(campaignId, { lifetime_budget: String(next) }, accessToken, deadline)
+    if (!budgetWrite.ok && isPaused(budgetWrite.usage)) return pausedResponse(budgetWrite.usage, accessToken, { budgetRaised: false })
     if (!budgetWrite.ok) {
       return NextResponse.json(
         {
@@ -427,22 +491,31 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
   // The list itself gets throttled too: a throttled list is NOT "no ad sets"
   // (the 15 Oct repair script made that mistake and reported 30 moves that
   // never happened), so it is retried like the writes.
-  let adsetsRes: Response
-  let adsets: { data?: { id: string }[]; error?: { code?: number; message?: string } }
-  for (let attempt = 0; ; attempt += 1) {
-    adsetsRes = await fetch(
-      `${FACEBOOK_GRAPH_URL}/${campaignId}/adsets?fields=id,end_time&limit=100&access_token=${accessToken}`,
-    )
-    adsets = await adsetsRes.json()
-    if (!adsets.error || !isRateLimit(adsets.error.code, adsets.error.message) || attempt >= RETRY_WAITS_MS.length) break
-    await sleep(RETRY_WAITS_MS[attempt])
-  }
-  const adsetIds: string[] = Array.isArray(adsets?.data) ? adsets.data.map((a: { id: string }) => a.id) : []
   // Whatever fails from here on, the budget is already up: the client must
   // retry with dateOnly, never with a fresh budget raise.
   const budgetRaised = lifetime > 0 && !dateOnly && next !== lifetime
   const raisedNote = budgetRaised && next !== null ? ` (the budget was already raised to ${(next / 100).toFixed(2)})` : ''
-  if (!adsetsRes.ok || adsets.error || adsetIds.length === 0) {
+  let adsetsOk = false
+  let adsets: { data?: { id: string }[]; error?: { code?: number; message?: string } } = {}
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const adsetsRes = await fbFetch(
+        `${FACEBOOK_GRAPH_URL}/${campaignId}/adsets?fields=id,end_time&limit=100&access_token=${accessToken}`,
+      )
+      adsets = await adsetsRes.json()
+      adsetsOk = adsetsRes.ok
+      const listUsage = parseAdsUsage(adsetsRes.headers)
+      if (adsets.error && isPaused(listUsage)) return pausedResponse(listUsage, accessToken, { budgetRaised })
+    } catch {
+      adsets = { error: { message: 'Facebook did not answer when listing the ad sets' } }
+      adsetsOk = false
+    }
+    if (!adsets.error || !isRateLimit(adsets.error.code, adsets.error.message) || attempt >= RETRY_WAITS_MS.length) break
+    if (Date.now() + RETRY_WAITS_MS[attempt] + CALL_TIMEOUT_MS > deadline) break
+    await sleep(RETRY_WAITS_MS[attempt])
+  }
+  const adsetIds: string[] = Array.isArray(adsets?.data) ? adsets.data.map((a: { id: string }) => a.id) : []
+  if (!adsetsOk || adsets.error || adsetIds.length === 0) {
     return NextResponse.json(
       {
         error: (adsets.error?.message || 'Could not list the ad sets to move the end date') + raisedNote,
@@ -455,8 +528,13 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
   const stopIso = newEnd.toISOString()
   // One ad set at a time: parallel writes are exactly what trips the throttle
   const dateWrites: Awaited<ReturnType<typeof graphWrite>>[] = []
-  for (const id of adsetIds) dateWrites.push(await graphWriteRetrying(id, { end_time: stopIso }, accessToken))
+  for (const id of adsetIds) {
+    const w = await graphWriteRetrying(id, { end_time: stopIso }, accessToken, deadline)
+    dateWrites.push(w)
+    if (!w.ok) break
+  }
   const failed = dateWrites.find((w) => !w.ok)
+  if (failed && isPaused(failed.usage)) return pausedResponse(failed.usage, accessToken, { budgetRaised })
   if (failed) {
     return NextResponse.json(
       {
@@ -474,9 +552,13 @@ async function extendCampaign(campaignId: string, rawDays: unknown, accessToken:
   let confirmedStop = stopIso
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt > 0) await sleep(2_000)
-    const afterRes = await fetch(`${FACEBOOK_GRAPH_URL}/${campaignId}?fields=stop_time&access_token=${accessToken}`)
-    const after = await afterRes.json()
-    if (typeof after?.stop_time === 'string') confirmedStop = after.stop_time
+    try {
+      const afterRes = await fbFetch(`${FACEBOOK_GRAPH_URL}/${campaignId}?fields=stop_time&access_token=${accessToken}`)
+      const after = await afterRes.json()
+      if (typeof after?.stop_time === 'string') confirmedStop = after.stop_time
+    } catch {
+      // the ad set writes succeeded; a slow read-back is re-tried
+    }
     if (new Date(confirmedStop).getTime() >= newEnd.getTime() - 60_000) break
   }
   if (new Date(confirmedStop).getTime() < newEnd.getTime() - 60_000) {

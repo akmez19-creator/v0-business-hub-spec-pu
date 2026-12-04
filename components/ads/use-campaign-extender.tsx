@@ -14,7 +14,9 @@ import { planExtension } from '@/lib/ads/extension-plan'
  * retry after a lost answer can never add the days - or the budget - twice.
  */
 
-type ExtendFailure = { error: string; budgetRaised: boolean; rateLimited: boolean; lost: boolean }
+// `paused`: Facebook is refusing edits on the whole ad account for minutes
+// (4 Dec, MBM): retrying in seconds only spins the dialog, so stop and say when.
+type ExtendFailure = { error: string; budgetRaised: boolean; rateLimited: boolean; lost: boolean; paused: boolean }
 
 export type ExtendResult = { note: string; newStopTime: string | null }
 
@@ -44,9 +46,9 @@ export function useCampaignExtender({
         signal: AbortSignal.timeout(75_000),
       })
       const json = await res.json().catch(() => null)
-      if (!json) return { error: `Facebook took too long to answer (HTTP ${res.status})`, budgetRaised: false, rateLimited: false, lost: true }
+      if (!json) return { error: `Facebook took too long to answer (HTTP ${res.status})`, budgetRaised: false, rateLimited: false, lost: true, paused: false }
       if (!res.ok || !json.success) {
-        return { error: json.error || 'Facebook rejected the budget change', budgetRaised: json.budgetRaised === true || dateOnly, rateLimited: json.rateLimited === true, lost: false }
+        return { error: json.error || 'Facebook rejected the budget change', budgetRaised: json.budgetRaised === true || dateOnly, rateLimited: json.rateLimited === true, lost: false, paused: json.paused === true }
       }
       const ends = json.newStopTime ? new Date(json.newStopTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : null
       onExtended?.(c.id, {
@@ -57,7 +59,7 @@ export function useCampaignExtender({
       })
       return null
     } catch {
-      return { error: 'No answer from Facebook (connection or timeout)', budgetRaised: false, rateLimited: false, lost: true }
+      return { error: 'No answer from Facebook (connection or timeout)', budgetRaised: false, rateLimited: false, lost: true, paused: false }
     }
   }
 
@@ -77,6 +79,7 @@ export function useCampaignExtender({
       setStatus(attempt === 0 ? `${c.name}: ${keepBudget ? 'moving the end date on Facebook…' : 'raising the budget, then moving the end date on Facebook…'}` : `${c.name}: checking Facebook again (try ${attempt + 1} of 3)…`)
       failure = await request(c, extraDays, targetEnd, dateOnly, keepBudget)
       if (!failure) { setStatus(null); return null }
+      if (failure.paused) break
       if (failure.budgetRaised || failure.lost) dateOnly = true
       if (!failure.rateLimited && !failure.budgetRaised && !failure.lost) break
     }
