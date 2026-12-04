@@ -11,12 +11,12 @@
  * interested in." (15), "Hello, Which product are you interested in?" (9).
  */
 
-import { ATTACHMENT_MARKER, MISSING_TEXT_MARKER, TRUNCATED_MARKER, UNAVAILABLE_MARKER } from '@/lib/whatsapp/draft-policy'
+import { ATTACHMENT_MARKER, MISSING_TEXT_MARKER, REACTION_MARKER, TRUNCATED_MARKER, UNAVAILABLE_MARKER } from '@/lib/whatsapp/draft-policy'
 
 /** The team's own opener, sent as-is: no model call, nothing to hallucinate from. */
 export const UNREADABLE_OPENER = 'Hello, which product are you interested in?'
 
-const MARKERS = [ATTACHMENT_MARKER, UNAVAILABLE_MARKER, MISSING_TEXT_MARKER, TRUNCATED_MARKER]
+const MARKERS = [ATTACHMENT_MARKER, UNAVAILABLE_MARKER, MISSING_TEXT_MARKER, TRUNCATED_MARKER, REACTION_MARKER]
 
 /**
  * True when at least one "Customer:" line of the prompt transcript carries

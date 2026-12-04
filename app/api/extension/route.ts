@@ -128,11 +128,14 @@ export async function GET(request: NextRequest) {
     // Get localities (regions) with their assigned contractor / default rider
     const { data: localities } = await supabase
       .from('localities')
-      .select('name, contractor:contractors(name), rider:riders(name)')
+      .select('name, district, contractor:contractors(name), rider:riders(name)')
       .eq('is_active', true)
       .order('name', { ascending: true })
     
     const regions = (localities || []).map(l => l.name)
+    // Lead Desk's locality cross-check compares districts (Cedric, 3 Dec: "Cite
+    // la chaux Mahébourg" booked on Mare La Chaux, Flacq). The extension ignores it.
+    const regionDistrict: Record<string, string | null> = Object.fromEntries((localities || []).map((l: { name: string; district?: string | null }) => [l.name, l.district ?? null]))
     // Map: region name -> { contractor, rider } for delivery display in the widget
     const regionDelivery: Record<string, { contractor: string; rider: string | null }> = {}
     for (const l of (localities || []) as any[]) {
@@ -232,6 +235,7 @@ return NextResponse.json({
   products: productsWithVariantData || [],
       regions,
       regionDelivery,
+      regionDistrict,
       role,
       settings,
       worktime: {

@@ -1484,6 +1484,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 onChange={(next, field) => updateSession(selected.key, (state) => ({ ...state, order: next,
                   orderTouched: { ...state.orderTouched, [field]: true } }))}
                 salesTypeConfirmed={Boolean(session.orderTouched.salesType)}
+                aiRegion={session.aiOrder?.region ?? null}
   aiPending={assisting} unmatched={unmatched} onPrefill={prefillOrder}
                 onOrderCreated={({ proformaLink }) => updateSession(selected.key, (state) => proformaLink && !state.draft.trim()
                   ? { ...state, draft: 'Here is your order confirmation: ' + proformaLink, draftTouched: true, draftVersion: state.draftVersion + 1, draftOrigin: 'order' } : state)}

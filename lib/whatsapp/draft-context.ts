@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { requireWhatsAppInboxUser, requireWhatsAppNumber, validateWhatsAppScope } from '@/lib/whatsapp/number-scope'
 import { getDraftReadiness } from './draft-readiness'
-import { buildWhatsAppDraftHistory, freshReadableWhatsAppText, WhatsAppDraftBlocked, type DraftMessage } from './draft-policy'
+import { buildWhatsAppDraftHistory, freshReadableWhatsAppText, isUnreadableRow, WhatsAppDraftBlocked, type DraftMessage } from './draft-policy'
 import { currentDeliveryPin, withoutPinMetadata, type DeliveryPinEvidence } from './delivery-pin'
 import type { DatedTurn } from '@/lib/inbox/thread-subject'
 
@@ -69,7 +69,7 @@ export async function loadWhatsAppDraftContext(
     const history = buildWhatsAppDraftHistory(scopedRows.map((row) => ({ ...withoutPinMetadata(row), at: row.at })), { attachmentsReviewed })
     const deliveryPinSince = (at?: number) => currentDeliveryPin(at === undefined ? scopedRows : scopedRows.filter((row) => row.at >= at))
     // Every turn the model reads as a marker rather than words: media, blanks and lost text.
-    const attachmentCount = rows.filter((row) => row.media_id || !(typeof row.body === 'string' && row.body.trim())).length
+    const attachmentCount = rows.filter(isUnreadableRow).length
     const fingerprint = createHash('sha256').update(JSON.stringify([contact.activity_version, rows])).digest('hex')
     await db.query('COMMIT')
     return { waId: waId as string, phoneNumberId: phone, ...history, deliveryPinSince, fingerprint, contextVersion: readiness.contextVersion, attachmentsReviewed, attachmentCount, standaloneQuoteOnly }

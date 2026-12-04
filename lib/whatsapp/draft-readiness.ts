@@ -1,6 +1,7 @@
 import 'server-only'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { requireWhatsAppNumber, validateWhatsAppScope } from '@/lib/whatsapp/number-scope'
+import { isUnreadableRow } from './draft-policy'
 
 /**
  * What the AI can actually read in a stored WhatsApp thread.
@@ -34,8 +35,9 @@ export async function readDraftReadiness(db: Db, phoneNumberId: string, waId: st
      WHERE phone_number_id=$1 AND wa_id=$2 ORDER BY created_at DESC,id DESC LIMIT 2000`,
     [phoneNumberId, waId],
   )).rows
-  // Readable = the model can see words. Media it cannot open and receipts with no text cannot.
-  const unsupportedOriginalCount = rows.filter(row => row.media_id || !String(row.body ?? '').trim()).length
+  // Readable = the model can see words. Media it cannot open and receipts with no text cannot;
+  // a reaction can (draft-policy isUnreadableRow).
+  const unsupportedOriginalCount = rows.filter(isUnreadableRow).length
   const version = (await db.query(
     `SELECT COALESCE((SELECT activity_version FROM public.whatsapp_conversations WHERE phone_number_id=$1 AND wa_id=$2),0) AS version`,
     [phoneNumberId, waId],

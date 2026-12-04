@@ -39,6 +39,20 @@ export const REVIEWABLE_DRAFT_REASONS: ReadonlySet<string> = new Set([
 
 export const ATTACHMENT_MARKER = '[photo or attachment - not seen by the AI, reviewed by the agent]'
 export const UNAVAILABLE_MARKER = '[message unavailable from WhatsApp - a reaction, deleted or view-once message; it had no readable content]'
+/** The customer reacted (usually 👍) to a message; the emoji itself is not stored. Never a new request or a yes to a new question. */
+export const REACTION_MARKER = '(reacted to the previous message)'
+
+/** A WhatsApp reaction (👍 on one of our messages): stored with no text and no media. */
+export const isReaction = (row: { type?: unknown; media_id?: unknown }) => row.type === 'reaction' && !row.media_id
+
+/**
+ * A stored turn the model cannot read: media it cannot open, or no words at all.
+ * A reaction is not one - it carries no words to miss. Cedric (3 Dec) had a 👍
+ * from 8 Nov and every later turn was held "photo or voice note unread"; 47
+ * threads that week were held by reactions alone, so people booked them.
+ */
+export const isUnreadableRow = (row: { type?: unknown; body?: unknown; media_id?: unknown }) =>
+  !isReaction(row) && Boolean(row.media_id || !String(row.body ?? '').trim())
 /** A text message whose words never reached us (a delivery receipt with no stored copy). */
 export const MISSING_TEXT_MARKER = '[message text not available to the AI - the agent has read it in WhatsApp]'
 /** Oldest turns dropped to fit the model window; the agent still sees them in the thread. */
@@ -112,6 +126,12 @@ function renderTurns(rows: readonly DraftMessage[], reviewed: boolean): string[]
     // forwarded texts `unsupported` while still delivering the words. Readable text is
     // readable whatever the label; only a message with NO text is a blank.
     if (!caption) {
+      // A reaction has no words to miss (draft-readiness does not count it either):
+      // the model sees that one happened, never a gap that blocks the thread.
+      if (row.type === 'reaction') {
+        turns.push(`${speaker}: ${REACTION_MARKER}`)
+        continue
+      }
       if (row.type !== 'text') {
         if (reviewed) {
           // No media id and no words: Meta itself delivered nothing (error 131060 -
