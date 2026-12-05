@@ -69,7 +69,8 @@ export default async function RiderPayPage({ searchParams }: { searchParams: Pro
   return (
     <div className="flex flex-col gap-3 px-3 pb-28 pt-3">
       {tabs}
-      <RiderPayOverview contractors={contractors} dues={dues} throughMonday={lastClosed} settlements={settlements} />
+      {/* Owner, 5 Dec: "take all his payout" - Pay & settle covers EVERY week up to today, the running one included. */}
+      <RiderPayOverview contractors={contractors} dues={dues} throughMonday={currentMonday} throughLabel={`today${pay.lastDay ? ` (results up to ${pay.lastDay.slice(8)}/${pay.lastDay.slice(5, 7)})` : ''}`} settlements={settlements} />
     </div>
   )
 }
