@@ -172,6 +172,20 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
     // `stock_verified` + `van_confirmed_by` = the storekeeper closed the unit as KEPT ON THE VAN for this round
     // (settle / auto-keep), not received back: the rider is delivering it today, so his result is still editable.
     if (lock?.stock_verified && !lock?.van_confirmed_by) reasons.push('goods already received by the store')
+    // SAME RESULT, SAME MONEY = nothing to correct (Patrice re-saved christel AK-1017325 "Delivered, Juice Rs 475"
+    // on 26 Nov, 5 Dec): it took her Rs 475 out of his Rs 7,897 transfer and wrote a -475 adjustment for nothing.
+    // Only a note is kept; the counted / transferred marks and the transfer stay as they are.
+    const before = { cash: Number(lock?.payment_cash) || 0, juice: Number(lock?.payment_juice) || 0, bank: Number(lock?.payment_bank) || 0 }
+    const sameMoney = outcome.kind === 'delivered' && d.status === 'delivered' && !postponedOffRound
+      && !outcome.qtyTaken && !outcome.extras?.length
+      && before[outcome.payment] === Number(outcome.amount) && before.cash + before.juice + before.bank === Number(outcome.amount)
+    if (reasons.length && sameMoney) {
+      if (outcome.note?.trim()) {
+        const { data: cur } = await db.from('deliveries').select('delivery_notes').eq('id', deliveryId).single()
+        await db.from('deliveries').update({ delivery_notes: [cur?.delivery_notes, `${outcome.note.trim()} (${who})`].filter(Boolean).join('\n'), updated_at: now }).eq('id', deliveryId)
+      }
+      return { success: true, liftedTo: null, unchanged: true }
+    }
     const canOverride = ['admin', 'manager', 'storekeeper'].includes(profile.role)
     // Owner, 5 Dec: the contractor must be able to correct a round after the store counted it (shortage days).
     // MONEY locks are lifted for him too - the counted/transferred amount is written as a negative adjustment
