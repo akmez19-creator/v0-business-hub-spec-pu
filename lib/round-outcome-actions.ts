@@ -532,7 +532,10 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
   // Keep the day's opening-stock sheet (delivered / postponed / returning) in step with this entry.
   const contractorForStock = d.contractor_id ?? (d.rider_id ? (await db.from('riders').select('contractor_id').eq('id', d.rider_id).single()).data?.contractor_id : null)
   if (contractorForStock) await refreshDailyStockCounts(db, contractorForStock, round)
-  if (resyncCount) await resyncStoreCount(db, resyncCount)
+  // Any result entered on a round the store already counted moves its expected cash - also an order that was never
+  // counted itself (added late, CMS -> delivered). resyncStoreCount does nothing when there is no count or it agrees.
+  const countContractor = resyncCount?.contractorId ?? contractorForStock
+  if (countContractor) await resyncStoreCount(db, resyncCount ?? { contractorId: countContractor, date: round, why: `${d.order_code} ${d.customer_name ?? ''} changed by ${who}` })
 
   for (const p of ['/dashboard/contractors/close-round', '/dashboard/storekeeper/round', '/dashboard/storekeeper/shortages', '/dashboard/contractors/stock', '/dashboard/contractors/cash-collection', '/dashboard/contractors/juice-collection', '/dashboard/storekeeper/stock-in', '/dashboard/storekeeper/cash-collection']) revalidatePath(p)
   return { success: true, liftedTo }
