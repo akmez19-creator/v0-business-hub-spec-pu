@@ -181,9 +181,10 @@ export function JuiceCollectionPage({ userId, deliveries, contractors, available
             contractorsWithJuice.map(contractor => {
               const cDeliveries = contractorDeliveries.get(contractor.id) || []
               const total = cDeliveries.reduce((t, d) => t + d.payment_juice, 0)
-              const hasTransferProof = cDeliveries.some(d => d.juice_transfer_reference)
-              const transferRef = cDeliveries.find(d => d.juice_transfer_reference)?.juice_transfer_reference
-              const transferAmount = cDeliveries.find(d => d.juice_transfer_amount)?.juice_transfer_amount || 0
+              const cTransfers = groupTransfers(cDeliveries.filter(d => d.juice_transferred_at))
+              const hasTransferProof = cTransfers.some(t => t.reference)
+              const transferRef = cTransfers.map(t => t.reference).filter(Boolean).join(' + ')
+              const transferAmount = cTransfers.reduce((s, t) => s + (t.declared ?? 0), 0)
               
               return (
                 <button
@@ -255,6 +256,20 @@ export function JuiceCollectionPage({ userId, deliveries, contractors, available
   )
 }
 
+/** One contractor transfer = the rows sharing juice_transferred_at; its proof sits on one of them. */
+function groupTransfers(rows: Delivery[]) {
+  const byAt = new Map<string, Delivery[]>()
+  for (const d of rows) if (d.juice_transferred_at) byAt.set(d.juice_transferred_at, [...(byAt.get(d.juice_transferred_at) ?? []), d])
+  return [...byAt.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([at, list]) => ({
+    at,
+    rows: list,
+    covered: list.reduce((s, d) => s + d.payment_juice, 0),
+    reference: list.find(d => d.juice_transfer_reference)?.juice_transfer_reference ?? null,
+    declared: list.find(d => d.juice_transfer_amount != null)?.juice_transfer_amount ?? null,
+    screenshot: list.find(d => d.juice_transfer_screenshot)?.juice_transfer_screenshot ?? null,
+  }))
+}
+
 // Contractor Juice Sheet Component
 function ContractorJuiceSheet({ 
   contractor, 
@@ -283,14 +298,12 @@ function ContractorJuiceSheet({
   const totalExpected = batch.reduce((t, d) => t + d.payment_juice, 0)
   const awaitingTotal = awaiting.reduce((t, d) => t + d.payment_juice, 0)
 
-  // Check if contractor has uploaded transfer proof
-  const hasTransferProof = batch.some(d => d.juice_transfer_reference)
-  const transferScreenshot = batch.find(d => d.juice_transfer_screenshot)?.juice_transfer_screenshot
-  const transferReference = batch.find(d => d.juice_transfer_reference)?.juice_transfer_reference
-  const transferAmount = batch.find(d => d.juice_transfer_amount)?.juice_transfer_amount || 0
-  const transferredAt = batch.find(d => d.juice_transferred_at)?.juice_transferred_at
-
-  // Use transfer amount if available, otherwise expected
+  // A day can hold SEVERAL transfers (Patrice 10 Nov: FT263153R0DJ Rs 5,625 + FT26315N3PGD Rs 1,425). Each transfer
+  // (same juice_transferred_at) carries its reference / amount / screenshot on ONE of its rows; reading only the
+  // first showed one screenshot and compared Rs 5,625 with Rs 7,050 = a false "difference".
+  const transfers = groupTransfers(transferred)
+  const hasTransferProof = transfers.some(t => t.reference)
+  const transferAmount = transfers.reduce((s, t) => s + (t.declared ?? 0), 0)
   const counted = hasTransferProof ? transferAmount : totalExpected
   const diff = counted - totalExpected
 
@@ -368,41 +381,41 @@ function ContractorJuiceSheet({
             <CardContent className="py-4 px-4">
               <div className="flex items-center gap-2 mb-3">
                 <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-                <p className="text-sm font-bold text-emerald-500">Transfer Confirmed by Contractor</p>
+                <p className="text-sm font-bold text-emerald-500">
+                  {transfers.length > 1 ? `${transfers.length} transfers by the contractor` : 'Transfer Confirmed by Contractor'}
+                </p>
+                {transfers.length > 1 && <p className="ml-auto text-sm font-bold text-emerald-400">{fmtRs(transferAmount)}</p>}
               </div>
-              
-              {/* Transaction Reference */}
-              <div className="bg-background/50 rounded-lg p-3 mb-3">
-                <p className="text-[10px] text-muted-foreground uppercase mb-1">Transaction Reference</p>
-                <p className="font-mono font-bold text-emerald-400">{transferReference}</p>
+
+              <div className="flex flex-col gap-3">
+                {transfers.map((t, i) => (
+                  <div key={t.at} className="rounded-lg bg-background/50 p-3 flex flex-col gap-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[10px] text-muted-foreground uppercase">{transfers.length > 1 ? `Transfer ${i + 1} · reference` : 'Transaction Reference'}</p>
+                        <p className="font-mono font-bold text-emerald-400 break-all">{t.reference ?? 'No reference'}</p>
+                        <p className="text-[10px] text-muted-foreground mt-0.5">
+                          Sent {new Date(t.at).toLocaleString('en-GB', { timeZone: 'Indian/Mauritius', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {t.rows.length} order{t.rows.length === 1 ? '' : 's'} {fmtRs(t.covered)}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="text-[10px] text-muted-foreground uppercase">Declared</p>
+                        <p className="text-xl font-black text-emerald-400">{t.declared === null ? '—' : fmtRs(t.declared)}</p>
+                        {t.declared !== null && t.declared !== t.covered && (
+                          <p className="text-[10px] font-semibold text-amber-500">{t.declared > t.covered ? '+' : ''}{fmtRs(t.declared - t.covered)} vs its orders</p>
+                        )}
+                      </div>
+                    </div>
+                    {t.screenshot ? (
+                      <a href={t.screenshot} target="_blank" rel="noopener noreferrer">
+                        <img src={t.screenshot} alt={`Transfer screenshot ${t.reference ?? i + 1}`} className="w-full rounded-lg border border-emerald-500/30 hover:opacity-90 transition-opacity" />
+                      </a>
+                    ) : (
+                      <p className="text-[11px] text-amber-500">No screenshot with this transfer.</p>
+                    )}
+                  </div>
+                ))}
               </div>
-              
-              {/* Transfer Amount */}
-              <div className="bg-background/50 rounded-lg p-3 mb-3">
-                <p className="text-[10px] text-muted-foreground uppercase mb-1">Transfer Amount</p>
-                <p className="text-2xl font-black text-emerald-400">{fmtRs(transferAmount)}</p>
-                {transferredAt && (
-                  <p className="text-[10px] text-muted-foreground mt-1">
-                    Transferred on {new Date(transferredAt).toLocaleDateString('en-US', { 
-                      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' 
-                    })}
-                  </p>
-                )}
-              </div>
-              
-              {/* Screenshot Preview */}
-              {transferScreenshot && (
-                <div>
-                  <p className="text-[10px] text-muted-foreground uppercase mb-2">Transfer Screenshot</p>
-                  <a href={transferScreenshot} target="_blank" rel="noopener noreferrer">
-                    <img 
-                      src={transferScreenshot} 
-                      alt="Transfer proof" 
-                      className="w-full rounded-lg border border-emerald-500/30 hover:opacity-90 transition-opacity"
-                    />
-                  </a>
-                </div>
-              )}
             </CardContent>
           </Card>
         ) : (
@@ -468,17 +481,22 @@ function ContractorJuiceSheet({
             </div>
           </div>
           
-          <div className="divide-y">
-            {batch.map(d => (
-              <div key={d.id} className="px-4 py-3 flex items-center justify-between">
-                <div>
-                  <p className="font-medium text-sm">{d.customer_name || d.index_no}</p>
-                  <p className="text-xs text-muted-foreground">{d.rider_name}</p>
-                </div>
-                <p className="font-semibold text-purple-400">{fmtRs(d.payment_juice)}</p>
+          {(transfers.length ? transfers.map((t, i) => ({ key: t.at, label: transfers.length > 1 ? `Transfer ${i + 1}${t.reference ? ` · ${t.reference}` : ''}` : null, rows: t.rows })) : [{ key: 'all', label: null, rows: batch }]).map(group => (
+            <div key={group.key}>
+              {group.label && <p className="px-4 pt-3 text-[11px] font-semibold uppercase text-muted-foreground">{group.label}</p>}
+              <div className="divide-y">
+                {group.rows.map(d => (
+                  <div key={d.id} className="px-4 py-3 flex items-center justify-between">
+                    <div>
+                      <p className="font-medium text-sm">{d.customer_name || d.index_no}</p>
+                      <p className="text-xs text-muted-foreground">{d.rider_name}</p>
+                    </div>
+                    <p className="font-semibold text-purple-400">{fmtRs(d.payment_juice)}</p>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </div>
+          ))}
         </div>
       </div>
 
