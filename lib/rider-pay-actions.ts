@@ -61,8 +61,10 @@ export async function payAndSettle(input: { contractorId: string; throughMonday:
     status: 'completed', processed_by: user.id, reference_date: today,
   }).select('id').single()
   if (txError) return { error: txError.message }
-  // Same wallet bookkeeping as Finance > Payments (recordContractorPayout).
-  await db.from('wallets').update({ balance: Number(wallet!.balance || 0) + gross, total_earned: Number(wallet!.total_earned || 0) + gross, updated_at: new Date().toISOString() }).eq('id', wallet!.id)
+  // A payout is money OUT of what he is owed (same direction as withdrawals). The screens read the transactions
+  // (lib/contractor-balance.ts); this column is kept consistent for anything else that looks at it.
+  const { data: w } = await db.from('wallets').select('balance, total_paid_out').eq('id', wallet!.id).single()
+  await db.from('wallets').update({ balance: Number(w?.balance || 0) - gross, total_paid_out: Number(w?.total_paid_out || 0) + gross, updated_at: new Date().toISOString() }).eq('id', wallet!.id)
 
   const { error: sError } = await db.from('contractor_due_settlements').insert({
     contractor_id: c.contractorId, pay_through: last, gross_pay: gross, cash_due: cashPart, juice_due: juicePart,
@@ -70,6 +72,6 @@ export async function payAndSettle(input: { contractorId: string; throughMonday:
   })
   if (sError) return { error: `Payout recorded, but the settlement was not saved: ${sError.message}` }
 
-  for (const p of ['/dashboard/storekeeper/rider-pay', '/dashboard/storekeeper/shortages', '/dashboard/contractors/cash-collection', '/dashboard/deliveries/payments', '/dashboard/contractors/earnings']) revalidatePath(p)
+  for (const p of ['/dashboard/storekeeper/rider-pay', '/dashboard/storekeeper/shortages', '/dashboard/contractors/cash-collection', '/dashboard/deliveries/payments', '/dashboard/contractors/earnings', '/dashboard/contractors/wallet', '/dashboard/contractors']) revalidatePath(p)
   return { success: true, gross, deducted, handedOver }
 }

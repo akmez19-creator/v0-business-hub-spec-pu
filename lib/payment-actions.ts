@@ -134,18 +134,20 @@ export async function recordContractorPayout(contractorId: string, amount: numbe
 
   if (txError) return { error: txError.message }
 
-  // Update wallet - credit balance + total_earned
+  // A payout is money OUT of what he is owed (5 Dec: it was ADDED here, and the contractor pill read the column
+  // as adjustments, so a payout never lowered his balance). Screens now read lib/contractor-balance.ts.
   await supabase
     .from('wallets')
     .update({
-      balance: (wallet.balance || 0) + amount,
-      total_earned: (wallet.total_earned || 0) + amount,
+      balance: (Number(wallet.balance) || 0) - amount,
+      total_paid_out: (Number(wallet.total_paid_out) || 0) + amount,
       updated_at: new Date().toISOString(),
     })
     .eq('id', wallet.id)
 
   revalidatePath('/dashboard/admin/team')
   revalidatePath('/dashboard/contractors/earnings')
+  revalidatePath('/dashboard/contractors/wallet')
   return { success: true }
 }
 

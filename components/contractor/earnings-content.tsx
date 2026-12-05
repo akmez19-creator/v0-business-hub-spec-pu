@@ -4,6 +4,7 @@ import React, { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
+import type { LastSettlement } from '@/lib/contractor-balance'
 import {
   Wallet,
   WalletCards,
@@ -54,6 +55,9 @@ interface ContractorEarningsContentProps {
     isContractorSelf: boolean
   }[]
   recentPayouts: any[]
+  /** Overall, since the start (lib/contractor-balance.ts): the same figure as the header pill. */
+  owed: { earned: number; paidOut: number; adjustments: number; balance: number }
+  lastSettlement: LastSettlement | null
   pendingWithdrawals?: any[]
   pendingRiderWithdrawals?: any[]
 }
@@ -80,6 +84,8 @@ export function ContractorEarningsContent({
   totalRiders,
   riderEarnings,
   recentPayouts,
+  owed,
+  lastSettlement,
   pendingWithdrawals = [],
   pendingRiderWithdrawals = [],
 }: ContractorEarningsContentProps) {
@@ -92,6 +98,7 @@ export function ContractorEarningsContent({
   }
   const current = periodStats[selectedPeriod] || empty
   const monthData = periodStats['month'] || empty
+  const available = owed.balance - monthlySalary
 
   return (
     <div className="px-4 py-4 space-y-4">
@@ -289,28 +296,35 @@ export function ContractorEarningsContent({
           <div>
             <p className="text-[10px] text-muted-foreground">Cash Available to Withdraw</p>
             <p className="text-2xl font-bold text-emerald-500">
-              Rs {Math.max(0, monthData.contractorEarnings - totalPaidOut).toLocaleString()}
+              Rs {Math.max(0, available).toLocaleString()}
             </p>
             <p className="text-[10px] text-muted-foreground">
-              Total earned Rs {monthData.contractorEarnings.toLocaleString()} - Paid out Rs {totalPaidOut.toLocaleString()}
+              Earned since the start Rs {owed.earned.toLocaleString()} - Paid out Rs {owed.paidOut.toLocaleString()}{owed.adjustments ? ` ${owed.adjustments > 0 ? '+' : '-'} adjustments Rs ${Math.abs(owed.adjustments).toLocaleString()}` : ''}
             </p>
           </div>
           <div className={cn(
             "px-3 py-1.5 rounded-full text-[10px] font-medium",
-            (monthData.contractorEarnings - monthlySalary - totalPaidOut) > 0
+            available > 0
               ? "bg-emerald-500/20 text-emerald-500"
               : "bg-muted/50 text-muted-foreground"
           )}>
-            {(monthData.contractorEarnings - monthlySalary - totalPaidOut) > 0 ? 'Withdrawable' : 'Settled'}
+            {available > 0 ? 'Withdrawable' : 'Settled'}
           </div>
         </div>
+        {lastSettlement && (
+          <p className="mt-3 border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground text-pretty">
+            Last paid {new Date(lastSettlement.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Indian/Mauritius' })}:
+            {' '}Rs {lastSettlement.gross.toLocaleString()} = <span className="text-emerald-500">Rs {lastSettlement.handedOver.toLocaleString()} handed over</span>
+            {lastSettlement.deducted > 0 && <> + <span className="text-red-500">Rs {lastSettlement.deducted.toLocaleString()} shortages settled</span> (cash Rs {lastSettlement.cash.toLocaleString()}, Juice Rs {lastSettlement.juice.toLocaleString()})</>}
+          </p>
+        )}
       </div>
 
       {/* Withdrawal Request + Pending */}
       <WithdrawalSection
         requesterType="contractor"
         requesterId={contractor.id}
-        balance={Math.max(0, monthData.contractorEarnings - monthlySalary - totalPaidOut)}
+        balance={Math.max(0, available)}
         pendingWithdrawals={pendingWithdrawals}
       />
 

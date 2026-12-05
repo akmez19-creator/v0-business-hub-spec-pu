@@ -1,7 +1,8 @@
 import { muToday, SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { addDays, isWorkingDay, mondayOf } from '@/lib/allocation/week'
 import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { loadContractorBalance } from '@/lib/contractor-balance'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorEarningsContent } from '@/components/contractor/earnings-content'
 import { findContractorAsRider, readPaidDeliveries } from '@/lib/paid-deliveries'
@@ -186,6 +187,8 @@ export default async function ContractorEarningsPage() {
 
   const payouts = contractorPayouts || []
   const totalPaidOut = payouts.reduce((s, p) => s + Number(p.amount || 0), 0)
+  // What is still owed to him overall (earned since the start - payouts + adjustments), same as the header pill.
+  const owed = await loadContractorBalance(createAdminClient(), { contractorId: contractor.id, riderIds: allRiderIds, rate: contractor.rate_per_delivery })
 
   // Pending withdrawal requests
   const { data: pendingWithdrawals } = await supabase
@@ -246,6 +249,8 @@ export default async function ContractorEarningsPage() {
         periodStats={periodStats}
         pastWorkDayLabel={new Date(`${pastWorkDayStr}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}
         totalPaidOut={totalPaidOut}
+        owed={{ earned: owed.earned, paidOut: owed.paidOut, adjustments: owed.adjustments, balance: owed.balance }}
+        lastSettlement={owed.lastSettlement}
         totalRiders={allRiders?.length || 0}
         riderEarnings={riderEarnings}
         recentPayouts={payouts.slice(0, 15)}
