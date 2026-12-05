@@ -165,12 +165,12 @@ export function RiderPayContent({ contractors, weeks, week, currentMonday, liveF
         </div>
 
         <nav aria-label="Pay week" className="flex items-center gap-2">
-          {older ? <Link href={`?week=${older}`} className={navLink} aria-label={`Previous week, ${weekLabel(older)}`}><ChevronLeft className="h-4 w-4" aria-hidden="true" /></Link> : <span className={cn(navLink, 'opacity-30')} aria-hidden="true"><ChevronLeft className="h-4 w-4" /></span>}
+          {older ? <Link href={`?view=week&week=${older}`} className={navLink} aria-label={`Previous week, ${weekLabel(older)}`}><ChevronLeft className="h-4 w-4" aria-hidden="true" /></Link> : <span className={cn(navLink, 'opacity-30')} aria-hidden="true"><ChevronLeft className="h-4 w-4" /></span>}
           <div className="min-w-0 flex-1 text-center">
             <p className="text-base font-semibold">Week {weekLabel(week)}</p>
             <p className="text-[11px] text-muted-foreground">{running ? `This week is still running${lastDay ? ` - results up to ${dayLabel(lastDay)}` : ''}` : 'Week closed'}</p>
           </div>
-          {newer ? <Link href={`?week=${newer}`} className={navLink} aria-label={`Next week, ${weekLabel(newer)}`}><ChevronRight className="h-4 w-4" aria-hidden="true" /></Link> : <span className={cn(navLink, 'opacity-30')} aria-hidden="true"><ChevronRight className="h-4 w-4" /></span>}
+          {newer ? <Link href={`?view=week&week=${newer}`} className={navLink} aria-label={`Next week, ${weekLabel(newer)}`}><ChevronRight className="h-4 w-4" aria-hidden="true" /></Link> : <span className={cn(navLink, 'opacity-30')} aria-hidden="true"><ChevronRight className="h-4 w-4" /></span>}
         </nav>
 
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -208,7 +208,7 @@ export function RiderPayContent({ contractors, weeks, week, currentMonday, liveF
       )}
 
       <p className="px-1 text-xs text-muted-foreground text-pretty">
-        Payments are recorded by an admin in Finance, Payments, and are set against the oldest unpaid week first.
+        Payments are recorded with Pay &amp; settle under All together (or by an admin in Finance, Payments), and are set against the oldest unpaid week first.
       </p>
     </div>
   )
