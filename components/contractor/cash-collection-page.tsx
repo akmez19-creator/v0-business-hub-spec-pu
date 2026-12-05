@@ -76,6 +76,17 @@ interface CollectedDelivery {
   cash_collected_at?: string | null
 }
 
+/** The store's count of one round: what the orders said vs what was in the bag. */
+export interface StoreCount {
+  /** Round day (the deliveries' day), not the day the money was taken. */
+  date: string
+  expected: number
+  counted: number
+  note: string | null
+  /** When the store took the money. */
+  at: string
+}
+
 interface Props {
   contractorId: string
   deliveries: CashDelivery[]
@@ -83,9 +94,17 @@ interface Props {
   availableDates: string[]
   selectedDate: string
   adjustments?: PaymentAdjustment[]
+  storeCounts?: StoreCount[]
 }
 
-export function ContractorCashCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate, adjustments = [] }: Props) {
+/** The store's own sentence about a shortage ("acknowledged: to be settled by the rider"), without its edit log. */
+function shortageWords(note: string | null) {
+  return note?.split('|').map((p) => p.trim()).find((p) => /^SHORTAGE/i.test(p)) ?? null
+}
+
+const mauritiusDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Indian/Mauritius' })
+
+export function ContractorCashCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate, adjustments = [], storeCounts = [] }: Props) {
   const router = useRouter()
   const supabase = createClient()
   const [currentDate, setCurrentDate] = useState(selectedDate)
@@ -451,19 +470,21 @@ export function ContractorCashCollectionPage({ contractorId, deliveries, collect
       })()}
 
       {/* Collected by Store Section */}
-      {collectedByStore.length > 0 && (() => {
-        // Group by collection date
+      {(collectedByStore.length > 0 || storeCounts.length > 0) && (() => {
+        // Grouped by ROUND day (the deliveries' day), the day the store's count is
+        // filed under, so each card can say what was counted and what was short.
         const byDate = new Map<string, CollectedDelivery[]>()
         for (const d of collectedByStore) {
-          const date = d.cash_collected_at 
-            ? new Date(d.cash_collected_at).toISOString().split('T')[0]
-            : d.delivery_date
+          const date = d.delivery_date
           if (!byDate.has(date)) byDate.set(date, [])
           byDate.get(date)!.push(d)
         }
-        const sortedDates = [...byDate.keys()].sort((a, b) => b.localeCompare(a))
+        const countOf = new Map(storeCounts.map((c) => [c.date, c]))
+        const sortedDates = [...new Set([...byDate.keys(), ...countOf.keys()])].sort((a, b) => b.localeCompare(a))
         const totalCollected = collectedByStore.reduce((s, d) => s + Number(d.payment_cash || 0), 0)
-        
+        const shortDays = storeCounts.filter((c) => c.counted < c.expected)
+        const totalShort = shortDays.reduce((s, c) => s + (c.expected - c.counted), 0)
+
         return (
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -473,19 +494,60 @@ export function ContractorCashCollectionPage({ contractorId, deliveries, collect
               </div>
               <span className="text-sm font-bold text-blue-500">{fmtRs(totalCollected)}</span>
             </div>
+            {totalShort > 0 && (
+              <div role="status" className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 text-xs font-semibold text-red-500">
+                    <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                    Short this month
+                  </p>
+                  <p className="text-sm font-bold text-red-500">{fmtRs(totalShort)}</p>
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground text-pretty">
+                  {shortDays.map((c) => `${fmtDate(c.date)} round ${fmtRs(c.expected - c.counted)}`).join(' · ')}
+                </p>
+              </div>
+            )}
             {sortedDates.map(date => {
-              const items = byDate.get(date)!
+              const items = byDate.get(date) ?? []
               const dateTotal = items.reduce((s, d) => s + Number(d.payment_cash || 0), 0)
+              const count = countOf.get(date)
+              const diff = count ? count.counted - count.expected : 0
+              const collectedOn = count?.at ? mauritiusDay(count.at) : items.find((d) => d.cash_collected_at)?.cash_collected_at ? mauritiusDay(items.find((d) => d.cash_collected_at)!.cash_collected_at!) : null
+              const words = diff < 0 ? shortageWords(count?.note ?? null) : null
               return (
-                <Card key={date} className="border-blue-500/20 bg-blue-500/5">
+                <Card key={date} className={diff < 0 ? 'border-red-500/30 bg-red-500/5' : 'border-blue-500/20 bg-blue-500/5'}>
                   <CardContent className="py-3 px-4">
                     <div className="flex justify-between items-center mb-2">
                       <div>
-                        <p className="text-xs font-medium text-blue-400">{fmtDate(date)}</p>
-                        <p className="text-[9px] text-muted-foreground">{items.length} deliveries</p>
+                        <p className="text-xs font-medium text-blue-400">{fmtDate(date)} round</p>
+                        <p className="text-[9px] text-muted-foreground">
+                          {items.length} deliveries{collectedOn && collectedOn !== date ? ` · collected ${fmtDate(collectedOn)}` : ''}
+                        </p>
                       </div>
-                      <p className="text-sm font-bold text-blue-500">{fmtRs(dateTotal)}</p>
+                      <p className="text-sm font-bold text-blue-500">{fmtRs(count?.expected ?? dateTotal)}</p>
                     </div>
+                    {count && (
+                      <div className="mb-2 flex flex-col gap-0.5 rounded-md bg-background/40 px-2.5 py-2">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-muted-foreground">Expected from the orders</span>
+                          <span className="font-medium">{fmtRs(count.expected)}</span>
+                        </div>
+                        <div className="flex justify-between text-xs">
+                          <span className="text-muted-foreground">Counted by the store</span>
+                          <span className="font-medium">{fmtRs(count.counted)}</span>
+                        </div>
+                        <div className="flex justify-between text-xs font-semibold">
+                          <span className={diff < 0 ? 'text-red-500' : diff > 0 ? 'text-blue-500' : 'text-emerald-500'}>
+                            {diff < 0 ? 'Short' : diff > 0 ? 'Over' : 'Matched'}
+                          </span>
+                          <span className={diff < 0 ? 'text-red-500' : diff > 0 ? 'text-blue-500' : 'text-emerald-500'}>
+                            {diff === 0 ? fmtRs(0) : `${diff < 0 ? '-' : '+'}${fmtRs(Math.abs(diff))}`}
+                          </span>
+                        </div>
+                        {words && <p className="mt-1 text-[11px] leading-relaxed text-amber-500 text-pretty">{words}</p>}
+                      </div>
+                    )}
                     <div className="space-y-1 max-h-24 overflow-y-auto">
                       {items.slice(0, 5).map(d => (
                         <div key={d.id} className="flex justify-between items-center text-xs">
