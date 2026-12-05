@@ -13,14 +13,16 @@ const saturday = (monday: string) => new Date(utc(monday).getTime() + 5 * 864000
 export type DuesLine = { cash: number; juice: number; settled: number; due: number }
 export type SettlementLine = { id: string; name: string; at: string; gross: number; deducted: number; handedOver: number; through: string; note: string | null; by: string | null }
 
-export function RiderPayOverview({ contractors, dues, throughMonday, settlements }: {
+export function RiderPayOverview({ contractors, dues, throughMonday, throughLabel: label, settlements }: {
+  /** Shown instead of "Sat <date>" (e.g. "today" when the running week is paid too). */
+  throughLabel?: string
   contractors: ContractorPay[]
   dues: Record<string, DuesLine>
   /** Last closed pay week: "pay up to" covers every unpaid week up to its Saturday. */
   throughMonday: string
   settlements: SettlementLine[]
 }) {
-  const throughLabel = `Sat ${shortDate(saturday(throughMonday))}`
+  const throughLabel = label ?? `Sat ${shortDate(saturday(throughMonday))}`
   const nextMonday = new Date(utc(throughMonday).getTime() + 7 * 86400000).toISOString().slice(0, 10)
   const rows = contractors.map((c) => {
     const owed = c.salary > 0 ? 0 : c.payWeeks.filter((w) => w.monday <= throughMonday).reduce((n, w) => n + w.toPay, 0)
@@ -38,7 +40,7 @@ export function RiderPayOverview({ contractors, dues, throughMonday, settlements
         <div className="flex flex-col gap-1">
           <h2 id="all-pay-title" className="text-base font-semibold">Everyone, up to {throughLabel}</h2>
           <p className="text-sm leading-relaxed text-muted-foreground text-pretty">
-            Pay still owed for every closed week, his shortages still due (cash the store counted short + Juice never sent), and what to hand over once they are taken off. Pay &amp; settle records the payout and clears those shortages in one step. The week still running is paid next time; each card shows how his Earnings months add up to it.
+            Pay still owed for every closed week, his shortages still due (cash the store counted short + Juice never sent), and what to hand over once they are taken off. Pay &amp; settle records the payout and clears those shortages in one step. Every delivery up to today is paid, the week still running included; each card shows how his Earnings months add up to it.
           </p>
         </div>
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
