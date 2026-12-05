@@ -26,13 +26,24 @@ export default async function JuiceCollectionRoute({ searchParams }: { searchPar
 
   // Get deliveries with pending juice payments (not yet collected)
   // payment_method = 'juice' indicates Juice payment, amount holds the value
-  const { data: deliveriesData } = await adminDb
-    .from('deliveries')
-    .select('id, index_no, customer_name, amount, payment_juice, delivery_date:active_date, rider_id, contractor_id, juice_collected, contractor_juice_counted, contractor_juice_counted_at, juice_transfer_screenshot, juice_transfer_reference, juice_transfer_amount, juice_transferred_at')
-    .eq('status', 'delivered')
-    .eq('juice_collected', false)
-    .gt('payment_juice', 0)
-    .order('active_date', { ascending: false })
+  // Paged: one read stops at 1,000 rows. The store rarely ticks "collected", so every Juice order since the start
+  // stays here (5 Dec: 1,157) - the oldest days were cut and a day cut midway lost the ONE row carrying its
+  // transfer screenshot / reference (owner: "why Hishaam got no screenshot").
+  const deliveriesData: any[] = [] // eslint-disable-line @typescript-eslint/no-explicit-any
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await adminDb
+      .from('deliveries')
+      .select('id, index_no, customer_name, amount, payment_juice, delivery_date:active_date, rider_id, contractor_id, juice_collected, contractor_juice_counted, contractor_juice_counted_at, juice_transfer_screenshot, juice_transfer_reference, juice_transfer_amount, juice_transferred_at')
+      .eq('status', 'delivered')
+      .eq('juice_collected', false)
+      .gt('payment_juice', 0)
+      .order('active_date', { ascending: false })
+      .order('id')
+      .range(from, from + 999)
+    if (error) throw new Error(`Could not read Juice orders: ${error.message}`)
+    deliveriesData.push(...(data ?? []))
+    if ((data?.length ?? 0) < 1000) break
+  }
 
   // Get available dates with pending juice
   const availableDates = [...new Set((deliveriesData || []).map(d => d.delivery_date).filter(Boolean))].sort((a, b) => b.localeCompare(a))
