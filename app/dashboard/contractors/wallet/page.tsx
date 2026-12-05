@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { loadContractorBalance } from '@/lib/contractor-balance'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorWalletContent } from '@/components/contractor/wallet-content'
 import { findContractorAsRider, muMonths, readPaidDeliveries } from '@/lib/paid-deliveries'
@@ -213,15 +214,11 @@ export default async function ContractorWalletPage() {
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     .slice(0, 50)
 
-  // Real balance = wallet.balance already contains the correct balance
-  // wallet.balance = total_earned (opening balance) - total_paid_out (withdrawals)
-  // We just need to ADD the delivery earnings that aren't yet in the wallet
-  const walletBalance = contractorWallet ? Number(contractorWallet.balance) || 0 : 0
-  const walletAdjustments = contractorWallet ? Number(contractorWallet.total_earned) || 0 : 0 // For display (opening balance)
-  
-  // Real balance = wallet balance + delivery earnings (rate × deliveries)
-  // Wallet already has opening balance - payouts, just add delivery earnings
-  const realBalance = walletBalance + totalContractorEarnings
+  // Earned - payouts + adjustments from the transactions, the same figure as the header pill
+  // (lib/contractor-balance.ts). `wallets.balance` is not used: payouts moved it in both directions.
+  const owed = await loadContractorBalance(adminDb, { contractorId: contractor.id, riderIds: allRiderIds, rate: contractor.rate_per_delivery })
+  const walletAdjustments = owed.adjustments
+  const realBalance = owed.balance
 
   // Check if contractor also acts as rider (for nav)
   const isAlsoRider = !!selfRider

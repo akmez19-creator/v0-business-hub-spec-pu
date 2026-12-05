@@ -1,8 +1,7 @@
-import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { loadContractorBalance } from '@/lib/contractor-balance'
 import { muToday } from '@/lib/business-date'
 import { NextResponse } from 'next/server'
-import { readPaidDeliveries } from '@/lib/paid-deliveries'
 import { isPendingReattempt } from '@/lib/reschedule-stock'
 
 export async function GET() {
@@ -47,59 +46,16 @@ export async function GET() {
     return NextResponse.json({ balanceOwed: 0, activeDeliveries: 0, activeRiders: 0, riderCount: 0 })
   }
 
-  // Get the contractor rate (what admin pays per delivery to the contractor)
-  const { data: contractorData } = await supabase
-    .from('contractors')
-    .select('rate_per_delivery')
-    .eq('id', contractor.id)
-    .single()
-
-  const contractorRate = Number(contractorData?.rate_per_delivery || 0)
-
-  // Count lifetime delivered (unique clients per day per rider) at contractor rate — exclude non-payout types
-  // On the day DELIVERED, paged (lib/paid-deliveries.ts). System live from
-  // SYSTEM_LIVE_FROM (owner, 4 Nov): trial rounds before it are not owed.
-  const deliveredRows = await readPaidDeliveries(supabase, { riderIds, from: SYSTEM_LIVE_FROM })
-
-  const seen = new Set<string>()
-  for (const r of (deliveredRows || [])) {
-    const key = `${(r.customer_name || '').trim().toLowerCase()}|${(r.contact_1 || '').trim()}|${r.delivery_date}|${r.rider_id}`
-    seen.add(key)
-  }
-  const totalEarnings = seen.size * contractorRate
-
-  // Count payouts
-  const { data: payouts } = await supabase
-    .from('payment_transactions')
-    .select('amount')
-    .eq('recipient_type', 'contractor')
-    .eq('recipient_id', contractor.id)
-    .eq('transaction_type', 'payout')
-
-  const totalPaidOut = (payouts || []).reduce((s, p) => s + Number(p.amount || 0), 0)
-
-  // Get the contractor's fixed monthly salary (deduction)
   const { data: contractorFull } = await supabase
     .from('contractors')
-    .select('monthly_salary')
+    .select('rate_per_delivery, monthly_salary')
     .eq('id', contractor.id)
     .single()
-  
   const monthlySalary = Number(contractorFull?.monthly_salary || 0)
 
-  // Get wallet adjustments (opening balance, admin credits/debits)
-  const { data: wallet } = await supabase
-    .from('wallets')
-    .select('balance')
-    .eq('owner_type', 'contractor')
-    .eq('owner_id', contractor.id)
-    .single()
-  
-  const walletAdjustments = Number(wallet?.balance || 0)
-
-  // Total balance = wallet adjustments (opening balance) + calculated earnings - payouts
-  const calculatedEarnings = totalEarnings - totalPaidOut
-  const balanceBeforeSalary = walletAdjustments + calculatedEarnings
+  // Earned - payouts + adjustments, from the transactions (lib/contractor-balance.ts). The service client reads
+  // contractor_due_settlements; every filter is this contractor's own id from his profile.
+  const { balance: balanceBeforeSalary } = await loadContractorBalance(createAdminClient(), { contractorId: contractor.id, riderIds, rate: contractorFull?.rate_per_delivery ?? null })
   const balanceAfterSalary = Math.max(0, balanceBeforeSalary - monthlySalary)
 
   // Count active deliveries (DUE today, not delivered/nwd/cms)
