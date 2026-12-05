@@ -99,7 +99,7 @@ export default async function StorekeeperShortagesPage({ searchParams }: { searc
           {selected && (
             <section aria-label={`Shortages of ${selected.name}`} className="flex flex-col gap-2">
               <h2 className="px-1 text-sm font-semibold">{selected.name}</h2>
-              <ShortageCalendar counts={selected.counts} />
+              <ShortageCalendar counts={selected.counts} roundBase={`/dashboard/storekeeper/round/${selected.id}`} />
             </section>
           )}
         </>

@@ -45,6 +45,8 @@ export default async function StorekeeperRoundPage({ params, searchParams }: { p
   const { data: products } = await db.from('products').select('id, name, price, bundle_prices').eq('is_active', true).order('name')
   const { data: localities } = await db.from('localities').select('name').eq('is_active', true).order('name')
 
+  const { data: count } = await db.from('cash_collection_sessions').select('expected_cash, collected_cash').eq('contractor_id', contractorId).eq('collection_date', selectedDate).maybeSingle()
+
   const seen = new Set((orders ?? []).map((o) => o.id))
   const all = [...(orders ?? []), ...(postponedAway ?? []).filter((o) => !seen.has(o.id))]
 
@@ -62,6 +64,7 @@ export default async function StorekeeperRoundPage({ params, searchParams }: { p
         basePath={`/dashboard/storekeeper/round/${contractorId}`}
         title="Adjust round"
         onBehalfOf={contractor.name}
+        storeCount={count ? { expected: Number(count.expected_cash || 0), counted: Number(count.collected_cash || 0) } : null}
       />
       <Link href={`/dashboard/storekeeper/shortages?c=${contractorId}`} className="mt-4 flex min-h-11 items-center justify-between rounded-xl border border-red-500/30 bg-red-500/5 px-4 py-2.5 text-sm">
         <span className="font-medium">Cash shortages of {contractor.name}</span>

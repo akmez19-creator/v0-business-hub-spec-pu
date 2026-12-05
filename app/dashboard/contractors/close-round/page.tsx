@@ -65,6 +65,9 @@ export default async function CloseRoundPage({ searchParams }: { searchParams: P
   const { data: products } = await createAdminClient().from('products').select('id, name, price, bundle_prices').eq('is_active', true).order('name')
   const { data: localities } = await createAdminClient().from('localities').select('name').eq('is_active', true).order('name')
 
+  // The store's count of this round, so the sheet ends on the same figure as the shortage calendar.
+  const { data: count } = await createAdminClient().from('cash_collection_sessions').select('expected_cash, collected_cash').eq('contractor_id', contractor.id).eq('collection_date', selectedDate).maybeSingle()
+
   const seen = new Set((orders ?? []).map((o) => o.id))
   const all = [...(orders ?? []), ...(postponedAway ?? []).filter((o) => !seen.has(o.id))]
 
@@ -80,6 +83,7 @@ export default async function CloseRoundPage({ searchParams }: { searchParams: P
         orders={all.map((o) => ({ ...o, amount: Number(o.amount ?? 0), qty: Number(o.qty ?? 1) }))}
         products={(products ?? []).map((p) => ({ id: p.id, name: p.name, price: Number(p.price ?? 0), bundle_prices: (p.bundle_prices as Record<string, number | string> | null) ?? null }))}
         localities={(localities ?? []).map((l) => l.name)}
+        storeCount={count ? { expected: Number(count.expected_cash || 0), counted: Number(count.collected_cash || 0) } : null}
       />
     </ContractorMobileLayout>
   )
