@@ -139,6 +139,7 @@ export default async function ContractorCashCollectionRoute({
         selectedDate={selectedDate}
         adjustments={(adjustments ?? []).map((a) => ({ ...a, amount: Number(a.amount) }))}
         juiceDays={(await loadJuiceDays(adminDb, contractor.id)).get(contractor.id) ?? []}
+        settledDues={((await adminDb.from('contractor_due_settlements').select('deducted').eq('contractor_id', contractor.id)).data ?? []).reduce((s, r) => s + Number(r.deducted || 0), 0)}
         today={muToday()}
         storeCounts={(storeCounts ?? []).map((s) => ({
           date: s.collection_date as string,

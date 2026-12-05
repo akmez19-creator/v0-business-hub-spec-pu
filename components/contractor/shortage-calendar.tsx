@@ -47,7 +47,9 @@ interface Day {
  * contractor's transfer (lib/juice-shortage.ts). Nothing records a shortage being paid back, so every short
  * round since the first is still owed; surpluses are not netted.
  */
-export function ShortageCalendar({ counts, juice = [], today, roundBase }: {
+export function ShortageCalendar({ counts, juice = [], today, roundBase, settled = 0 }: {
+  /** Shortages already taken off a payout (Rider pay > Pay & settle): lowers the "still due" total; the days stay as history. */
+  settled?: number
   counts: StoreCount[]
   juice?: JuiceDay[]
   /** Mauritius day, for the Juice day of grace. */
@@ -95,7 +97,7 @@ export function ShortageCalendar({ counts, juice = [], today, roundBase }: {
 
   if (!flagged.size) return null
   const sel = picked ? flagged.get(picked) ?? null : null
-  const total = cashTotal + juiceTotal
+  const total = Math.max(0, cashTotal + juiceTotal - settled)
   const shortRounds = [...flagged.values()].filter((d) => d.cashShort + d.juiceShort > 0).length
 
   return (
@@ -109,6 +111,7 @@ export function ShortageCalendar({ counts, juice = [], today, roundBase }: {
           <p className="text-xs leading-relaxed text-muted-foreground">
             {shortRounds} {shortRounds === 1 ? 'round' : 'rounds'} short · Cash {fmtRs(cashTotal)} · Juice {fmtRs(juiceTotal)}
           </p>
+          {settled > 0 && <p className="text-xs text-emerald-500">{fmtRs(settled)} already taken off his pay</p>}
           {awaitingTotal > 0 && <p className="text-xs text-amber-500">{fmtRs(awaitingTotal)} Juice awaiting transfer (not due yet)</p>}
         </div>
         <p className="text-xl font-bold tabular-nums text-red-500">{fmtRs(total)}</p>
