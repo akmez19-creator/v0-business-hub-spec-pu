@@ -74,6 +74,20 @@ export function ContractorJuiceCollectionPage({ contractorId, deliveries, collec
     return map
   }, [deliveries])
 
+  // Earlier days (before yesterday) whose Juice was never verified = still to send.
+  const pastDue = useMemo(() => {
+    const y = new Date(); y.setDate(y.getDate() - 1)
+    const yesterday = y.toLocaleDateString('en-CA', { timeZone: 'Indian/Mauritius' })
+    return Object.entries(deliveriesByDate)
+      .filter(([date]) => date < yesterday)
+      .map(([date, rows]) => {
+        const open = rows.filter(d => !d.contractor_juice_counted_at)
+        return { date, count: open.length, total: open.reduce((s, d) => s + Number(d.payment_juice || 0), 0) }
+      })
+      .filter(d => d.count > 0)
+      .sort((a, b) => b.date.localeCompare(a.date))
+  }, [deliveriesByDate])
+
   // Current date's deliveries
   const currentDeliveries = deliveriesByDate[currentDate] || []
   const uncounted = currentDeliveries.filter(d => !d.contractor_juice_counted_at)
@@ -173,6 +187,36 @@ export function ContractorJuiceCollectionPage({ contractorId, deliveries, collec
           <ChevronRight className="w-5 h-5" />
         </button>
       </div>
+
+      {pastDue.length > 0 && (
+        <section aria-labelledby="past-due-title" className="flex flex-col gap-2 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 id="past-due-title" className="flex items-center gap-1.5 text-sm font-semibold text-amber-500">
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+              Past days still to send
+            </h2>
+            <span className="text-sm font-bold text-amber-500">{fmtRs(pastDue.reduce((s, d) => s + d.total, 0))}</span>
+          </div>
+          <p className="text-xs leading-relaxed text-muted-foreground">Juice of these rounds was never verified and sent. Open a day, verify, and upload the transfer.</p>
+          <div className="flex flex-wrap gap-2">
+            {pastDue.map(d => (
+              <button
+                key={d.date}
+                type="button"
+                onClick={() => setCurrentDate(d.date)}
+                aria-pressed={currentDate === d.date}
+                className={cn(
+                  'flex min-h-10 flex-col items-start rounded-lg border px-3 py-1.5 text-left',
+                  currentDate === d.date ? 'border-amber-500 bg-amber-500/15' : 'border-amber-500/30 bg-background/50',
+                )}
+              >
+                <span className="text-xs font-semibold">{fmtDate(d.date)}</span>
+                <span className="text-[11px] text-amber-500">{fmtRs(d.total)} · {d.count}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       <PaymentAdjustmentsNote items={adjustments} date={selectedDate} kind="juice" />
 

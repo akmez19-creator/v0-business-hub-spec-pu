@@ -224,7 +224,7 @@ export function CloseRoundContent({ selectedDate, availableDates, today, riders,
             <h2 id="sheet-title" className="text-sm font-semibold">Round sheet · {fmtDay(selectedDate)}</h2>
             <p className="text-[11px] text-muted-foreground">{done.length} closed · in {sortMode === 'rte' ? 'run order' : 'the chosen order'}</p>
           </div>
-          <p className="text-[11px] text-muted-foreground">Every order of the round as on the printed list, with its result and the money. Tap Edit to correct one; locked once the store has collected the money or received the goods.</p>
+          <p className="text-[11px] text-muted-foreground">Every order of the round as on the printed list, with its result and the money. Tap Edit to correct one. If the store already counted the money, the change is logged as an adjustment and the new amount is counted again; goods already received back by the store can only be changed by the storekeeper.</p>
           {shown(done).length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">No closed order matches.</p>
           ) : (
