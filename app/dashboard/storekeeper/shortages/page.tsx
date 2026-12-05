@@ -4,9 +4,11 @@ import { AlertTriangle } from 'lucide-react'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { ShortageCalendar, type StoreCount } from '@/components/contractor/shortage-calendar'
 import { cn } from '@/lib/utils'
+import { loadJuiceDays, juiceIsDue, juiceShort } from '@/lib/juice-shortage'
+import { muToday } from '@/lib/business-date'
 
 export const dynamic = 'force-dynamic'
-export const metadata = { title: 'Cash shortages | AKMEZ Business Hub' }
+export const metadata = { title: 'Shortages | AKMEZ Business Hub' }
 
 const fmtRs = (n: number) => `Rs ${Math.round(n).toLocaleString('en-US')}`
 
@@ -41,10 +43,17 @@ export default async function StorekeeperShortagesPage({ searchParams }: { searc
     list.push({ date: r.collection_date, expected: Number(r.expected_cash || 0), counted: Number(r.collected_cash || 0), note: r.notes })
     byContractor.set(r.contractor_id, list)
   }
-  const summary = [...byContractor.entries()].map(([id, counts]) => {
-    const short = counts.filter((x) => x.counted < x.expected)
-    const last = short.at(-1)?.date ?? null
-    return { id, name: nameOf.get(id) ?? 'Unknown contractor', counts, due: short.reduce((s, x) => s + x.expected - x.counted, 0), days: short.length, last }
+  const juiceOf = await loadJuiceDays(db)
+  const today = muToday()
+  const summary = [...new Set([...byContractor.keys(), ...juiceOf.keys()])].map((id) => {
+    const counts = byContractor.get(id) ?? []
+    const juice = juiceOf.get(id) ?? []
+    const cashShort = new Map(counts.filter((x) => x.counted < x.expected).map((x) => [x.date, x.expected - x.counted]))
+    const juiceDue = new Map(juice.filter((j) => juiceIsDue(j.date, today) && juiceShort(j) > 0).map((j) => [j.date, juiceShort(j)]))
+    const shortDays = [...new Set([...cashShort.keys(), ...juiceDue.keys()])].sort()
+    const cash = [...cashShort.values()].reduce((s, n) => s + n, 0)
+    const juiceTotal = [...juiceDue.values()].reduce((s, n) => s + n, 0)
+    return { id, name: nameOf.get(id) ?? 'Unknown contractor', counts, juice, cash, juiceTotal, due: cash + juiceTotal, days: shortDays.length, last: shortDays.at(-1) ?? null }
   }).filter((s) => s.days > 0).sort((a, b) => b.due - a.due)
   const total = summary.reduce((s, x) => s + x.due, 0)
   const selected = summary.find((s) => s.id === c) ?? summary[0] ?? null
@@ -52,9 +61,9 @@ export default async function StorekeeperShortagesPage({ searchParams }: { searc
   return (
     <main className="mx-auto flex max-w-4xl flex-col gap-4 px-3 py-4">
       <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-bold">Cash shortages</h1>
+        <h1 className="text-xl font-bold">Shortages</h1>
         <p className="text-sm leading-relaxed text-muted-foreground text-pretty">
-          Every round the store counted short, per contractor, all months. A shortage stays due until it is repaid; rounds handed in over are not subtracted.
+          Every round short, per contractor, all months. Cash = the store counted less than the orders said. Juice = Juice the orders say was paid that never went into the contractor&apos;s transfer (a round has until the next day to send it). A shortage stays due until it is repaid; rounds handed in over are not subtracted.
         </p>
       </header>
 
@@ -86,7 +95,7 @@ export default async function StorekeeperShortagesPage({ searchParams }: { searc
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate font-medium">{s.name}</span>
                       <span className="text-xs text-muted-foreground">
-                        {s.days} short {s.days === 1 ? 'round' : 'rounds'}{s.last ? ` · last ${s.last.slice(8)}/${s.last.slice(5, 7)}` : ''}
+                        {s.days} short {s.days === 1 ? 'round' : 'rounds'}{s.last ? ` · last ${s.last.slice(8)}/${s.last.slice(5, 7)}` : ''} · Cash {fmtRs(s.cash)} · Juice {fmtRs(s.juiceTotal)}
                       </span>
                     </span>
                     <span className="shrink-0 font-semibold tabular-nums text-red-500">{fmtRs(s.due)}</span>
@@ -99,7 +108,7 @@ export default async function StorekeeperShortagesPage({ searchParams }: { searc
           {selected && (
             <section aria-label={`Shortages of ${selected.name}`} className="flex flex-col gap-2">
               <h2 className="px-1 text-sm font-semibold">{selected.name}</h2>
-              <ShortageCalendar counts={selected.counts} roundBase={`/dashboard/storekeeper/round/${selected.id}`} />
+              <ShortageCalendar counts={selected.counts} juice={selected.juice} today={today} roundBase={`/dashboard/storekeeper/round/${selected.id}`} />
             </section>
           )}
         </>

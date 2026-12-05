@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import Link from 'next/link'
 import { AlertTriangle } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { juiceIsDue, juiceShort, type JuiceDay } from '@/lib/juice-shortage'
 
 /** The store's count of one round: what the orders said vs what was in the bag. */
 export interface StoreCount {
@@ -28,39 +29,74 @@ function dayLabel(ymd: string) {
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })
 }
 
+interface Day {
+  date: string
+  cash: StoreCount | null
+  cashShort: number
+  juice: JuiceDay | null
+  /** Juice not sent, counted as due (the round is older than yesterday). */
+  juiceShort: number
+  /** Juice not sent yet but still inside its day of grace. */
+  juiceAwaiting: number
+}
+
 /**
- * Every shortage the store counted, month by month (owner, 5 Dec: "only the shortage as a calendar ...
- * the shortage from past month is still due"). Nothing records a shortage being paid back, so every
- * short round since the first count is still owed. Surpluses are not netted against it.
+ * Every shortage, month by month (owner, 5 Dec: "only the shortage as a calendar ... the shortage from past
+ * month is still due", then "need to consider the shortage for juice also"). CASH = what the store counted
+ * below what the orders said. JUICE = Juice the delivered orders say was paid that never went into the
+ * contractor's transfer (lib/juice-shortage.ts). Nothing records a shortage being paid back, so every short
+ * round since the first is still owed; surpluses are not netted.
  */
-export function ShortageCalendar({ counts, roundBase }: { counts: StoreCount[]; /** Round page; `?date=<day>` is appended. */ roundBase?: string }) {
-  const { short, months, total } = useMemo(() => {
-    const short = new Map<string, StoreCount>()
-    for (const c of counts) if (c.counted < c.expected) short.set(c.date, c)
-    const keys = [...new Set([...short.keys()].map((d) => d.slice(0, 7)))].sort((a, b) => b.localeCompare(a))
+export function ShortageCalendar({ counts, juice = [], today, roundBase }: {
+  counts: StoreCount[]
+  juice?: JuiceDay[]
+  /** Mauritius day, for the Juice day of grace. */
+  today: string
+  /** Round page; `?date=<day>` is appended. */
+  roundBase?: string
+}) {
+  const { flagged, months, cashTotal, juiceTotal, awaitingTotal } = useMemo(() => {
+    const all = new Map<string, Day>()
+    const at = (date: string) => all.get(date) ?? { date, cash: null, cashShort: 0, juice: null, juiceShort: 0, juiceAwaiting: 0 }
+    for (const c of counts) all.set(c.date, { ...at(c.date), cash: c, cashShort: Math.max(0, c.expected - c.counted) })
+    for (const j of juice) {
+      const gap = juiceShort(j)
+      const due = juiceIsDue(j.date, today)
+      all.set(j.date, { ...at(j.date), juice: j, juiceShort: due ? gap : 0, juiceAwaiting: due ? 0 : gap })
+    }
+    const flagged = new Map([...all].filter(([, d]) => d.cashShort + d.juiceShort + d.juiceAwaiting > 0))
+    const keys = [...new Set([...flagged.keys()].map((d) => d.slice(0, 7)))].sort((a, b) => b.localeCompare(a))
     const months = keys.map((key) => {
       const [y, m] = key.split('-').map(Number)
       const days = new Date(Date.UTC(y, m, 0)).getUTCDate()
       const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7
       const cells: (string | null)[] = [...Array(lead).fill(null), ...Array.from({ length: days }, (_, i) => `${key}-${String(i + 1).padStart(2, '0')}`)]
       while (cells.length % 7) cells.push(null)
-      const rows = [...short.values()].filter((c) => c.date.startsWith(key))
+      const rows = [...flagged.values()].filter((d) => d.date.startsWith(key) && d.cashShort + d.juiceShort > 0)
       return {
         key,
         label: new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
         cells,
-        total: rows.reduce((s, c) => s + c.expected - c.counted, 0),
+        total: rows.reduce((s, d) => s + d.cashShort + d.juiceShort, 0),
         days: rows.length,
       }
     })
-    const total = [...short.values()].reduce((s, c) => s + c.expected - c.counted, 0)
-    return { short, months, total }
-  }, [counts])
+    const list = [...flagged.values()]
+    return {
+      flagged,
+      months,
+      cashTotal: list.reduce((s, d) => s + d.cashShort, 0),
+      juiceTotal: list.reduce((s, d) => s + d.juiceShort, 0),
+      awaitingTotal: list.reduce((s, d) => s + d.juiceAwaiting, 0),
+    }
+  }, [counts, juice, today])
   const [picked, setPicked] = useState<string | null>(null)
-  const countedDays = useMemo(() => new Set(counts.map((c) => c.date)), [counts])
+  const cleanDays = useMemo(() => new Set([...counts.map((c) => c.date), ...juice.map((j) => j.date)]), [counts, juice])
 
-  if (!short.size) return null
-  const sel = picked ? short.get(picked) ?? null : null
+  if (!flagged.size) return null
+  const sel = picked ? flagged.get(picked) ?? null : null
+  const total = cashTotal + juiceTotal
+  const shortRounds = [...flagged.values()].filter((d) => d.cashShort + d.juiceShort > 0).length
 
   return (
     <section aria-labelledby="shortage-title" className="flex flex-col gap-3 rounded-xl border border-red-500/30 bg-red-500/5 p-4">
@@ -68,11 +104,12 @@ export function ShortageCalendar({ counts, roundBase }: { counts: StoreCount[]; 
         <div className="flex flex-col gap-0.5">
           <h2 id="shortage-title" className="flex items-center gap-1.5 text-sm font-semibold text-red-500">
             <AlertTriangle className="size-4" aria-hidden="true" />
-            Cash shortage still due
+            Shortage still due
           </h2>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            {short.size} {short.size === 1 ? 'round' : 'rounds'} short, counted by the store
+            {shortRounds} {shortRounds === 1 ? 'round' : 'rounds'} short · Cash {fmtRs(cashTotal)} · Juice {fmtRs(juiceTotal)}
           </p>
+          {awaitingTotal > 0 && <p className="text-xs text-amber-500">{fmtRs(awaitingTotal)} Juice awaiting transfer (not due yet)</p>}
         </div>
         <p className="text-xl font-bold tabular-nums text-red-500">{fmtRs(total)}</p>
       </div>
@@ -91,32 +128,35 @@ export function ShortageCalendar({ counts, roundBase }: { counts: StoreCount[]; 
             ))}
             {month.cells.map((day, i) => {
               if (!day) return <div key={`blank-${i}`} aria-hidden="true" />
-              const s = short.get(day)
+              const d = flagged.get(day)
               const n = Number(day.slice(8))
-              if (!s) {
+              if (!d) {
                 return (
-                  <div key={day} role="gridcell" aria-label={`${dayLabel(day)}${countedDays.has(day) ? ': no shortage' : ''}`} className="flex h-12 flex-col items-center justify-center rounded-md bg-background/40 text-[11px] text-muted-foreground">
+                  <div key={day} role="gridcell" aria-label={`${dayLabel(day)}${cleanDays.has(day) ? ': no shortage' : ''}`} className="flex h-12 flex-col items-center justify-center rounded-md bg-background/40 text-[11px] text-muted-foreground">
                     {n}
-                    {countedDays.has(day) && <span className="mt-0.5 size-1 rounded-full bg-emerald-500" aria-hidden="true" />}
+                    {cleanDays.has(day) && <span className="mt-0.5 size-1 rounded-full bg-emerald-500" aria-hidden="true" />}
                   </div>
                 )
               }
-              const amount = s.expected - s.counted
+              const due = d.cashShort + d.juiceShort
+              const waiting = due === 0
               return (
                 <button
                   key={day}
                   type="button"
                   role="gridcell"
                   aria-pressed={picked === day}
-                  aria-label={`${dayLabel(day)}: short ${fmtRs(amount)}`}
+                  aria-label={waiting ? `${dayLabel(day)}: ${fmtRs(d.juiceAwaiting)} Juice awaiting transfer` : `${dayLabel(day)}: short ${fmtRs(due)}${d.juiceShort ? `, of which Juice ${fmtRs(d.juiceShort)}` : ''}`}
                   onClick={() => setPicked(picked === day ? null : day)}
                   className={cn(
-                    'flex h-12 flex-col items-center justify-center rounded-md border border-red-500/40 bg-red-500/15 text-[11px] font-semibold text-red-500 transition-colors hover:bg-red-500/25',
-                    picked === day && 'border-red-500 bg-red-500/30',
+                    'relative flex h-12 flex-col items-center justify-center rounded-md border text-[11px] font-semibold transition-colors',
+                    waiting ? 'border-amber-500/40 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20' : 'border-red-500/40 bg-red-500/15 text-red-500 hover:bg-red-500/25',
+                    picked === day && (waiting ? 'border-amber-500 bg-amber-500/25' : 'border-red-500 bg-red-500/30'),
                   )}
                 >
                   {n}
-                  <span className="text-[10px] font-medium tabular-nums leading-tight">-{Math.round(amount).toLocaleString('en-US')}</span>
+                  <span className="text-[10px] font-medium tabular-nums leading-tight">{waiting ? 'Juice' : `-${Math.round(due).toLocaleString('en-US')}`}</span>
+                  {d.juiceShort > 0 && <span className="absolute right-0.5 top-0.5 rounded-sm bg-sky-500/20 px-0.5 text-[8px] font-bold leading-tight text-sky-500" aria-hidden="true">J</span>}
                 </button>
               )
             })}
@@ -127,10 +167,34 @@ export function ShortageCalendar({ counts, roundBase }: { counts: StoreCount[]; 
       {sel ? (
         <div role="status" className="flex flex-col gap-1 rounded-lg bg-background/60 px-3 py-2.5 text-xs">
           <p className="font-semibold">{dayLabel(sel.date)} round</p>
-          <div className="flex justify-between"><span className="text-muted-foreground">Expected from the orders</span><span className="tabular-nums">{fmtRs(sel.expected)}</span></div>
-          <div className="flex justify-between"><span className="text-muted-foreground">Counted by the store</span><span className="tabular-nums">{fmtRs(sel.counted)}</span></div>
-          <div className="flex justify-between font-semibold text-red-500"><span>Short</span><span className="tabular-nums">-{fmtRs(sel.expected - sel.counted)}</span></div>
-          {reasonFrom(sel.note) && <p className="leading-relaxed text-amber-500 text-pretty">Store note: {reasonFrom(sel.note)}</p>}
+          <p className="pt-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Cash</p>
+          {sel.cash ? (
+            <>
+              <div className="flex justify-between"><span className="text-muted-foreground">Expected from the orders</span><span className="tabular-nums">{fmtRs(sel.cash.expected)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">Counted by the store</span><span className="tabular-nums">{fmtRs(sel.cash.counted)}</span></div>
+              <div className={cn('flex justify-between font-semibold', sel.cashShort ? 'text-red-500' : 'text-emerald-500')}><span>{sel.cashShort ? 'Short' : 'Matched'}</span><span className="tabular-nums">{sel.cashShort ? `-${fmtRs(sel.cashShort)}` : fmtRs(0)}</span></div>
+              {reasonFrom(sel.cash.note) && <p className="leading-relaxed text-amber-500 text-pretty">Store note: {reasonFrom(sel.cash.note)}</p>}
+            </>
+          ) : (
+            <p className="text-muted-foreground">Not counted by the store.</p>
+          )}
+          <p className="pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Juice</p>
+          {sel.juice ? (
+            <>
+              <div className="flex justify-between"><span className="text-muted-foreground">Juice from the orders</span><span className="tabular-nums">{fmtRs(sel.juice.expected)}</span></div>
+              <div className="flex justify-between"><span className="text-muted-foreground">In the contractor&apos;s transfer</span><span className="tabular-nums">{fmtRs(sel.juice.sent)}</span></div>
+              {sel.juiceShort > 0 ? (
+                <div className="flex justify-between font-semibold text-red-500"><span>Short</span><span className="tabular-nums">-{fmtRs(sel.juiceShort)}</span></div>
+              ) : sel.juiceAwaiting > 0 ? (
+                <div className="flex justify-between font-semibold text-amber-500"><span>Awaiting transfer (due after tomorrow)</span><span className="tabular-nums">{fmtRs(sel.juiceAwaiting)}</span></div>
+              ) : (
+                <div className="flex justify-between font-semibold text-emerald-500"><span>All sent</span><span className="tabular-nums">{fmtRs(0)}</span></div>
+              )}
+            </>
+          ) : (
+            <p className="text-muted-foreground">No Juice payment this round.</p>
+          )}
+          <div className="mt-1 flex justify-between border-t border-border pt-1.5 font-semibold text-red-500"><span>Total short</span><span className="tabular-nums">-{fmtRs(sel.cashShort + sel.juiceShort)}</span></div>
           {roundBase && (
             <Link href={`${roundBase}?date=${sel.date}`} className="mt-1 flex min-h-11 items-center justify-center rounded-md border border-red-500/40 text-xs font-semibold text-red-500 hover:bg-red-500/10">
               Open the round sheet: every order and its money
@@ -138,7 +202,7 @@ export function ShortageCalendar({ counts, roundBase }: { counts: StoreCount[]; 
           )}
         </div>
       ) : (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">Tap a red day to see what was expected, what the store counted and its note. A green dot is a round counted with no shortage.</p>
+        <p className="text-[11px] leading-relaxed text-muted-foreground">Tap a day: red = short (J = Juice not sent), amber = Juice of the last round not sent yet. A green dot is a round with nothing short.</p>
       )}
     </section>
   )
