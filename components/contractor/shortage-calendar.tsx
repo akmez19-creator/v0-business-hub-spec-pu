@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import Link from 'next/link'
 import { AlertTriangle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -32,7 +33,7 @@ function dayLabel(ymd: string) {
  * the shortage from past month is still due"). Nothing records a shortage being paid back, so every
  * short round since the first count is still owed. Surpluses are not netted against it.
  */
-export function ShortageCalendar({ counts }: { counts: StoreCount[] }) {
+export function ShortageCalendar({ counts, roundBase }: { counts: StoreCount[]; /** Round page; `?date=<day>` is appended. */ roundBase?: string }) {
   const { short, months, total } = useMemo(() => {
     const short = new Map<string, StoreCount>()
     for (const c of counts) if (c.counted < c.expected) short.set(c.date, c)
@@ -130,6 +131,11 @@ export function ShortageCalendar({ counts }: { counts: StoreCount[] }) {
           <div className="flex justify-between"><span className="text-muted-foreground">Counted by the store</span><span className="tabular-nums">{fmtRs(sel.counted)}</span></div>
           <div className="flex justify-between font-semibold text-red-500"><span>Short</span><span className="tabular-nums">-{fmtRs(sel.expected - sel.counted)}</span></div>
           {reasonFrom(sel.note) && <p className="leading-relaxed text-amber-500 text-pretty">Store note: {reasonFrom(sel.note)}</p>}
+          {roundBase && (
+            <Link href={`${roundBase}?date=${sel.date}`} className="mt-1 flex min-h-11 items-center justify-center rounded-md border border-red-500/40 text-xs font-semibold text-red-500 hover:bg-red-500/10">
+              Open the round sheet: every order and its money
+            </Link>
+          )}
         </div>
       ) : (
         <p className="text-[11px] leading-relaxed text-muted-foreground">Tap a red day to see what was expected, what the store counted and its note. A green dot is a round counted with no shortage.</p>

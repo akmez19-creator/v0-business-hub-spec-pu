@@ -53,6 +53,20 @@ const resultRank = (o: Order) => (o.status === 'pending' || o.status === 'assign
 const byResult = (a: Order, b: Order) => resultRank(a) - resultRank(b) || byName(a, b)
 type SortMode = 'rte' | 'name' | 'product' | 'result'
 
+type ResultFilter = 'all' | 'open' | 'cash' | 'juice' | 'bank' | 'cms' | 'postponed'
+const RESULT_FILTERS: [ResultFilter, string][] = [['all', 'All'], ['cash', 'Cash'], ['juice', 'Juice'], ['bank', 'Bank'], ['cms', 'CMS'], ['postponed', 'Postponed'], ['open', 'Open']]
+/** One word per result, the same buckets as the printed sheet's result column. */
+const resultKind = (o: Order, day: string): Exclude<ResultFilter, 'all'> =>
+  o.status === 'delivered' ? (o.payment_method === 'juice' ? 'juice' : o.payment_method === 'bank' ? 'bank' : 'cash')
+    : o.status === 'cms' || o.status === 'nwd' ? 'cms'
+      : o.rescheduled_to && o.rescheduled_to > day ? 'postponed' : 'open'
+/** Words a search can hit for the result ("cms", "not reached", "postponed", "cash"...). */
+const resultWords = (o: Order, day: string) => ({ cash: 'delivered cash', juice: 'delivered juice', bank: 'delivered bank', cms: o.status === 'nwd' ? 'nwd refused cms' : 'cms not reached', postponed: 'postponed moved', open: 'open to close pending' })[resultKind(o, day)]
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+
+/** What the store counted for this round, to close the sheet on the same number as the shortage. */
+export interface RoundStoreCount { expected: number; counted: number }
+
 type Mode = 'delivered' | 'swapped' | 'cms' | 'postpone' | 'no_stock'
 interface Product { id: string; name: string; price: number; bundle_prices?: Record<string, number | string> | null }
 
@@ -72,7 +86,7 @@ const fmtDay = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString('en-G
 // (Mauritius is UTC+4), so "next day" from Mon 9 Nov resolved to Mon 9 Nov again (owner, 9 Nov).
 const addDays = (d: string, n: number) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10) }
 
-export function CloseRoundContent({ selectedDate, availableDates, today, riders, orders, products, localities = [], basePath = '/dashboard/contractors/close-round', title = 'Close the round', onBehalfOf, currentUserId = null, stopOrders = {} }: { stopOrders?: StopOrders; selectedDate: string; availableDates: string[]; today: string; riders: { id: string; name: string }[]; orders: Order[]; products: Product[]; localities?: string[]; basePath?: string; title?: string; onBehalfOf?: string; currentUserId?: string | null }) {
+export function CloseRoundContent({ selectedDate, availableDates, today, riders, orders, products, localities = [], basePath = '/dashboard/contractors/close-round', title = 'Close the round', onBehalfOf, currentUserId = null, stopOrders = {}, storeCount = null }: { storeCount?: RoundStoreCount | null; stopOrders?: StopOrders; selectedDate: string; availableDates: string[]; today: string; riders: { id: string; name: string }[]; orders: Order[]; products: Product[]; localities?: string[]; basePath?: string; title?: string; onBehalfOf?: string; currentUserId?: string | null }) {
   const router = useRouter()
   useActiveRoundRefresh(orders.some((order) => order.status === 'pending' || order.status === 'assigned'))
   const [riderFilter, setRiderFilter] = useState<string>('all')
@@ -98,10 +112,20 @@ export function CloseRoundContent({ selectedDate, availableDates, today, riders,
   const stopKey = (o: Order) => { const ph = (o.contact_1 ?? '').replace(/\D/g, '').slice(-7); return `${o.rider_id ?? ''}|${ph || o.customer_name.trim().toLowerCase()}` }
   const stopCount = new Map<string, number>()
   for (const o of orders) if (o.active_date === selectedDate && o.status !== 'cancelled') stopCount.set(stopKey(o), (stopCount.get(stopKey(o)) ?? 0) + 1)
-  const q = query.trim().toLowerCase()
-  const matches = (o: Order) => !q || [o.customer_name, o.products, o.list_product, o.locality, o.contact_1, o.order_code].some((v) => (v ?? '').toLowerCase().includes(q))
-  const shown = (list: Order[]) => (riderFilter === 'all' ? list : list.filter((o) => o.rider_id === riderFilter)).filter(matches)
+  const q = query.trim()
   const riderName = (id: string | null) => riders.find((r) => r.id === id)?.name ?? '—'
+  // Every word must match somewhere (accents ignored): "patrice cms", "475 juice", "5912 3456" or "+230 5912..." for a phone.
+  const terms = fold(q).split(/\s+/).filter(Boolean)
+  const matches = (o: Order) => {
+    if (!terms.length) return true
+    const hay = fold([o.customer_name, o.products, o.list_product, o.locality, o.contact_1, o.order_code, o.notes, o.delivery_notes, o.rte, riderName(o.rider_id), resultWords(o, selectedDate), String(o.amount)].join(' '))
+    const phone = (o.contact_1 ?? '').replace(/\D/g, '').replace(/^230/, '')
+    const phoneQuery = q.replace(/\D/g, '').replace(/^230/, '')
+    if (/^[\d\s+-]+$/.test(q) && phoneQuery.length >= 3 && phone.includes(phoneQuery)) return true
+    return terms.every((t) => hay.includes(t))
+  }
+  const [resultFilter, setResultFilter] = useState<ResultFilter>('all')
+  const shown = (list: Order[]) => (riderFilter === 'all' ? list : list.filter((o) => o.rider_id === riderFilter)).filter((o) => resultFilter === 'all' || resultKind(o, selectedDate) === resultFilter).filter(matches)
 
   // Postponements made by someone else (agent / office / storekeeper) on this round day - the rider did not do them.
   const officeChanged = useMemo(() => orders.filter((o) => o.rescheduled_to && o.rescheduled_to > selectedDate && o.reschedule_by && o.reschedule_by !== currentUserId && (o.reschedule_at ?? '').slice(0, 10) >= selectedDate), [orders, selectedDate, currentUserId])
@@ -142,9 +166,21 @@ export function CloseRoundContent({ selectedDate, availableDates, today, riders,
       <div className="space-y-2">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search client, product, phone, region" className="h-9 pl-8 text-sm" aria-label="Search orders" />
+          <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Client, phone, product, region, AK code, amount, cms…" className="h-11 pl-8 text-sm" aria-label="Search orders" />
           {query && <button type="button" onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground underline">clear</button>}
         </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto -mx-1 px-1" role="group" aria-label="Show only">
+          {RESULT_FILTERS.map(([k, l]) => {
+            const n = orders.filter((o) => (riderFilter === 'all' || o.rider_id === riderFilter) && (k === 'all' || resultKind(o, selectedDate) === k)).length
+            if (k !== 'all' && n === 0) return null
+            return (
+              <button key={k} type="button" onClick={() => setResultFilter(k)} aria-pressed={resultFilter === k} className={cn('shrink-0 rounded-full border px-3 py-1.5 text-xs', resultFilter === k ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-muted/30 text-muted-foreground')}>
+                {l} <span className="opacity-70 tabular-nums">{n}</span>
+              </button>
+            )
+          })}
+        </div>
+        {(q || resultFilter !== 'all') && <p className="text-[11px] text-muted-foreground" role="status">{shown(open).length + shown(done).length} of {open.length + done.length} orders match</p>}
         <div className="flex items-center gap-2 overflow-x-auto -mx-1 px-1">
           <p className="text-xs text-muted-foreground shrink-0">Sort</p>
           <div className="inline-flex rounded-lg border border-border p-0.5 shrink-0" role="group" aria-label="Sort orders">
@@ -182,28 +218,77 @@ export function CloseRoundContent({ selectedDate, availableDates, today, riders,
         </div>
       )}
 
-      {shown(done).length > 0 && (
-        <details className="glass-card rounded-xl p-3" open={q ? true : undefined}>
-          <summary className="text-sm font-medium cursor-pointer">Closed today ({shown(done).length})</summary>
-          <p className="text-[11px] text-muted-foreground mt-1">Tap Edit to correct an entry. Locked once the store has collected the money or received the goods.</p>
-          <ul className="mt-2 space-y-1.5">
-            {shown(done).map((o) =>
-              editing === o.id ? (
-                <li key={o.id}><OrderRow order={o} products={products} localities={localities} riderName={riderName(o.rider_id)} today={today} roundDate={selectedDate} revising onDone={() => { setEditing(null); router.refresh() }} /></li>
-              ) : (
-                <li key={o.id} className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate">{o.customer_name} <span className="text-muted-foreground">· {o.list_product ?? o.products}</span></span>
-                  <span className="flex items-center gap-2 shrink-0">
-                    <span className={cn('font-medium', o.status === 'delivered' ? 'text-emerald-500' : o.status === 'cms' ? 'text-red-500' : 'text-amber-500')}>
-                      {o.status === 'delivered' ? `${o.payment_method ?? ''} ${fmtRs(o.amount)}` : o.status === 'cms' ? 'CMS' : `→ ${o.rescheduled_to ? fmtDay(o.rescheduled_to) : 'later'}${readItemChange(o.delivery_notes, selectedDate) ? ' · item changed' : ''}`}
+      {done.length > 0 && (
+        <section aria-labelledby="sheet-title" className="glass-card rounded-xl p-3 flex flex-col gap-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 id="sheet-title" className="text-sm font-semibold">Round sheet · {fmtDay(selectedDate)}</h2>
+            <p className="text-[11px] text-muted-foreground">{done.length} closed · in {sortMode === 'rte' ? 'run order' : 'the chosen order'}</p>
+          </div>
+          <p className="text-[11px] text-muted-foreground">Every order of the round as on the printed list, with its result and the money. Tap Edit to correct one; locked once the store has collected the money or received the goods.</p>
+          {shown(done).length === 0 ? (
+            <p className="py-4 text-center text-xs text-muted-foreground">No closed order matches.</p>
+          ) : (
+            <ol className="flex flex-col divide-y divide-border">
+              {shown(done).map((o) => {
+                const kind = resultKind(o, selectedDate)
+                const n = done.indexOf(o) + 1
+                return editing === o.id ? (
+                  <li key={o.id} className="py-2"><OrderRow order={o} products={products} localities={localities} riderName={riderName(o.rider_id)} today={today} roundDate={selectedDate} revising onDone={() => { setEditing(null); router.refresh() }} /></li>
+                ) : (
+                  <li key={o.id} className="flex items-start gap-2 py-2 text-xs">
+                    <span className="w-6 shrink-0 pt-0.5 text-right tabular-nums text-muted-foreground">{n}</span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate font-medium">{o.customer_name}</span>
+                      <span className="truncate text-muted-foreground">{o.qty > 1 ? `${o.qty} × ` : ''}{o.list_product ?? o.products}</span>
+                      <span className="truncate text-[11px] text-muted-foreground">{[o.locality, o.order_code, riders.length > 1 ? riderName(o.rider_id) : null].filter(Boolean).join(' · ')}</span>
                     </span>
-                    <button type="button" onClick={() => setEditing(o.id)} className="text-[11px] underline text-muted-foreground">Edit</button>
-                  </span>
-                </li>
-              ),
-            )}
-          </ul>
-        </details>
+                    <span className="flex shrink-0 flex-col items-end gap-0.5">
+                      <span className={cn('font-semibold tabular-nums', kind === 'cash' ? 'text-amber-500' : kind === 'juice' || kind === 'bank' ? 'text-sky-500' : kind === 'cms' ? 'text-red-500' : 'text-muted-foreground')}>
+                        {kind === 'cash' || kind === 'juice' || kind === 'bank' ? fmtRs(o.amount) : kind === 'cms' ? (o.status === 'nwd' ? 'NWD' : 'CMS') : kind === 'postponed' ? `→ ${fmtDay(o.rescheduled_to!)}` : 'Open'}
+                      </span>
+                      <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                        {kind === 'cash' ? 'Cash' : kind === 'juice' ? 'Juice' : kind === 'bank' ? 'Bank' : kind === 'cms' ? 'Not delivered' : kind === 'postponed' ? `Postponed${readItemChange(o.delivery_notes, selectedDate) ? ' · item changed' : ''}` : ''}
+                        <button type="button" onClick={() => setEditing(o.id)} className="underline" aria-label={`Edit ${o.customer_name}`}>Edit</button>
+                      </span>
+                    </span>
+                  </li>
+                )
+              })}
+            </ol>
+          )}
+          <RoundSheetTotals done={done} day={selectedDate} storeCount={storeCount} />
+        </section>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The bottom of the sheet: the cash the delivered orders say the rider holds (= what the store expects),
+ * then what the store counted and the difference - the same number the shortage calendar shows.
+ */
+function RoundSheetTotals({ done, day, storeCount }: { done: Order[]; day: string; storeCount: RoundStoreCount | null }) {
+  const sum = (k: ResultFilter) => done.filter((o) => resultKind(o, day) === k)
+  const cash = sum('cash')
+  const cashTotal = cash.reduce((s, o) => s + o.amount, 0)
+  const juice = [...sum('juice'), ...sum('bank')]
+  const Line = ({ label, value, tone, strong }: { label: string; value: string; tone?: string; strong?: boolean }) => (
+    <div className={cn('flex justify-between gap-2', strong && 'font-semibold')}><span className="text-muted-foreground">{label}</span><span className={cn('tabular-nums', tone)}>{value}</span></div>
+  )
+  const diff = storeCount ? storeCount.counted - storeCount.expected : 0
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border border-border bg-background/40 px-3 py-2.5 text-xs">
+      <Line label={`Cash from ${cash.length} delivered ${cash.length === 1 ? 'order' : 'orders'}`} value={fmtRs(cashTotal)} tone="text-amber-500" strong />
+      {juice.length > 0 && <Line label={`Juice / bank (${juice.length}) - not in the cash bag`} value={fmtRs(juice.reduce((s, o) => s + o.amount, 0))} tone="text-sky-500" />}
+      {storeCount ? (
+        <>
+          {storeCount.expected !== cashTotal && <Line label="Expected when the store counted" value={fmtRs(storeCount.expected)} />}
+          <Line label="Counted by the store" value={fmtRs(storeCount.counted)} />
+          <Line label={diff < 0 ? 'Short' : diff > 0 ? 'Over' : 'Matched'} value={diff === 0 ? fmtRs(0) : `${diff < 0 ? '-' : '+'}${fmtRs(Math.abs(diff))}`} tone={diff < 0 ? 'text-red-500' : diff > 0 ? 'text-sky-500' : 'text-emerald-500'} strong />
+          {storeCount.expected !== cashTotal && <p className="text-[11px] text-amber-500">An order was changed after the count: the store counted against {fmtRs(storeCount.expected)}, the sheet now says {fmtRs(cashTotal)}.</p>}
+        </>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">The store has not counted this round&apos;s cash yet.</p>
       )}
     </div>
   )

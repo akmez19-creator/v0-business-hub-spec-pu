@@ -458,7 +458,7 @@ export function ContractorCashCollectionPage({ contractorId, deliveries, collect
       })()}
 
       {/* Every shortage the store counted, all months: still due until repaid. */}
-      <ShortageCalendar counts={storeCounts} />
+      <ShortageCalendar counts={storeCounts} roundBase="/dashboard/contractors/close-round" />
 
       {/* Collected by Store Section */}
       {collectedByStore.length > 0 && (() => {
