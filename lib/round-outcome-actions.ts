@@ -173,7 +173,12 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
     // (settle / auto-keep), not received back: the rider is delivering it today, so his result is still editable.
     if (lock?.stock_verified && !lock?.van_confirmed_by) reasons.push('goods already received by the store')
     const canOverride = ['admin', 'manager', 'storekeeper'].includes(profile.role)
-    if (reasons.length && !canOverride) return { error: `Cannot change: ${reasons.join(', ')} - ask the storekeeper or admin` }
+    // Owner, 5 Dec: the contractor must be able to correct a round after the store counted it (shortage days).
+    // MONEY locks are lifted for him too - the counted/transferred amount is written as a negative adjustment
+    // below, so nothing disappears. GOODS already received back into the store stay staff-only (stock counts).
+    const goodsReceived = !!(lock?.stock_verified && !lock?.van_confirmed_by)
+    if (goodsReceived && !canOverride) return { error: 'Cannot change: goods already received by the store - ask the storekeeper or admin' }
+    if (reasons.length && !canOverride && profile.role !== 'contractor') return { error: `Cannot change: ${reasons.join(', ')} - ask your contractor or the storekeeper` }
     // Storekeeper/admin override: the collection this order sat in is reopened for this order (the
     // collected/counted/transferred marks are cleared) so the corrected money is collected again properly.
     // ANY CHANGE AFTER THE MONEY WAS COUNTED / TRANSFERRED NEEDS AN ADJUSTMENT (owner, 5 Nov). The amount that was
