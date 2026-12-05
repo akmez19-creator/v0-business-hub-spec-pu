@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorJuiceCollectionPage } from '@/components/contractor/juice-collection-page'
+import { SYSTEM_LIVE_FROM, muToday } from '@/lib/business-date'
 
 // Contractor juice (MCB Juice) collection with counting
 export default async function ContractorJuiceCollectionRoute({
@@ -77,14 +78,32 @@ export default async function ContractorJuiceCollectionRoute({
   startOfMonth.setDate(1)
   startOfMonth.setHours(0, 0, 0, 0)
 
-  const { data: juiceDeliveries } = await adminDb
-    .from('deliveries')
-    .select('id, index_no, customer_name, amount, payment_juice, delivery_date:active_date, rider_id, juice_collected, contractor_juice_counted, contractor_juice_counted_at')
-    .in('rider_id', riderIds)
-    .gt('payment_juice', 0)
-    .eq('juice_collected', false) // Only deliveries not yet collected by store
-    .gte('active_date', startOfMonth.toISOString().split('T')[0])
-    .order('active_date', { ascending: false })
+  // PAST DUES (owner, 5 Dec: "Patrice does not get option to log past dues for juice"): this month as before, plus
+  // every EARLIER day since the system went live that still has Juice he never verified/sent (1 Dec Pravesh,
+  // 23 Nov ...). Paged: a contractor has ~1,300 Juice rows since November, one request stops at 1,000.
+  const monthStart = muToday().slice(0, 8) + '01'
+  type JuiceRow = {
+    id: string; index_no?: string; customer_name: string; amount: number | null; payment_juice: number | string | null
+    delivery_date: string; rider_id?: string; juice_collected: boolean; contractor_juice_counted: number | null; contractor_juice_counted_at: string | null
+  }
+  const juiceRows: JuiceRow[] = []
+  for (let from = 0; from < 20_000; from += 1000) {
+    const { data, error } = await adminDb
+      .from('deliveries')
+      .select('id, index_no, customer_name, amount, payment_juice, delivery_date:active_date, rider_id, juice_collected, contractor_juice_counted, contractor_juice_counted_at')
+      .in('rider_id', riderIds)
+      .gt('payment_juice', 0)
+      .eq('juice_collected', false) // Only deliveries not yet collected by store
+      .gte('active_date', SYSTEM_LIVE_FROM)
+      .order('active_date', { ascending: false })
+      .order('id')
+      .range(from, from + 999)
+    if (error || !data) break
+    juiceRows.push(...(data as typeof juiceRows))
+    if (data.length < 1000) break
+  }
+  const dueDays = new Set(juiceRows.filter(d => d.delivery_date < monthStart && !d.contractor_juice_counted_at).map(d => d.delivery_date))
+  const juiceDeliveries = juiceRows.filter(d => d.delivery_date >= monthStart || dueDays.has(d.delivery_date))
 
   // Also get deliveries that HAVE been collected by store (to show in separate section)
   const { data: collectedByStore } = await adminDb
