@@ -2,6 +2,7 @@
 
 import { PaymentAdjustmentsNote, type PaymentAdjustment } from '@/components/contractor/payment-adjustments-note'
 import { ShortageCalendar, type StoreCount as CalendarCount } from '@/components/contractor/shortage-calendar'
+import type { JuiceDay } from '@/lib/juice-shortage'
 import { useState, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { cn } from '@/lib/utils'
@@ -88,11 +89,13 @@ interface Props {
   selectedDate: string
   adjustments?: PaymentAdjustment[]
   storeCounts?: StoreCount[]
+  juiceDays?: JuiceDay[]
+  today: string
 }
 
 const mauritiusDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Indian/Mauritius' })
 
-export function ContractorCashCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate, adjustments = [], storeCounts = [] }: Props) {
+export function ContractorCashCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate, adjustments = [], storeCounts = [], juiceDays = [], today }: Props) {
   const router = useRouter()
   const supabase = createClient()
   const [currentDate, setCurrentDate] = useState(selectedDate)
@@ -458,7 +461,7 @@ export function ContractorCashCollectionPage({ contractorId, deliveries, collect
       })()}
 
       {/* Every shortage the store counted, all months: still due until repaid. */}
-      <ShortageCalendar counts={storeCounts} roundBase="/dashboard/contractors/close-round" />
+      <ShortageCalendar counts={storeCounts} juice={juiceDays} today={today} roundBase="/dashboard/contractors/close-round" />
 
       {/* Collected by Store Section */}
       {collectedByStore.length > 0 && (() => {

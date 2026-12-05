@@ -2,6 +2,8 @@ import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorCashCollectionPage } from '@/components/contractor/cash-collection-page'
+import { loadJuiceDays } from '@/lib/juice-shortage'
+import { muToday } from '@/lib/business-date'
 
 // Contractor cash collection with edit functionality - v2
 export default async function ContractorCashCollectionRoute({
@@ -136,6 +138,8 @@ export default async function ContractorCashCollectionRoute({
         availableDates={availableDates}
         selectedDate={selectedDate}
         adjustments={(adjustments ?? []).map((a) => ({ ...a, amount: Number(a.amount) }))}
+        juiceDays={(await loadJuiceDays(adminDb, contractor.id)).get(contractor.id) ?? []}
+        today={muToday()}
         storeCounts={(storeCounts ?? []).map((s) => ({
           date: s.collection_date as string,
           expected: Number(s.expected_cash || 0),
