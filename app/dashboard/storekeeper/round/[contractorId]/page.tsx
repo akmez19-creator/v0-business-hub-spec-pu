@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { muToday } from '@/lib/business-date'
@@ -62,6 +63,10 @@ export default async function StorekeeperRoundPage({ params, searchParams }: { p
         title="Adjust round"
         onBehalfOf={contractor.name}
       />
+      <Link href={`/dashboard/storekeeper/shortages?c=${contractorId}`} className="mt-4 flex min-h-11 items-center justify-between rounded-xl border border-red-500/30 bg-red-500/5 px-4 py-2.5 text-sm">
+        <span className="font-medium">Cash shortages of {contractor.name}</span>
+        <span className="text-xs text-red-500">Open calendar</span>
+      </Link>
     </div>
   )
 }
