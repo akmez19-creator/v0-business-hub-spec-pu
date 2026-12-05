@@ -95,14 +95,14 @@ export default async function ContractorCashCollectionRoute({
     .gte('active_date', startOfMonth.toISOString().split('T')[0])
     .order('cash_collected_at', { ascending: false })
 
-  // What the store physically counted per round, against what the orders said: the
-  // contractor must see a shortage and its day, not only the list of clients.
+  // What the store physically counted per round, against what the orders said. ALL months:
+  // nothing records a shortage being repaid, so last month's shortage is still due.
   const { data: storeCounts } = await adminDb
     .from('cash_collection_sessions')
     .select('collection_date, expected_cash, collected_cash, notes, created_at')
     .eq('contractor_id', contractor.id)
-    .gte('collection_date', startOfMonth.toISOString().split('T')[0])
     .order('collection_date', { ascending: false })
+    .range(0, 999)
 
   const { data: adjustments } = await adminDb.from('payment_adjustments').select('id, round_date, kind, amount, reason, settled_at').in('rider_id', riderIds).eq('kind', 'cash').gte('round_date', startOfMonth.toISOString().split('T')[0])
   const deliveries = (cashDeliveries || []).map(d => ({
