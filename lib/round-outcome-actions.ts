@@ -93,6 +93,32 @@ async function earliestPostponeDay(db: ReturnType<typeof createAdminClient>): Pr
   return firstDeliveryDate(nowMU, String(s?.cutoff_time ?? '20:00'), (s?.delivery_day_scheme as Record<string, string | number | null | undefined>) ?? {}, Array.isArray(s?.holidays) ? s!.holidays : [], typeof s?.pinned_delivery_date === 'string' ? s.pinned_delivery_date : null)
 }
 
+/**
+ * The store's count of a round after one of its orders changed: expected cash = the cash of the round's delivered
+ * orders now (same rule as recountCollectedCash), counted money untouched, shortage / surplus / status follow.
+ */
+async function resyncStoreCount(db: ReturnType<typeof createAdminClient>, input: { contractorId: string; date: string; why: string }) {
+  const { data: session } = await db.from('cash_collection_sessions').select('id, expected_cash, collected_cash, notes').eq('contractor_id', input.contractorId).eq('collection_date', input.date).order('created_at', { ascending: false }).limit(1).maybeSingle()
+  if (!session) return
+  const rows: { payment_cash: number | string | null }[] = []
+  for (let from = 0; ; from += 1000) {
+    const { data } = await db.from('deliveries').select('payment_cash').eq('contractor_id', input.contractorId).eq('active_date', input.date).eq('status', 'delivered').neq('payment_cash', 0).order('id').range(from, from + 999)
+    rows.push(...(data ?? []))
+    if (!data || data.length < 1000) break
+  }
+  const expected = rows.reduce((t, r) => t + Number(r.payment_cash || 0), 0)
+  const counted = Number(session.collected_cash || 0)
+  if (expected === Number(session.expected_cash)) return
+  await db.from('cash_collection_sessions').update({
+    expected_cash: expected,
+    shortage: counted < expected ? expected - counted : 0,
+    surplus: counted > expected ? counted - expected : 0,
+    status: counted === expected ? 'matched' : counted > expected ? 'over' : 'short',
+    notes: [session.notes, `Expected Rs ${Number(session.expected_cash).toLocaleString()} -> Rs ${expected.toLocaleString()} (${input.why})`].filter(Boolean).join(' | '),
+    updated_at: new Date().toISOString(),
+  }).eq('id', session.id)
+}
+
 export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutcome, roundDate?: string) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -158,6 +184,7 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
   const postponedOffRound = !!d.rescheduled_to && d.rescheduled_to > round
   const alreadyClosed = !['pending', 'assigned'].includes(d.status) || postponedOffRound
   let overrideNote: string | null = null
+  let resyncCount: { contractorId: string; date: string; why: string } | null = null
   if (alreadyClosed) {
     const { data: lock } = await db
       .from('deliveries')
@@ -199,14 +226,25 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
     // already counted or transferred for this order is written as a NEGATIVE adjustment on the round; the new
     // outcome's money comes in as fresh, uncounted money. The transfer record itself (amount, reference,
     // screenshot) is never erased - it describes a real bank transfer.
+    // THE STORE ALREADY COUNTED THIS ROUND (owner, 5 Dec: storekeeper edited Al-Hussein AK-1014402 Rs 999 -> Rs 0 on
+    // 10 Nov, the sheet said Rs 20,723 but every shortage still read the count's frozen Rs 21,247). The cash side is
+    // then corrected ON THE COUNT: its expected cash is recomputed from the orders after the change (below), the
+    // order's cash marks stay (it must not be collected a second time, and one row carries the whole day's count),
+    // and no cash adjustment is written (the count itself now says it). Juice is unchanged: its shortage is read
+    // live from the rows.
+    const sessionContractor = (lock?.contractor_id as string | null) ?? attemptContractor ?? d.contractor_id
+    const { data: storeCount } = reasons.length && sessionContractor
+      ? await db.from('cash_collection_sessions').select('id').eq('contractor_id', sessionContractor).eq('collection_date', round).limit(1).maybeSingle()
+      : { data: null }
+    if (storeCount) resyncCount = { contractorId: sessionContractor!, date: round, why: `${d.order_code} ${d.customer_name ?? ''} changed by ${who}` }
     if (reasons.length) {
       const adj: { kind: 'cash' | 'juice' | 'bank'; amount: number }[] = []
-      if ((lock?.contractor_cash_counted_at || lock?.cash_collected) && Number(lock?.payment_cash) > 0) adj.push({ kind: 'cash', amount: -Number(lock!.payment_cash) })
+      if (!storeCount && (lock?.contractor_cash_counted_at || lock?.cash_collected) && Number(lock?.payment_cash) > 0) adj.push({ kind: 'cash', amount: -Number(lock!.payment_cash) })
       if ((lock?.juice_transferred_at || lock?.contractor_juice_counted_at || lock?.juice_collected) && Number(lock?.payment_juice) > 0) adj.push({ kind: 'juice', amount: -Number(lock!.payment_juice) })
       for (const a of adj) await db.from('payment_adjustments').insert({ delivery_id: deliveryId, rider_id: d.rider_id, contractor_id: lock?.contractor_id ?? d.contractor_id, round_date: round, kind: a.kind, amount: a.amount, reason: `${d.order_code} ${d.customer_name ?? ''}: result changed by ${who} after the ${a.kind} was ${a.kind === 'juice' ? 'transferred' : 'counted'} (was Rs ${Math.abs(a.amount)})`, created_by: user.id })
     }
     const collectionReset = reasons.length
-      ? { cash_collected: false, cash_collected_at: null, cash_collected_by: null, contractor_cash_counted: null, contractor_cash_counted_at: null, contractor_cash_denoms: null,
+      ? { ...(storeCount ? {} : { cash_collected: false, cash_collected_at: null, cash_collected_by: null, contractor_cash_counted: null, contractor_cash_counted_at: null, contractor_cash_denoms: null }),
           juice_collected: false, juice_collected_at: null, juice_collected_by: null, contractor_juice_counted: null, contractor_juice_counted_at: null,
           juice_transferred_at: null,
           stock_verified: false, stock_verified_at: null, stock_verified_by: null }
@@ -494,8 +532,9 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
   // Keep the day's opening-stock sheet (delivered / postponed / returning) in step with this entry.
   const contractorForStock = d.contractor_id ?? (d.rider_id ? (await db.from('riders').select('contractor_id').eq('id', d.rider_id).single()).data?.contractor_id : null)
   if (contractorForStock) await refreshDailyStockCounts(db, contractorForStock, round)
+  if (resyncCount) await resyncStoreCount(db, resyncCount)
 
-  for (const p of ['/dashboard/contractors/close-round', '/dashboard/storekeeper/round', '/dashboard/contractors/stock', '/dashboard/contractors/cash-collection', '/dashboard/contractors/juice-collection', '/dashboard/storekeeper/stock-in', '/dashboard/storekeeper/cash-collection']) revalidatePath(p)
+  for (const p of ['/dashboard/contractors/close-round', '/dashboard/storekeeper/round', '/dashboard/storekeeper/shortages', '/dashboard/contractors/stock', '/dashboard/contractors/cash-collection', '/dashboard/contractors/juice-collection', '/dashboard/storekeeper/stock-in', '/dashboard/storekeeper/cash-collection']) revalidatePath(p)
   return { success: true, liftedTo }
 }
 
