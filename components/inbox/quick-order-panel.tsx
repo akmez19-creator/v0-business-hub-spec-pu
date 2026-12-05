@@ -34,6 +34,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { amendmentLabel, customerWordsSince, describeAmendments, detectAmendments, type AmendableField, type Amendment } from '@/lib/inbox/order-amendment'
 import { wantsDifferentItem } from '@/lib/inbox/after-sales'
 import { amendableOrders } from '@/lib/inbox/ride-with'
+import { crossCheckLocality } from '@/lib/inbox/locality-crosscheck'
 import { CustomerOrderHistory } from './customer-order-history'
 import { OrderProductSelect } from './order-product-select'
 import { localMobile, prefillFromLastDelivery, prefillFromOpenOrder, primaryOpenOrder, useCustomerRecord } from './use-customer-record'
@@ -109,7 +110,10 @@ export function QuickOrderPanel({
   readOnlyReason = null,
   onAmendmentsChange,
   salesTypeConfirmed = true,
+  aiRegion = null,
 }: {
+  /** The locality the AI read from the conversation, for the cross-check under Locality. */
+  aiRegion?: string | null
   thread: UnifiedThread
   /**
    * The agent picked the order type with their own click. An exchange or trade-in the AI filled in is never
@@ -158,6 +162,7 @@ export function QuickOrderPanel({
     products?: QuickOrderProduct[]
     regions?: string[]
     regionDelivery?: Record<string, { contractor: string; rider: string | null }>
+    regionDistrict?: Record<string, string | null>
     settings?: {
       pageMappings?: { match: string; code: string; pageId?: string }[]
       cutoffTime?: string
@@ -430,7 +435,27 @@ export function QuickOrderPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the draft object changes every keystroke; only the link matters here
   }, [isFollowUp, exchangeOfId, draft.sourceDeliveryId])
 
+  // Second look at the locality before the order exists: does it agree with the
+  // place the customer wrote, the AI's reading, and the last delivery here?
+  // Only the customer's own words naming another district hold Create.
+  const regionDistrict = data?.regionDistrict
+  const localityRows = useMemo(() => regions.map((name) => ({ name, district: regionDistrict?.[name] ?? null })), [regions, regionDistrict])
+  const customerTexts = useMemo(
+    () => (customerMessages ?? []).filter((m) => !m.fromBusiness && m.text).slice(-12).map((m) => m.text as string),
+    [customerMessages],
+  )
+  const localityCheck = useMemo(() => created ? null : crossCheckLocality({
+    chosen: draft.region,
+    rows: localityRows,
+    customerTexts,
+    aiRegion,
+    lastDelivered: lastDelivery?.status === 'delivered' ? { locality: lastDelivery.locality, when: lastDelivery.createdAt } : null,
+  }), [created, draft.region, localityRows, customerTexts, aiRegion, lastDelivery])
+  const [keptLocality, setKeptLocality] = useState<string | null>(null)
+  const localityHeld = Boolean(localityCheck?.blocking) && keptLocality !== `${thread.key}|${draft.region}`
+
   const missing: string[] = []
+  if (localityHeld && localityCheck) missing.push(`a look at the locality (the customer wrote ${localityCheck.suggestion})`)
   const followUpUnconfirmed = isFollowUp && !salesTypeConfirmed
   if (followUpUnconfirmed) missing.push(`your confirmation that this is really ${isExchange ? 'an exchange' : 'a trade-in'} (the AI set it)`)
   // Without the order the item came from there is no paid figure to credit.
@@ -836,6 +861,41 @@ export function QuickOrderPanel({
               <span className="text-foreground">{routing.contractor}</span>
               {routing.rider ? ` · ${routing.rider}` : ''}
             </p>
+          ) : null}
+          {localityCheck ? (
+            <div
+              role={localityHeld ? 'alert' : 'status'}
+              className={`flex flex-col gap-2 rounded-md border p-2.5 ${localityHeld ? 'border-amber-500/40 bg-amber-500/10' : 'border-border bg-muted/40'}`}
+            >
+              <p className={`text-xs font-medium text-pretty ${localityHeld ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}`}>
+                {localityHeld
+                  ? `Check the locality: ${localityCheck.chosen} is in ${localityCheck.chosenDistrict}.`
+                  : `${localityCheck.chosen} (${localityCheck.chosenDistrict}) differs from:`}
+              </p>
+              <ul className="flex flex-col gap-1 text-xs leading-relaxed text-muted-foreground">
+                {localityCheck.conflicts.map((c) => (
+                  <li key={c.source} className="text-pretty">
+                    {c.source === 'customer'
+                      ? <>Customer wrote <span className="text-foreground">{`"${c.quote}"`}</span> = {c.locality} ({c.district})</>
+                      : c.source === 'ai'
+                        ? <>The AI read {c.locality} ({c.district})</>
+                        : <>Last delivered here: {c.locality} ({c.district}){c.when ? `, ${deliveryDayLabel(c.when.slice(0, 10))}` : ''}</>}
+                  </li>
+                ))}
+              </ul>
+              {localityCheck.suggestion && localityCheck.suggestion !== draft.region ? (
+                <div className="flex flex-wrap gap-1.5">
+                  <Button type="button" size="sm" onClick={() => set('region', localityCheck.suggestion!)}>
+                    Use {localityCheck.suggestion}
+                  </Button>
+                  {localityHeld ? (
+                    <Button type="button" size="sm" variant="outline" onClick={() => setKeptLocality(`${thread.key}|${draft.region}`)}>
+                      Keep {localityCheck.chosen}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </div>
 

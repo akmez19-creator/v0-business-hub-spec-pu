@@ -95,6 +95,15 @@ export default async function ContractorCashCollectionRoute({
     .gte('active_date', startOfMonth.toISOString().split('T')[0])
     .order('cash_collected_at', { ascending: false })
 
+  // What the store physically counted per round, against what the orders said: the
+  // contractor must see a shortage and its day, not only the list of clients.
+  const { data: storeCounts } = await adminDb
+    .from('cash_collection_sessions')
+    .select('collection_date, expected_cash, collected_cash, notes, created_at')
+    .eq('contractor_id', contractor.id)
+    .gte('collection_date', startOfMonth.toISOString().split('T')[0])
+    .order('collection_date', { ascending: false })
+
   const { data: adjustments } = await adminDb.from('payment_adjustments').select('id, round_date, kind, amount, reason, settled_at').in('rider_id', riderIds).eq('kind', 'cash').gte('round_date', startOfMonth.toISOString().split('T')[0])
   const deliveries = (cashDeliveries || []).map(d => ({
     ...d,
@@ -127,6 +136,13 @@ export default async function ContractorCashCollectionRoute({
         availableDates={availableDates}
         selectedDate={selectedDate}
         adjustments={(adjustments ?? []).map((a) => ({ ...a, amount: Number(a.amount) }))}
+        storeCounts={(storeCounts ?? []).map((s) => ({
+          date: s.collection_date as string,
+          expected: Number(s.expected_cash || 0),
+          counted: Number(s.collected_cash || 0),
+          note: typeof s.notes === 'string' ? s.notes : null,
+          at: s.created_at as string,
+        }))}
       />
     </ContractorMobileLayout>
   )
