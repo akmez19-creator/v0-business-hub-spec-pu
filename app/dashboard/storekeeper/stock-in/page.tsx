@@ -19,7 +19,7 @@ import { loadRiderCarryover } from '@/lib/stock-carryover-data'
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
-export default async function StockInPage({ searchParams }: { searchParams: Promise<{ date?: string; contractor?: string; day?: string; photos?: string }> }) {
+export default async function StockInPage({ searchParams }: { searchParams: Promise<{ date?: string; contractor?: string; day?: string; photos?: string; photosUntil?: string }> }) {
   const params = await searchParams
   const supabase = await createClient()
   const adminDb = createAdminClient()
@@ -344,7 +344,7 @@ export default async function StockInPage({ searchParams }: { searchParams: Prom
             {/* END OF DAY, ALL VANS (owner, 9 Nov): one tap = every van received + every open client of the round postponed like a rider would. */}
             <CloseDayButton planDay={planDay} roundDay={globalRoundDay} openClients={openClientsCount ?? 0} vans={carryover.filter((r) => !r.settledAt && r.totals.onHand > 0).length} units={carryover.filter((r) => !r.settledAt).reduce((s, r) => s + Math.max(0, r.totals.onHand), 0)} />
             <VanQueue riders={carryover} hrefFor={(r) => `/dashboard/storekeeper/stock-in?contractor=${r.contractorId ?? ''}&date=${selectedDate}`} />
-            <ReturnPhotosBoard today={todayStr} focusDay={params.photos ?? null} hrefFor={(contractorId, d) => `/dashboard/storekeeper/stock-in?contractor=${contractorId ?? ''}&date=${selectedDate}&day=${d}`} />
+            <ReturnPhotosBoard today={todayStr} focusDay={params.photos ?? null} until={params.photosUntil ?? null} hrefFor={(contractorId, d) => `/dashboard/storekeeper/stock-in?contractor=${contractorId ?? ''}&date=${selectedDate}&day=${d}`} />
           </>
         )}
       </div>

@@ -1,7 +1,10 @@
 import Link from 'next/link'
-import { Camera, CheckCircle2, CircleAlert, Clock, ImageOff } from 'lucide-react'
+import { Camera, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, Clock, ImageOff } from 'lucide-react'
 import { createAdminClient } from '@/lib/supabase/server'
+import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { cn } from '@/lib/utils'
+
+const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
 
 /**
  * RETURN PHOTOS, ALL RIDERS (owner, 17 Nov: "see all data possible regarding return pictures" on the Returns
@@ -72,20 +75,25 @@ function buildCell(photos: Photo[], returnsHint: number): Cell {
   }
 }
 
-export async function ReturnPhotosBoard({ today, focusDay, hrefFor }: {
+export async function ReturnPhotosBoard({ today, focusDay, until: untilParam, hrefFor }: {
   today: string
   /** Day shown in detail; defaults to the newest round day. */
   focusDay?: string | null
+  /** Newest day of the 6-day window (owner, 5 Dec: "I don't see the past month"); defaults to today. */
+  until?: string | null
   hrefFor: (contractorId: string | null, day: string) => string
 }) {
   const db = createAdminClient()
-  const from = new Date(Date.parse(`${today}T00:00:00Z`) - 14 * 86400000).toISOString().slice(0, 10)
+  const isDay = (d?: string | null): d is string => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d)
+  // A focused day outside the window moves the window to it.
+  const until = isDay(untilParam) && untilParam < today ? untilParam : isDay(focusDay) && focusDay < today ? focusDay : today
+  const from = shiftDay(until, -14)
 
   // Round days and who worked them: orders with a result, paged (a day is ~350 rows).
   type Row = { rider_id: string; active_date: string; status: string }
   const rows: Row[] = []
   for (let a = 0; a < 20_000; a += 1000) {
-    const { data, error } = await db.from('deliveries').select('rider_id, active_date, status').gte('active_date', from).lte('active_date', today)
+    const { data, error } = await db.from('deliveries').select('rider_id, active_date, status').gte('active_date', from).lte('active_date', until)
       .not('rider_id', 'is', null).in('status', ['delivered', 'cms', 'nwd']).order('id').range(a, a + 999)
     if (error || !data) break
     rows.push(...(data as Row[]))
@@ -93,13 +101,37 @@ export async function ReturnPhotosBoard({ today, focusDay, hrefFor }: {
   }
   const { data: photoRows } = await db.from('van_return_photos')
     .select('id, rider_id, return_date, photo_url, note, created_at, uploaded_by, verified_by, verified_at, verdict, manual_result, covers_from')
-    .gte('return_date', from).lte('return_date', today).order('created_at')
+    .gte('return_date', from).lte('return_date', until).order('created_at')
   const photos = (photoRows ?? []).map((p) => ({ ...p, return_date: String(p.return_date).slice(0, 10), covers_from: p.covers_from ? String(p.covers_from).slice(0, 10) : null })) as Photo[]
 
   const days = [...new Set([...rows.map((r) => String(r.active_date).slice(0, 10)), ...photos.map((p) => p.return_date)])].sort().reverse().slice(0, 6)
-  if (!days.length) return null
+  if (!days.length && until === today) return null
   // Default: the newest day that has photos (today's round usually has none until the evening).
-  const day = focusDay && days.includes(focusDay) ? focusDay : days.find((d) => photos.some((p) => p.return_date === d)) ?? days[0]
+  const day = focusDay && days.includes(focusDay) ? focusDay : days.find((d) => photos.some((p) => p.return_date === d)) ?? days[0] ?? until
+
+  // Window navigation: 6 round days back / forward, or straight to a month since the system went live.
+  const link = (u: string | null, d?: string) => `?${new URLSearchParams({ ...(u ? { photosUntil: u } : {}), ...(d ? { photos: d } : {}) }).toString()}`
+  const oldest = days[days.length - 1] ?? until
+  const earlier = oldest > SYSTEM_LIVE_FROM ? link(shiftDay(oldest, -1)) : null
+  const later = until < today ? link(shiftDay(until, 14) >= today ? null : shiftDay(until, 7)) : null
+  const months: { key: string; label: string; until: string | null }[] = []
+  for (let m = today.slice(0, 7); m >= SYSTEM_LIVE_FROM.slice(0, 7); m = shiftDay(`${m}-01`, -1).slice(0, 7)) {
+    const end = shiftDay(`${shiftDay(`${m}-28`, 7).slice(0, 7)}-01`, -1)
+    months.push({ key: m, label: new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' }), until: end >= today ? null : end })
+  }
+  const nav = (
+    <nav aria-label="Days shown" className="flex flex-wrap items-center gap-1.5">
+      {earlier ? <Link href={earlier} className="flex min-h-9 items-center gap-1 rounded-full border border-border px-3 text-xs"><ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />Earlier</Link> : null}
+      {months.map((m) => (
+        <Link key={m.key} href={link(m.until)} aria-current={until.slice(0, 7) === m.key ? 'true' : undefined} className={cn('flex min-h-9 items-center rounded-full border px-3 text-xs', until.slice(0, 7) === m.key ? 'border-sky-500 bg-sky-500/15 text-sky-500' : 'border-border text-muted-foreground')}>{m.label}</Link>
+      ))}
+      {later ? <Link href={later} className="flex min-h-9 items-center gap-1 rounded-full border border-border px-3 text-xs">Later<ChevronRight className="h-3.5 w-3.5" aria-hidden="true" /></Link> : null}
+      {until < today ? <Link href="?" className="flex min-h-9 items-center px-2 text-xs text-muted-foreground underline">Back to today</Link> : null}
+    </nav>
+  )
+  if (!days.length) return (
+    <section className="glass-card flex flex-col gap-3 rounded-xl p-3" aria-label="Return photos - all riders">{nav}<p className="py-4 text-center text-xs text-muted-foreground">No round in these days.</p></section>
+  )
 
   const returnsHint = new Map<string, number>()
   const worked = new Set<string>()
@@ -137,7 +169,9 @@ export async function ReturnPhotosBoard({ today, focusDay, hrefFor }: {
           <h2 id="return-photos-board" className="flex items-center gap-2 text-sm font-semibold"><Camera className="h-4 w-4 text-sky-500" aria-hidden="true" />Return photos - all riders</h2>
           <p className="text-[11px] text-muted-foreground text-pretty">Who sent the picture of his returns, when, and whether it was counted against what should come back. Tap a day to open that van&apos;s check.</p>
         </div>
+        <p className="text-[11px] font-medium text-muted-foreground">{fmtDay(oldest)} – {fmtDay(days[0])}</p>
       </div>
+      {nav}
 
       {/* The focused day in figures. */}
       <dl className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
@@ -207,7 +241,7 @@ export async function ReturnPhotosBoard({ today, focusDay, hrefFor }: {
       {/* Day chips: which day the cards below describe. */}
       <div className="flex flex-wrap gap-1" role="group" aria-label="Day shown in detail">
         {days.map((d) => (
-          <Link key={d} href={`?photos=${d}`} aria-current={d === day ? 'true' : undefined} className={cn('rounded-full border px-2 py-0.5 text-[11px]', d === day ? 'border-sky-500 bg-sky-500/15 text-sky-500' : 'border-border text-muted-foreground')}>{fmtDay(d)}</Link>
+          <Link key={d} href={link(until < today ? until : null, d)} aria-current={d === day ? 'true' : undefined} className={cn('rounded-full border px-2 py-0.5 text-[11px]', d === day ? 'border-sky-500 bg-sky-500/15 text-sky-500' : 'border-border text-muted-foreground')}>{fmtDay(d)}</Link>
         ))}
       </div>
 
