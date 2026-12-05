@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { AlertTriangle, HandCoins } from 'lucide-react'
-import type { ContractorPay } from '@/lib/rider-pay'
+import { monthPay, type ContractorPay } from '@/lib/rider-pay'
 import { cn } from '@/lib/utils'
 import { PaySettleButton } from './pay-settle-button'
 
@@ -21,6 +21,7 @@ export function RiderPayOverview({ contractors, dues, throughMonday, settlements
   settlements: SettlementLine[]
 }) {
   const throughLabel = `Sat ${shortDate(saturday(throughMonday))}`
+  const nextMonday = new Date(utc(throughMonday).getTime() + 7 * 86400000).toISOString().slice(0, 10)
   const rows = contractors.map((c) => {
     const owed = c.salary > 0 ? 0 : c.payWeeks.filter((w) => w.monday <= throughMonday).reduce((n, w) => n + w.toPay, 0)
     const running = c.salary > 0 ? 0 : c.payWeeks.filter((w) => w.monday > throughMonday).reduce((n, w) => n + w.toPay, 0)
@@ -37,7 +38,7 @@ export function RiderPayOverview({ contractors, dues, throughMonday, settlements
         <div className="flex flex-col gap-1">
           <h2 id="all-pay-title" className="text-base font-semibold">Everyone, up to {throughLabel}</h2>
           <p className="text-sm leading-relaxed text-muted-foreground text-pretty">
-            Pay still owed for every closed week, his shortages still due (cash the store counted short + Juice never sent), and what to hand over once they are taken off. Pay &amp; settle records the payout and clears those shortages in one step.
+            Pay still owed for every closed week, his shortages still due (cash the store counted short + Juice never sent), and what to hand over once they are taken off. Pay &amp; settle records the payout and clears those shortages in one step. The week still running is paid next time; each card shows how his Earnings months add up to it.
           </p>
         </div>
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -88,6 +89,14 @@ export function RiderPayOverview({ contractors, dues, throughMonday, settlements
                 </div>
                 <div className="flex flex-col"><dt className="text-muted-foreground">Taken off</dt><dd className={cn('text-sm font-medium', deducted > 0 && 'text-red-500')}>{deducted > 0 ? `-${rs(deducted)}` : rs(0)}</dd></div>
               </dl>
+              {c.salary === 0 && (
+                <p className="rounded-lg bg-muted/40 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground tabular-nums text-pretty">
+                  {/* Same months as his Earnings page; the pay week (Mon-Sat) cuts them differently, so the sum is shown. */}
+                  Earned {[...c.months].reverse().map((m) => `${MONTHS[Number(m.month.slice(5)) - 1]} ${rs(monthPay(c, m.month).earned)}`).join(' + ')}
+                  {c.paidOut > 0 ? ` - paid ${rs(c.paidOut)}` : ''} = {rs(owed + running)} still to pay: {rs(owed)} for the weeks up to {throughLabel}
+                  {running > 0 ? ` + ${rs(running)} this week (from Mon ${shortDate(nextMonday)}, paid next time)` : ''}.
+                </p>
+              )}
               {left > 0 && (
                 <p className="flex items-start gap-1 text-[11px] text-red-500 text-pretty">
                   <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
