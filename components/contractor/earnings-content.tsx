@@ -311,7 +311,11 @@ export function ContractorEarningsContent({
             {available > 0 ? 'Withdrawable' : 'Settled'}
           </div>
         </div>
-        {lastSettlement && (
+        {lastSettlement?.outsideThrough ? (
+          <p className="mt-3 border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground text-pretty">
+            Paid outside the app: <span className="text-emerald-500">Rs {lastSettlement.gross.toLocaleString()}</span> for every round up to {new Date(`${lastSettlement.outsideThrough}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
+          </p>
+        ) : lastSettlement && (
           <p className="mt-3 border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground text-pretty">
             Last paid {new Date(lastSettlement.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Indian/Mauritius' })}:
             {' '}Rs {lastSettlement.gross.toLocaleString()} = <span className="text-emerald-500">Rs {lastSettlement.handedOver.toLocaleString()} handed over</span>
