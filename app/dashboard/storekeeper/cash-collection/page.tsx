@@ -112,7 +112,7 @@ export default async function CashCollectionRoute({ searchParams }: { searchPara
     g.at = g.at ?? (r.cash_collected_at as string | null)
     byContractor.set(k, g)
   }
-  const { data: sessionRows } = await adminDb.from('cash_collection_sessions').select('contractor_id, notes, expected_cash, collected_cash, created_at').eq('collection_date', selectedDate).order('created_at')
+  const { data: sessionRows } = await adminDb.from('cash_collection_sessions').select('*').eq('collection_date', selectedDate).order('created_at')
   const noteOf = new Map((sessionRows ?? []).filter((s) => s.notes).map((s) => [s.contractor_id as string, s.notes as string]))
   const sessionOf = new Map((sessionRows ?? []).map((s) => [s.contractor_id as string, s]))
   // POST-COLLECTION CHANGES (owner, 9 Nov): money was taken, then entries changed - a delivery added or corrected
@@ -133,13 +133,21 @@ export default async function CashCollectionRoute({ searchParams }: { searchPara
     }
     if (list.length) changesOf.set(cid, list)
   }
-  const collectedSessions = [...byContractor.entries()].map(([contractorId, g]) => ({
+  // COUNTED = what the STORE counted (its session), not the contractor's own per-order count: when the storekeeper
+  // counted for a contractor who never counted (Thierry 7 Dec: store Rs 7,600), the orders carry 0 and the card
+  // read "counted Rs 0 - Short by Rs 7,599". The session's notes / denominations are the same count.
+  const sessionDenoms = (s: Record<string, unknown> | undefined) => Object.fromEntries(Object.entries(s ?? {}).filter(([k, v]) => k.startsWith('denomination_') && Number(v) > 0).map(([k, v]) => [k.replace('denomination_', ''), Number(v)]))
+  const collectedSessions = [...byContractor.entries()].map(([contractorId, g]) => {
+    const sess = sessionOf.get(contractorId) as Record<string, unknown> | undefined
+    const counted = sess ? Number(sess.collected_cash ?? 0) : g.counted
+    const denoms = Object.keys(g.denoms).length && g.counted === counted ? g.denoms : sess ? sessionDenoms(sess) : g.denoms
+    return {
     contractorId, contractorName: contractorList.find((c) => c.id === contractorId)?.name ?? 'Contractor', date: selectedDate,
-    expected: g.expected, counted: g.counted, denoms: Object.fromEntries(Object.entries(g.denoms).map(([d, v]) => [Number(d), v])), collectedAt: g.at,
+    expected: g.expected, counted, denoms: Object.fromEntries(Object.entries(denoms).map(([d, v]) => [Number(d), v])), collectedAt: g.at,
     shortageNote: noteOf.get(contractorId) ?? null,
     collectedCash: Number(sessionOf.get(contractorId)?.collected_cash ?? g.counted), expectedAtCollection: Number(sessionOf.get(contractorId)?.expected_cash ?? g.expected),
     changes: changesOf.get(contractorId) ?? [],
-  })).sort((a, b) => a.contractorName.localeCompare(b.contractorName))
+  }}).sort((a, b) => a.contractorName.localeCompare(b.contractorName))
 
   return (
     <>
