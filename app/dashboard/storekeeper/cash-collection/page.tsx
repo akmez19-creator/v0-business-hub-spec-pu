@@ -35,20 +35,37 @@ export default async function CashCollectionRoute({ searchParams }: { searchPara
     .gte('delivery_date', SYSTEM_LIVE_FROM)
     .or('pending_cash.neq.0,collected_cash.neq.0')
 
-  const availableDates = [...new Set((summaryData || []).map(s => s.delivery_date as string))].sort((a, b) => b.localeCompare(a))
-  const latestOwed = [...new Set((summaryData || []).filter(s => Number(s.pending_cash || 0) !== 0).map(s => s.delivery_date as string))].sort((a, b) => b.localeCompare(a))[0]
+  // Cash an admin marked "settled outside the app up to a day" (Shortages, lib/shortage-settle-actions.ts) is no
+  // longer the store's to collect: those days drop out of the to-collect list (owner, 8 Dec: Thierry's cash before
+  // 18 Nov was settled by hand, yet 4/5/6/14/16 Nov still asked the store for Rs 20,544).
+  const { data: clearedRows } = await adminDb.from('contractor_due_settlements').select('contractor_id, settles_through').eq('kind', 'cleared').eq('settles_cash', true)
+  const cashSettledThrough = new Map<string, string>()
+  for (const r of clearedRows ?? []) if (r.settles_through && (!cashSettledThrough.has(r.contractor_id) || r.settles_through > cashSettledThrough.get(r.contractor_id)!)) cashSettledThrough.set(r.contractor_id, r.settles_through)
+  const settledDay = (contractorId: string | null, day: string | null) => !!contractorId && !!day && day <= (cashSettledThrough.get(contractorId) ?? '')
+
+  const owedRows = (summaryData || []).filter(s => !(settledDay(s.contractor_id, s.delivery_date) && Number(s.collected_cash || 0) === 0))
+  const availableDates = [...new Set(owedRows.map(s => s.delivery_date as string))].sort((a, b) => b.localeCompare(a))
+  const latestOwed = [...new Set(owedRows.filter(s => Number(s.pending_cash || 0) !== 0 && !settledDay(s.contractor_id, s.delivery_date)).map(s => s.delivery_date as string))].sort((a, b) => b.localeCompare(a))[0]
   const selectedDate = params.date || latestOwed || availableDates[0] || new Date().toISOString().split('T')[0]
 
-  // Fetch deliveries for selected date only
-  const { data: deliveriesData } = await adminDb
-    .from('deliveries')
-    .select('id, index_no, customer_name, payment_cash, delivery_date:active_date, rider_id, contractor_id, cash_collected, contractor_cash_denoms, contractor_cash_counted, contractor_cash_counted_at')
-    .eq('status', 'delivered')
-    .eq('cash_collected', false)
-    // A cash refund the rider paid out at the door is a NEGATIVE line: it must
-    // appear here so the expected hand-over nets it off, matching the summary view.
-    .neq('payment_cash', 0)
-    .order('active_date', { ascending: false })
+  // Every uncollected cash order, paged (one read stops at 1,000 rows), minus the days settled outside the app.
+  const deliveriesData: any[] = [] // eslint-disable-line @typescript-eslint/no-explicit-any
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await adminDb
+      .from('deliveries')
+      .select('id, index_no, customer_name, payment_cash, delivery_date:active_date, rider_id, contractor_id, cash_collected, contractor_cash_denoms, contractor_cash_counted, contractor_cash_counted_at')
+      .eq('status', 'delivered')
+      .eq('cash_collected', false)
+      // A cash refund the rider paid out at the door is a NEGATIVE line: it must
+      // appear here so the expected hand-over nets it off, matching the summary view.
+      .neq('payment_cash', 0)
+      .order('active_date', { ascending: false })
+      .order('id')
+      .range(from, from + 999)
+    if (error) throw new Error(`Could not read cash orders: ${error.message}`)
+    deliveriesData.push(...(data ?? []).filter(d => !settledDay(d.contractor_id, d.delivery_date)))
+    if ((data?.length ?? 0) < 1000) break
+  }
 
   // Get riders for names
   const { data: riders } = await adminDb.from('riders').select('id, name').eq('is_active', true)
