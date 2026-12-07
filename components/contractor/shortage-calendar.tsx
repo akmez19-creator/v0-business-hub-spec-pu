@@ -47,7 +47,9 @@ interface Day {
  * contractor's transfer (lib/juice-shortage.ts). Nothing records a shortage being paid back, so every short
  * round since the first is still owed; surpluses are not netted.
  */
-export function ShortageCalendar({ counts, juice = [], today, roundBase, settled = 0 }: {
+export function ShortageCalendar({ counts, juice = [], today, roundBase, settled = 0, settledThrough }: {
+  /** Admin marked every cash / Juice shortage on or before these days as settled outside the app. */
+  settledThrough?: { cash: string | null; juice: string | null }
   /** Shortages already taken off a payout (Rider pay > Pay & settle): lowers the "still due" total; the days stay as history. */
   settled?: number
   counts: StoreCount[]
@@ -60,9 +62,11 @@ export function ShortageCalendar({ counts, juice = [], today, roundBase, settled
   const { flagged, months, cashTotal, juiceTotal, awaitingTotal } = useMemo(() => {
     const all = new Map<string, Day>()
     const at = (date: string) => all.get(date) ?? { date, cash: null, cashShort: 0, juice: null, juiceShort: 0, juiceAwaiting: 0 }
-    for (const c of counts) all.set(c.date, { ...at(c.date), cash: c, cashShort: Math.max(0, c.expected - c.counted) })
+    const cashCleared = (d: string) => !!settledThrough?.cash && d <= settledThrough.cash
+    const juiceCleared = (d: string) => !!settledThrough?.juice && d <= settledThrough.juice
+    for (const c of counts) all.set(c.date, { ...at(c.date), cash: c, cashShort: cashCleared(c.date) ? 0 : Math.max(0, c.expected - c.counted) })
     for (const j of juice) {
-      const gap = juiceShort(j)
+      const gap = juiceCleared(j.date) ? 0 : juiceShort(j)
       const due = juiceIsDue(j.date, today)
       all.set(j.date, { ...at(j.date), juice: j, juiceShort: due ? gap : 0, juiceAwaiting: due ? 0 : gap })
     }
@@ -91,7 +95,7 @@ export function ShortageCalendar({ counts, juice = [], today, roundBase, settled
       juiceTotal: list.reduce((s, d) => s + d.juiceShort, 0),
       awaitingTotal: list.reduce((s, d) => s + d.juiceAwaiting, 0),
     }
-  }, [counts, juice, today])
+  }, [counts, juice, today, settledThrough?.cash, settledThrough?.juice])
   const [picked, setPicked] = useState<string | null>(null)
   const cleanDays = useMemo(() => new Set([...counts.map((c) => c.date), ...juice.map((j) => j.date)]), [counts, juice])
 
@@ -112,6 +116,11 @@ export function ShortageCalendar({ counts, juice = [], today, roundBase, settled
             {shortRounds} {shortRounds === 1 ? 'round' : 'rounds'} short · Cash {fmtRs(cashTotal)} · Juice {fmtRs(juiceTotal)}
           </p>
           {settled > 0 && <p className="text-xs text-emerald-500">{fmtRs(settled)} already taken off his pay</p>}
+          {(settledThrough?.cash || settledThrough?.juice) && (
+            <p className="text-xs text-emerald-500">
+              Settled outside the app: {[settledThrough.cash && `cash up to ${settledThrough.cash.slice(8)}/${settledThrough.cash.slice(5, 7)}`, settledThrough.juice && `Juice up to ${settledThrough.juice.slice(8)}/${settledThrough.juice.slice(5, 7)}`].filter(Boolean).join(' · ')}
+            </p>
+          )}
           {awaitingTotal > 0 && <p className="text-xs text-amber-500">{fmtRs(awaitingTotal)} Juice awaiting transfer (not due yet)</p>}
         </div>
         <p className="text-xl font-bold tabular-nums text-red-500">{fmtRs(total)}</p>

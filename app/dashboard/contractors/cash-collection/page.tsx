@@ -106,6 +106,8 @@ export default async function ContractorCashCollectionRoute({
     .order('collection_date', { ascending: false })
     .range(0, 999)
 
+  const { data: settlementData } = await adminDb.from('contractor_due_settlements').select('deducted, kind, settles_through, settles_cash, settles_juice').eq('contractor_id', contractor.id)
+  const settlementRows = settlementData ?? []
   const { data: adjustments } = await adminDb.from('payment_adjustments').select('id, round_date, kind, amount, reason, settled_at').in('rider_id', riderIds).eq('kind', 'cash').gte('round_date', startOfMonth.toISOString().split('T')[0])
   const deliveries = (cashDeliveries || []).map(d => ({
     ...d,
@@ -139,7 +141,11 @@ export default async function ContractorCashCollectionRoute({
         selectedDate={selectedDate}
         adjustments={(adjustments ?? []).map((a) => ({ ...a, amount: Number(a.amount) }))}
         juiceDays={(await loadJuiceDays(adminDb, contractor.id)).get(contractor.id) ?? []}
-        settledDues={((await adminDb.from('contractor_due_settlements').select('deducted').eq('contractor_id', contractor.id)).data ?? []).reduce((s, r) => s + Number(r.deducted || 0), 0)}
+        settledDues={settlementRows.filter((r) => r.kind !== 'cleared').reduce((s, r) => s + Number(r.deducted || 0), 0)}
+        settledThrough={{
+          cash: settlementRows.filter((r) => r.kind === 'cleared' && r.settles_cash).map((r) => r.settles_through as string).sort().at(-1) ?? null,
+          juice: settlementRows.filter((r) => r.kind === 'cleared' && r.settles_juice).map((r) => r.settles_through as string).sort().at(-1) ?? null,
+        }}
         today={muToday()}
         storeCounts={(storeCounts ?? []).map((s) => ({
           date: s.collection_date as string,
