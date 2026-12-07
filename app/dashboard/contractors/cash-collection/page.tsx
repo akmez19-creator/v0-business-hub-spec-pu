@@ -2,7 +2,7 @@ import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { ContractorMobileLayout } from '@/components/contractor/mobile-layout'
 import { ContractorCashCollectionPage } from '@/components/contractor/cash-collection-page'
-import { loadJuiceDays } from '@/lib/juice-shortage'
+import { coverJuiceWithCashOver, loadJuiceDays } from '@/lib/juice-shortage'
 import { muToday } from '@/lib/business-date'
 
 // Contractor cash collection with edit functionality - v2
@@ -140,7 +140,7 @@ export default async function ContractorCashCollectionRoute({
         availableDates={availableDates}
         selectedDate={selectedDate}
         adjustments={(adjustments ?? []).map((a) => ({ ...a, amount: Number(a.amount) }))}
-        juiceDays={(await loadJuiceDays(adminDb, contractor.id)).get(contractor.id) ?? []}
+        juiceDays={coverJuiceWithCashOver((await loadJuiceDays(adminDb, contractor.id)).get(contractor.id) ?? [], (storeCounts ?? []).map((s) => ({ date: s.collection_date as string, expected: Number(s.expected_cash || 0), counted: Number(s.collected_cash || 0) })))}
         settledDues={settlementRows.filter((r) => r.kind !== 'cleared').reduce((s, r) => s + Number(r.deducted || 0), 0)}
         settledThrough={{
           cash: settlementRows.filter((r) => r.kind === 'cleared' && r.settles_cash).map((r) => r.settles_through as string).sort().at(-1) ?? null,

@@ -22,6 +22,22 @@ export interface JuiceRow {
   payment_juice: number | string | null
   juice_transferred_at: string | null
   juice_transfer_amount: number | string | null
+  /** The store collected this Juice itself: the money is with the store, not short. */
+  juice_collected?: boolean | null
+}
+
+/**
+ * MONEY THE STORE COUNTED IS NOT SHORT (owner, 8 Dec): a contractor may hand his Juice money in as cash with the
+ * rest. When the store counted MORE cash than the orders' cash on a round day, that extra first covers the same
+ * day's Juice not sent. Returns new Juice days (the store counts are not changed).
+ */
+export function coverJuiceWithCashOver(juice: JuiceDay[], counts: { date: string; expected: number; counted: number }[]): JuiceDay[] {
+  const overOf = new Map(counts.filter((c) => c.counted > c.expected).map((c) => [c.date, c.counted - c.expected]))
+  return juice.map((j) => {
+    const over = overOf.get(j.date) ?? 0
+    const short = juiceShort(j)
+    return over > 0 && short > 0 ? { ...j, sent: j.sent + Math.min(over, short) } : j
+  })
 }
 
 const shiftDay = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
@@ -42,6 +58,7 @@ export function juiceDaysByContractor(rows: JuiceRow[]): Map<string, JuiceDay[]>
     const mine = days.get(r.contractor_id) ?? new Map<string, JuiceDay>()
     const day = mine.get(date) ?? { date, expected: 0, sent: 0 }
     day.expected += juice
+    if (!r.juice_transferred_at && r.juice_collected) day.sent += juice
     if (r.juice_transferred_at) {
       day.sent += juice
       const key = `${r.contractor_id}|${r.juice_transferred_at}`
@@ -69,7 +86,7 @@ type Db = { from: (t: string) => any } // eslint-disable-line @typescript-eslint
 export async function loadJuiceDays(db: Db, contractorId?: string): Promise<Map<string, JuiceDay[]>> {
   const rows: JuiceRow[] = []
   for (let from = 0; from < 50_000; from += 1000) {
-    let q = db.from('deliveries').select('contractor_id, active_date, payment_juice, juice_transferred_at, juice_transfer_amount')
+    let q = db.from('deliveries').select('contractor_id, active_date, payment_juice, juice_transferred_at, juice_transfer_amount, juice_collected')
       .eq('status', 'delivered').gt('payment_juice', 0).gte('active_date', SYSTEM_LIVE_FROM)
     if (contractorId) q = q.eq('contractor_id', contractorId)
     const { data, error } = await q.order('id').range(from, from + 999)
