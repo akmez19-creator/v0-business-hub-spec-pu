@@ -198,7 +198,7 @@ export function StorekeeperMobileLayout({
           is tapping and steals the tap ("Assign button not working", 6 Nov). The grip button above re-shows it. */}
       <header
         className={cn(
-          "glass-card fixed top-0 left-0 right-0 z-50 px-3 py-2 transition-transform duration-300 ease-in-out",
+          "glass-card fixed top-0 left-0 right-0 z-50 px-3 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] transition-transform duration-300 ease-in-out",
           barsVisible ? "translate-y-0" : "-translate-y-full pointer-events-none"
         )}
       >
@@ -323,7 +323,7 @@ export function StorekeeperMobileLayout({
 
       {/* Main Content */}
       <main
-        className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300 scroll-pt-28", barsVisible ? "pt-28 pb-20" : "pt-2 pb-2")}
+        className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300 scroll-pt-28", barsVisible ? "pt-[calc(7rem+env(safe-area-inset-top))] pb-[calc(5rem+env(safe-area-inset-bottom))]" : "pt-[calc(0.5rem+env(safe-area-inset-top))] pb-[calc(0.5rem+env(safe-area-inset-bottom))]")}
         onClick={(e) => { 
           // Only hide bars if clicking directly on main, not on children
           if (e.target === e.currentTarget && barsVisible) { 
@@ -340,7 +340,7 @@ export function StorekeeperMobileLayout({
       {/* Bottom Navigation */}
       <nav
         className={cn(
-          "fixed bottom-0 left-0 right-0 z-50 safe-area-pb transition-transform duration-300 ease-in-out",
+          "fixed bottom-0 left-0 right-0 z-50 pb-[env(safe-area-inset-bottom)] transition-transform duration-300 ease-in-out",
           barsVisible ? "translate-y-0" : "translate-y-full"
         )}
         onPointerEnter={showBars}

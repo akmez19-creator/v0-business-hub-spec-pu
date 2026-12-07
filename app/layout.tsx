@@ -1,5 +1,6 @@
 import React from "react"
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
+import { InstallApp } from '@/components/pwa/install-app'
 import { Geist, Geist_Mono, Source_Serif_4, Noto_Sans_SC } from 'next/font/google'
 import { Analytics } from '@vercel/analytics/next'
 import './globals.css'
@@ -15,7 +16,18 @@ const _sourceSerif = Source_Serif_4({ subsets: ["latin"] });
 // the fallback face for those characters, in the preview and in the burn.
 const _notoSansSc = Noto_Sans_SC({ subsets: ["latin"], weight: ["900"], variable: "--font-cjk" });
 
+export const viewport: Viewport = {
+  themeColor: '#0b111a',
+  // Installed app draws edge to edge; the mobile layouts pad by env(safe-area-inset-*) so nothing sits under the
+  // status bar or the iPhone home bar (the insets are 0 in a normal browser tab).
+  viewportFit: 'cover',
+  width: 'device-width',
+  initialScale: 1,
+}
+
 export const metadata: Metadata = {
+  applicationName: 'AKMEZ Business Hub',
+  appleWebApp: { capable: true, title: 'AKMEZ', statusBarStyle: 'black-translucent' },
   title: 'Business Hub - Delivery & Client Management',
   description: 'Comprehensive business management platform for deliveries, logistics, and client database',
   generator: 'v0.app',
@@ -52,6 +64,7 @@ export default function RootLayout({
       </head>
       <body className={`font-sans antialiased ${_notoSansSc.variable}`} suppressHydrationWarning>
         {children}
+        <InstallApp />
         <Analytics />
       </body>
     </html>
