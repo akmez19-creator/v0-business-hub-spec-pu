@@ -4,7 +4,8 @@ import { STANDARD_RATE } from './rider-pay'
 
 type Db = { from: (t: string) => any } // eslint-disable-line @typescript-eslint/no-explicit-any
 
-export type LastSettlement = { at: string; gross: number; deducted: number; handedOver: number; cash: number; juice: number }
+/** outsideThrough = pay up to that round day recorded as paid outside the app (admin "settled up to a day"). */
+export type LastSettlement = { at: string; gross: number; deducted: number; handedOver: number; cash: number; juice: number; outsideThrough?: string | null }
 
 /**
  * WHAT THE STORE STILL OWES A CONTRACTOR - one rule for the header pill (/api/contractor-stats), Earnings and
@@ -35,10 +36,15 @@ export async function loadContractorBalance(db: Db, input: { contractorId: strin
   const paidOut = tx.filter((t) => t.transaction_type === 'payout').reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0)
   const adjustments = tx.filter((t) => t.transaction_type === 'adjustment').reduce((s, t) => s + (Number(t.amount) || 0), 0)
 
-  const { data: last } = await db.from('contractor_due_settlements').select('created_at, gross_pay, deducted, handed_over, cash_due, juice_due')
-    .eq('contractor_id', input.contractorId).order('created_at', { ascending: false }).limit(1).maybeSingle()
+  // Last time he was PAID: a Pay & settle, or a "settled outside the app" mark that recorded his pay. A mark that
+  // only cleared shortages pays nothing, so it must not read as "Last paid Rs 0".
+  const { data: settlementRows } = await db.from('contractor_due_settlements').select('created_at, gross_pay, deducted, handed_over, cash_due, juice_due, kind, settles_through')
+    .eq('contractor_id', input.contractorId).order('created_at', { ascending: false }).limit(20)
+  const last = (settlementRows ?? []).find((r: { kind: string; gross_pay: number | string }) => r.kind !== 'cleared' || Number(r.gross_pay) > 0)
   const lastSettlement: LastSettlement | null = last
-    ? { at: last.created_at, gross: Number(last.gross_pay), deducted: Number(last.deducted), handedOver: Number(last.handed_over), cash: Number(last.cash_due), juice: Number(last.juice_due) }
+    ? last.kind === 'cleared'
+      ? { at: last.created_at, gross: Number(last.gross_pay), deducted: 0, handedOver: Number(last.gross_pay), cash: 0, juice: 0, outsideThrough: last.settles_through }
+      : { at: last.created_at, gross: Number(last.gross_pay), deducted: Number(last.deducted), handedOver: Number(last.handed_over), cash: Number(last.cash_due), juice: Number(last.juice_due) }
     : null
 
   return { rate, deliveries, earned, paidOut, adjustments, balance: earned - paidOut + adjustments, lastSettlement }

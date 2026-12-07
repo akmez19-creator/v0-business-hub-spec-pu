@@ -102,8 +102,13 @@ export default async function ContractorJuiceCollectionRoute({
     juiceRows.push(...(data as typeof juiceRows))
     if (data.length < 1000) break
   }
-  const dueDays = new Set(juiceRows.filter(d => d.delivery_date < monthStart && !d.contractor_juice_counted_at).map(d => d.delivery_date))
-  const juiceDeliveries = juiceRows.filter(d => d.delivery_date >= monthStart || dueDays.has(d.delivery_date))
+  // Juice an admin marked "settled outside the app up to a day" (Storekeeper > Shortages) is not his to send any
+  // more (owner, 8 Dec: Thierry's Juice up to 7 Dec was collected as cash, yet those days still asked him to send).
+  const { data: juiceCleared } = await adminDb.from('contractor_due_settlements').select('settles_through').eq('contractor_id', contractor.id).eq('kind', 'cleared').eq('settles_juice', true)
+  const juiceSettledThrough = (juiceCleared ?? []).map(r => r.settles_through as string).filter(Boolean).sort().at(-1) ?? ''
+  const openRows = juiceRows.filter(d => d.delivery_date > juiceSettledThrough)
+  const dueDays = new Set(openRows.filter(d => d.delivery_date < monthStart && !d.contractor_juice_counted_at).map(d => d.delivery_date))
+  const juiceDeliveries = openRows.filter(d => d.delivery_date >= monthStart || dueDays.has(d.delivery_date))
 
   // Also get deliveries that HAVE been collected by store (to show in separate section)
   const { data: collectedByStore } = await adminDb
