@@ -92,12 +92,14 @@ interface Props {
   juiceDays?: JuiceDay[]
   /** Shortages already taken off his pay (Rider pay > Pay & settle). */
   settledDues?: number
+  /** Admin marked his cash / Juice shortages up to these days as settled outside the app. */
+  settledThrough?: { cash: string | null; juice: string | null }
   today: string
 }
 
 const mauritiusDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Indian/Mauritius' })
 
-export function ContractorCashCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate, adjustments = [], storeCounts = [], juiceDays = [], today, settledDues = 0 }: Props) {
+export function ContractorCashCollectionPage({ contractorId, deliveries, collectedByStore = [], availableDates, selectedDate, adjustments = [], storeCounts = [], juiceDays = [], today, settledDues = 0, settledThrough }: Props) {
   const router = useRouter()
   const supabase = createClient()
   const [currentDate, setCurrentDate] = useState(selectedDate)
@@ -463,7 +465,7 @@ export function ContractorCashCollectionPage({ contractorId, deliveries, collect
       })()}
 
       {/* Every shortage the store counted, all months: still due until repaid. */}
-      <ShortageCalendar counts={storeCounts} juice={juiceDays} today={today} settled={settledDues} roundBase="/dashboard/contractors/close-round" />
+      <ShortageCalendar counts={storeCounts} juice={juiceDays} today={today} settled={settledDues} settledThrough={settledThrough} roundBase="/dashboard/contractors/close-round" />
 
       {/* Collected by Store Section */}
       {collectedByStore.length > 0 && (() => {
