@@ -1,5 +1,5 @@
 import type { StoreCount } from '@/components/contractor/shortage-calendar'
-import { juiceIsDue, juiceShort, loadJuiceDays, type JuiceDay } from './juice-shortage'
+import { coverJuiceWithCashOver, juiceIsDue, juiceShort, loadJuiceDays, type JuiceDay } from './juice-shortage'
 
 type Db = { from: (t: string) => any } // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -69,7 +69,7 @@ export async function loadContractorDues(db: Db, today: string, contractorId?: s
   const out = new Map<string, ContractorDues>()
   for (const id of new Set([...byContractor.keys(), ...juiceOf.keys(), ...settledOf.keys(), ...throughOf.keys()])) {
     const counts = byContractor.get(id) ?? []
-    const juice = juiceOf.get(id) ?? []
+    const juice = coverJuiceWithCashOver(juiceOf.get(id) ?? [], counts)
     const through = throughOf.get(id) ?? { cash: null, juice: null }
     const cashShort = new Map(counts.filter((x) => x.counted < x.expected && !(through.cash && x.date <= through.cash)).map((x) => [x.date, x.expected - x.counted]))
     const juiceDue = new Map(juice.filter((j) => juiceIsDue(j.date, today) && juiceShort(j) > 0 && !(through.juice && j.date <= through.juice)).map((j) => [j.date, juiceShort(j)]))
