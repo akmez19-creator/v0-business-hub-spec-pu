@@ -63,7 +63,7 @@ export function InstallApp() {
   }
 
   return (
-    <div role="dialog" aria-labelledby="install-app-title" className="fixed inset-x-3 top-3 z-[60] mx-auto max-w-md rounded-2xl border border-border bg-card p-3 text-card-foreground shadow-2xl">
+    <div role="dialog" aria-labelledby="install-app-title" className="fixed inset-x-3 top-[calc(0.75rem+env(safe-area-inset-top))] z-[60] mx-auto max-w-md rounded-2xl border border-border bg-card p-3 text-card-foreground shadow-2xl">
       <div className="flex items-start gap-3">
         <img src="/icons/app-192.png" alt="" className="size-12 shrink-0 rounded-xl" />
         <div className="flex min-w-0 flex-1 flex-col gap-1">

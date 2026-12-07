@@ -144,7 +144,7 @@ export function ContractorMobileLayout({
       {/* Header - Auto-hide */}
       <header 
         className={cn(
-          "glass-card fixed top-0 left-0 right-0 z-50 px-2 py-2 transition-transform duration-300 ease-in-out",
+          "glass-card fixed top-0 left-0 right-0 z-50 px-2 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] transition-transform duration-300 ease-in-out",
           barsVisible ? "translate-y-0" : "-translate-y-full"
         )}
         onPointerEnter={showBars}
@@ -278,7 +278,7 @@ export function ContractorMobileLayout({
       </header>
 
       {/* Main Content */}
-      <main className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300", barsVisible ? "pt-24 pb-20" : "pt-2 pb-2")} onClick={() => { if (barsVisible) { setBarsVisible(false); if (hideTimerRef.current) clearTimeout(hideTimerRef.current) } }}>
+      <main className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300", barsVisible ? "pt-[calc(6rem+env(safe-area-inset-top))] pb-[calc(5rem+env(safe-area-inset-bottom))]" : "pt-[calc(0.5rem+env(safe-area-inset-top))] pb-[calc(0.5rem+env(safe-area-inset-bottom))]")} onClick={() => { if (barsVisible) { setBarsVisible(false); if (hideTimerRef.current) clearTimeout(hideTimerRef.current) } }}>
         <div className="stagger-children">
           {children}
         </div>
@@ -287,7 +287,7 @@ export function ContractorMobileLayout({
       {/* Bottom Navigation - Auto-hide */}
       <nav 
         className={cn(
-          "fixed bottom-0 left-0 right-0 z-50 safe-area-pb transition-transform duration-300 ease-in-out",
+          "fixed bottom-0 left-0 right-0 z-50 pb-[env(safe-area-inset-bottom)] transition-transform duration-300 ease-in-out",
           barsVisible ? "translate-y-0" : "translate-y-full"
         )}
         onPointerEnter={showBars}

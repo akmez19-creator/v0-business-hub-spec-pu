@@ -18,6 +18,11 @@ const _notoSansSc = Noto_Sans_SC({ subsets: ["latin"], weight: ["900"], variable
 
 export const viewport: Viewport = {
   themeColor: '#0b111a',
+  // Installed app draws edge to edge; the mobile layouts pad by env(safe-area-inset-*) so nothing sits under the
+  // status bar or the iPhone home bar (the insets are 0 in a normal browser tab).
+  viewportFit: 'cover',
+  width: 'device-width',
+  initialScale: 1,
 }
 
 export const metadata: Metadata = {
