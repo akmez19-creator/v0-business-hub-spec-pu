@@ -24,7 +24,7 @@ export function AdminModuleHome({ name }: { name: string }) {
   const [query, setQuery] = useState('')
   const active = modules.find(module => module.id === selected)
   useEffect(() => {
-    if (selected) toolsRef.current?.focus({ preventScroll: true })
+    if (selected) toolsRef.current?.focus()
   }, [selected])
   const search = query.trim().toLocaleLowerCase()
   const results = pages.filter(page => search

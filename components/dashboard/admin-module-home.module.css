@@ -60,6 +60,7 @@
  .greeting p { font-size:13px; }
  .sectionHeading { margin-bottom:18px; }
  .sectionHeading > div { display:none; }
+ .search input { font-size:16px; }
  .search { width:100%; min-height:46px; background:#eaf0f8; border-color:#dce4f0; }
  .modules { gap:12px; }
  .module { min-height:132px; padding:19px 10px 17px; align-items:center; justify-content:center; text-align:center; border-radius:20px; }
