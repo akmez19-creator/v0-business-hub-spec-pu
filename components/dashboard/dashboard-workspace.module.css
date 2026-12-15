@@ -270,3 +270,21 @@
   .content { overflow: visible; }
   .contentInner, .shell[data-width="wide"] .contentInner { max-width: none; padding: 0; }
 }
+
+/* The admin workspace uses the dashboard as its primary module menu. */
+.shell[data-admin-home] { background: #eaf0f8; }
+.shell[data-admin-experience] .ambient { display: none; }
+.shell[data-admin-experience] .canopy { margin-top: 12px; border-radius: 16px; box-shadow: 0 5px 20px #20383012; }
+.shell[data-admin-experience] .groupbar { min-height: 50px; }
+.shell[data-admin-home] .contentInner { max-width: 1440px; }
+@media(max-width:640px) {
+  .shell[data-admin-experience] .canopy { width: calc(100% - 16px); margin-top: 8px; }
+  .shell[data-admin-experience] .brandText { display: flex; }
+  .shell[data-admin-experience] .brand { min-width: 0; }
+  .shell[data-admin-experience] .brandText strong { font-size: 12px; letter-spacing: .03em; }
+  .shell[data-admin-experience] .brandText > span { font-size: 8px; }
+  .shell[data-admin-experience] .topbar { gap: 10px; padding: 10px 12px; flex-wrap: wrap; }
+  .shell[data-admin-experience] .content { padding: 12px 8px; }
+}
+
+@media(max-width:640px) { .shell[data-admin-home] .contentInner { padding: 4px 0 16px; } }
