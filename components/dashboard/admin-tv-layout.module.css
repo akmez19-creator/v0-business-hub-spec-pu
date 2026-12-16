@@ -1,0 +1,55 @@
+.mobileRiders { display:none; }
+@media(max-width:1023px) {
+ .operations { padding:14px 12px max(16px,env(safe-area-inset-bottom)); }
+ .operations .riderTable { display:none; }
+ .operations [data-operations-main] { flex:none; min-height:auto; }
+ .operations [data-operations-main] > section,.operations [data-operations-main] > div { overflow:visible; }
+ .mobileRiders { display:grid; gap:12px; padding:8px 0; }
+ .riderCard { padding:14px; border:1px solid var(--border); border-radius:12px; background:var(--background); }
+ .riderCard header { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:12px; }
+ .riderCard h3 { font-size:16px; font-weight:650; }
+ .riderCard p { font-size:12px; color:var(--muted-foreground); }
+ .riderMetrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px 8px; margin:14px 0; }
+ .riderMetrics dt { font-size:11px; color:var(--muted-foreground); }
+ .riderMetrics dd { font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; }
+ .operations button { min-height:44px; }
+}
+@media(max-width:1399px) {
+ .sales { overflow-y:auto; overflow-x:hidden; padding:14px 12px max(16px,env(safe-area-inset-bottom)); }
+ .sales > header { gap:14px; }
+ .sales > header > div:first-child { flex-wrap:wrap; gap:4px 12px; }
+ .sales > header button,.sales > header a { min-height:44px; }
+ .sales [data-tv-mascot-toggle] { display:none; }
+ .sales [aria-label="Period"] { flex-wrap:wrap; max-width:100%; }
+ .sales [data-tv-kpis] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); overflow:visible; }
+ .sales [data-tv-kpis] > div { min-height:76px; padding:12px 10px; border:0; border-bottom:1px solid var(--border); }
+ .sales [data-tv-kpis] p { white-space:normal; overflow:visible; }
+ .sales [data-tv-kpis] p:last-child { font-size:19px; overflow-wrap:anywhere; }
+ .sales [data-tv-strips] > div { flex-wrap:wrap; max-width:100%; overflow:visible; }
+ .sales [data-tv-main],.sales [data-tv-columns],.sales [data-tv-rail] { height:auto; flex:none; overflow:visible; }
+ .sales [data-tv-main] { flex-shrink:0; }
+ .sales [data-tv-columns] { gap:12px; grid-template-columns:1fr; }
+ .sales [data-tv-column] { overflow:visible; }
+ .sales [data-tv-column] > div:first-child { display:none; }
+ .sales [data-tv-column] > div:last-child { overflow:visible; }
+ .sales [data-tv-row] { grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px 8px; padding:14px 10px; }
+ .sales [data-tv-row] > :first-child { grid-column:1; grid-row:1; font-size:12px; }
+ .sales [data-tv-row] > :nth-child(2) { grid-column:2/-1; grid-row:1; margin-left:-30px; font-size:15px; }
+ .sales [data-tv-row] > :nth-child(2) > span { white-space:normal; }
+ .sales [data-tv-row] > :nth-child(n+3) { display:flex; flex-direction:column; align-items:flex-start; justify-content:flex-start; gap:5px; font-size:15px; text-align:left; min-width:0; overflow-wrap:anywhere; }
+ .sales [data-tv-row] > :nth-child(n+3)::before { font-size:10px; font-weight:500; color:var(--muted-foreground); line-height:1.2; }
+ .sales [data-tv-row] > :nth-child(3)::before { content:'Spend Rs'; }
+ .sales [data-tv-row] > :nth-child(4)::before { content:'Clients'; }
+ .sales [data-tv-row] > :nth-child(5)::before { content:'Cost Rs'; }
+ .sales [data-tv-row] > :nth-child(6)::before { content:'Live · Rs'; }
+ .sales [data-tv-row] > :nth-child(7)::before { content:'Action'; }
+ .sales [data-tv-details] { overflow-x:auto; }
+ .sales [data-tv-rail] > div { flex:none; min-height:120px; max-height:65dvh; }
+ .sales [data-tv-ticker] { flex-direction:column; min-height:80px; }
+ .sales [data-tv-ticker] > div:first-child { min-height:36px; }
+ .sales [data-tv-ticker] > div:last-of-type { min-height:40px; }
+}
+@media(prefers-reduced-motion:reduce) {
+ .sales [data-tv-ticker] > div:last-of-type { overflow-x:auto; }
+ .sales [data-tv-ticker] > div:last-of-type > div { animation:none !important; }
+}

@@ -1,5 +1,8 @@
 'use client'
 
+import Link from 'next/link'
+import { useRoleSwitcher } from '@/components/dashboard/role-switcher-context'
+import tvStyles from '@/components/dashboard/admin-tv-layout.module.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarDays, DollarSign, TrendingUp, Megaphone, X, RefreshCw, AlertCircle, Users, Bike, Gauge, History, Facebook, Cat, Loader2 } from 'lucide-react'
 import { RECOMMENDATION_STYLES, VERDICT_STYLES, type Recommendation } from '@/lib/ads-recommendations'
@@ -334,6 +337,8 @@ export function TvDashboard({
   refreshing,
   onExit,
 }: TvDashboardProps) {
+  const { actualRole, viewAsRole } = useRoleSwitcher()
+  const adminLayout = actualRole === 'admin' && (!viewAsRole || viewAsRole === 'admin')
   // Riders panel: show/hide each rider's region coverage (default hidden so
   // every rider fits as a one-line row with today's client count)
   const [showRiderRegions, setShowRiderRegions] = useState(false)
@@ -580,6 +585,14 @@ export function TvDashboard({
   // from the header). Its AI briefing reads the wall via a stable snapshot
   // getter so the cat's internal timers survive re-renders.
   const [showRulesCat, setShowRulesCat] = useState(true)
+  const [compactScreen, setCompactScreen] = useState(true)
+  useEffect(() => {
+    const screen = window.matchMedia('(max-width: 1399px)')
+    const update = () => setCompactScreen(screen.matches)
+    update()
+    screen.addEventListener('change', update)
+    return () => screen.removeEventListener('change', update)
+  }, [])
   const snapshotRef = useRef<() => unknown>(() => ({}))
   const getWallSnapshot = useCallback(() => snapshotRef.current(), [])
   // Stable signature of today's edited products so the sync effect only
@@ -755,6 +768,12 @@ export function TvDashboard({
     return (
       <div key={g.key}>
       <div
+        data-tv-row
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        aria-label={`${g.productName}: campaign details`}
+        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setExpandedProduct(expanded ? null : g.key) } }}
         onClick={() => setExpandedProduct(expanded ? null : g.key)}
         className={`${ROW_GRID} cursor-pointer border-b border-l-[3px] border-border/50 ${ending !== null ? '' : zs.edge} ${density.row} ${off ? 'opacity-60' : ''} ${rowBg}`}
       >
@@ -966,7 +985,7 @@ export function TvDashboard({
           edit they received today, so the wall answers "which campaign is
           this and what was done to it" without leaving TV mode */}
       {expanded && (
-        <div className="border-b border-blue-500/30 bg-blue-500/5 px-2 py-1.5">
+        <div data-tv-details className="border-b border-blue-500/30 bg-blue-500/5 px-2 py-1.5">
           {/* Product-level cost per message, so the ads below can be judged
               against their own product average rather than in a vacuum. */}
           {(g.totalResults ?? 0) > 0 && (
@@ -1324,7 +1343,7 @@ export function TvDashboard({
 
   // A league column: rank continues across columns (1-15, 16-30, ...).
   const leagueColumn = (rows: TvGroup[], colIndex: number) => (
-    <div key={colIndex} className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-card/30">
+    <div data-tv-column key={colIndex} className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-card/30">
       {/* Column labels */}
       <div className={`${ROW_GRID} shrink-0 border-b border-l-[3px] border-border/70 border-l-transparent bg-muted/40 pl-1.5 pr-2 py-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground`}>
         <span>#</span>
@@ -1925,7 +1944,7 @@ export function TvDashboard({
   const editedDown = groups.filter((g) => g.todayEdit?.direction === 'decrease').length
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-background px-5 py-3 text-foreground">
+    <div className={`fixed inset-0 z-50 flex flex-col overflow-hidden bg-background px-5 py-3 text-foreground ${adminLayout ? tvStyles.sales : ''}`}>
       {/* Backdrop depth: a faint violet wash at the top and a cooler one at
           the bottom-right, so the flat black has a horizon the panels sit on */}
       <div
@@ -1936,13 +1955,14 @@ export function TvDashboard({
       {/* Band 1: identity on the left, every control on the right */}
       <header className="relative flex shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div className="flex items-baseline gap-3">
-          <h1 className="text-2xl font-bold tracking-tight">Ads Manager</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{adminLayout ? 'Sales TV' : 'Ads Manager'}</h1>
           <span className="text-sm text-muted-foreground">
             {groups.length} products {'\u00b7'} {campaignCount} campaigns
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {adminLayout && <Link href="/dashboard/deliveries/tv" prefetch={false} className="inline-flex items-center rounded-lg border border-border px-3 text-sm font-medium">Operations TV</Link>}
           <TvPurchaseTests period={period} onChanged={onRefresh} />
           {/* One press for the whole red zone. Only present while something
               on the wall is actually ending. */}
@@ -1986,6 +2006,7 @@ export function TvDashboard({
             </button>
           </div>
           <button
+            data-tv-mascot-toggle
             onClick={() => setShowRulesCat((v) => !v)}
             className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
               showRulesCat
@@ -2009,7 +2030,7 @@ export function TvDashboard({
       </header>
 
       {/* Band 2: the day's figures as one instrument bar */}
-      <div className="relative mt-3 flex shrink-0 divide-x divide-border/60 overflow-hidden rounded-xl border border-border/70 bg-card/60 shadow-[0_1px_0_rgba(255,255,255,0.03)_inset]">
+      <div data-tv-kpis className="relative mt-3 flex shrink-0 divide-x divide-border/60 overflow-hidden rounded-xl border border-border/70 bg-card/60 shadow-[0_1px_0_rgba(255,255,255,0.03)_inset]">
         {kpiCell({
           key: 'spend',
           icon: <DollarSign className="h-4 w-4 text-amber-500" />,
@@ -2080,7 +2101,7 @@ export function TvDashboard({
       {/* The animated cat mascot - one system with the breaking-news bar:
           it plays when the wall is clean and goes on duty (red, urgent,
           wearing the same count) whenever ACTION NEEDED has items */}
-      {showRulesCat && (
+      {showRulesCat && (!adminLayout || !compactScreen) && (
         <TvRulesCat
           getSnapshot={getWallSnapshot}
           alertCount={tickerItems.length + stalledItems.length}
@@ -2093,7 +2114,7 @@ export function TvDashboard({
       {/* Band 3: cost-per-client zones, pages and booked revenue. Three
           segmented groups on one quiet line; the zone colours are the only
           saturated ink here because they are the legend for the whole league */}
-      <div className="relative mt-2 flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 text-xs">
+      <div data-tv-strips className="relative mt-2 flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 text-xs">
         <div className="flex items-stretch overflow-hidden rounded-lg border border-border/70 bg-card/60">
           <span className="flex items-center border-r border-border/70 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             Cost / client
@@ -2195,16 +2216,16 @@ export function TvDashboard({
 
       {/* One continuous ranked league flowing across 3 balanced columns (no
           per-zone gaps, nothing cut off) + the riders/regions allocation table. */}
-      <div className="relative mt-3 min-h-0 flex-1 overflow-hidden">
+      <div data-tv-main className="relative mt-3 min-h-0 flex-1 overflow-hidden">
         {groups.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xl text-muted-foreground">
             No products to display
           </div>
         ) : (
-          <div className="grid h-full grid-cols-1 items-start gap-2.5 lg:grid-cols-[1fr_1fr_1fr_0.84fr]">
+          <div data-tv-columns className="grid h-full grid-cols-1 items-start gap-2.5 lg:grid-cols-[1fr_1fr_1fr_0.84fr]">
             {columns.map((rows, i) => leagueColumn(rows, i))}
             {/* Right rail: riders/regions on top, recent campaign edits below */}
-            <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+            <div data-tv-rail className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
               {ridersPanel}
               {attributionPanel}
               {editsPanel}
@@ -2218,7 +2239,7 @@ export function TvDashboard({
           with item count so it stays readable. Disappears when nothing is
           pending (everything actioned). */}
       {(tickerItems.length > 0 || stalledItems.length > 0) && (
-        <div className="relative mt-3 flex shrink-0 items-stretch overflow-hidden rounded-xl border border-red-500/30 bg-card/80">
+        <div data-tv-ticker className="relative mt-3 flex shrink-0 items-stretch overflow-hidden rounded-xl border border-red-500/30 bg-card/80">
           <div className="flex shrink-0 items-center gap-1.5 bg-red-600 px-3 text-white">
             <AlertCircle className="h-4 w-4" />
             <span className="text-sm font-bold uppercase tracking-wider">

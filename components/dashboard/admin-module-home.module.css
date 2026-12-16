@@ -19,6 +19,7 @@
 .search button,.toolsHeader button { display: grid; place-items: center; min-width: 44px; min-height: 44px; border: 0; color: #354d77; background: transparent; cursor: pointer; }
 .modules { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 18px; }
 .module { --accent:#2f6ec5; --wash:#e2efff; position: relative; display: flex; flex-direction: column; align-items: stretch; padding: 27px; text-align: left; border: 1px solid #dfe6ef; border-radius: 22px; background: linear-gradient(150deg,#ffffff,#f5f9ff); color:#19263e; cursor:pointer; box-shadow:0 3px 6px #243c3003; transition:transform .18s,box-shadow .18s,border-color .18s; }
+.module[data-tone="teal"] { --accent:#117b8a; --wash:#def5f8; }
 .module[data-tone="green"] { --accent:#187c68; --wash:#dbf5ed; }
 .module[data-tone="orange"] { --accent:#966222; --wash:#fff0d2; }
 .module[data-tone="purple"] { --accent:#7055ad; --wash:#efe9ff; }
@@ -81,3 +82,28 @@
  .tool { padding:15px 12px; }
 }
 @media(prefers-reduced-motion:reduce) { .module { transition:none; } }
+
+/* The workspace is a launcher: branding belongs in the shared header. */
+.home { padding:24px; border-radius:20px; }
+.sectionHeading { margin-bottom:20px; }
+.sectionHeading h1 { margin:0; font-size:23px; font-weight:650; letter-spacing:-.04em; }
+.sectionHeading p { margin:4px 0 0; font-size:12px; color:#63718a; }
+.modules { grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.module { min-height:142px; padding:20px; border-radius:17px; }
+.moduleTop { margin-bottom:17px; }
+.icon { width:42px; height:42px; border-radius:14px; }
+.icon svg { width:23px; height:23px; }
+.module h3 { margin:0; padding-right:20px; font-size:16px; }
+.moduleArrow { position:absolute; right:16px; bottom:21px; width:15px; height:15px; color:var(--accent); }
+@media(max-width:1050px) { .modules { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:640px) {
+ .home { padding:18px 12px; }
+ .sectionHeading { flex-wrap:wrap; gap:14px; margin-bottom:14px; }
+ .sectionHeading > div { display:block; }
+ .sectionHeading h1 { font-size:20px; }
+ .modules { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+ .module { min-height:112px; padding:15px 10px; }
+ .moduleTop { margin-bottom:10px; }
+ .module h3 { padding:0; font-size:14px; }
+ .moduleArrow { display:none; }
+}

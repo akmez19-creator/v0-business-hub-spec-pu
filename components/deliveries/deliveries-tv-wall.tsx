@@ -1,5 +1,7 @@
 'use client'
 
+import { useRoleSwitcher } from '@/components/dashboard/role-switcher-context'
+import tvStyles from '@/components/dashboard/admin-tv-layout.module.css'
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import useSWR, { useSWRConfig } from 'swr'
@@ -212,6 +214,22 @@ function RiderRow({ r, c, p, live, period }: { r: TvRider; c: RiderClock | undef
   )
 }
 
+function RiderCard({ r, c, p, live, period }: { r: TvRider; c: RiderClock | undefined; p: RiderPayout | undefined; live: boolean; period: Period }) {
+  const finished = r.out === 0 && r.orders > 0
+  const deliveredPct = pct(r.delivered, r.orders)
+  return <article className={tvStyles.riderCard}>
+    <header><div><h3>{r.name}</h3><Stars value={riderStars({ total: r.orders, delivered: r.delivered, undelivered: r.notReached + r.refused, postponed: r.postponed })} /><p>{r.orders} orders · {r.units} units</p></div><strong className={cn('text-2xl tabular-nums', BAND_TONE[deliveredBand(deliveredPct)])}>{deliveredPct}%</strong></header>
+    <RoundBar delivered={r.delivered} postponed={r.postponed} notReached={r.notReached} refused={r.refused} out={r.out} duePct={live && !finished ? c?.duePct : null} className="h-3" />
+    <div className="mt-2 text-xs">{finished ? <span className="text-emerald-500">Round finished</span> : <PaceChip c={c} live={live} />}</div>
+    <p>{r.donePct}% with a result{c && live && !finished ? ` · ${c.due} due by now` : ''}{c?.lastResult ? ` · last ${c.lastResult}` : ''}</p>
+    {live && !finished && c?.finishAt && <p>{c.finishAt === NOT_TODAY ? 'At this pace not finished today' : `At this pace done by ${c.finishAt}`}</p>}
+    <dl className={tvStyles.riderMetrics}>{[
+      ['Delivered', r.delivered, 'text-emerald-500'], ['Postponed', r.postponed, 'text-violet-400'], ['Not reached', r.notReached, 'text-amber-500'], ['Refused', r.refused, 'text-red-500'], ['Still out', r.out, 'text-sky-400'],
+    ].map(([label, value, tone]) => <div key={label}><dt>{label}</dt><dd className={String(tone)}>{value}</dd></div>)}</dl>
+    {p && <PayCell p={p} period={period} />}
+  </article>
+}
+
 function PreparationPanel({ preparation }: { preparation: DeliveryPreparation }) {
   const { scheduled, movedIn, withRider, needsRider, stockCheck, stockFlagged, cancellationReview, cancelled } = preparation
   const overlappingFlags = stockFlagged - stockCheck
@@ -249,6 +267,8 @@ function PreparationFigure({ label, value, attention }: { label: string; value: 
 }
 
 export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { exitHref: string; canSeeDeliveries: boolean; canSeeCalls: boolean }) {
+  const { actualRole, viewAsRole } = useRoleSwitcher()
+  const adminLayout = actualRole === 'admin' && (!viewAsRole || viewAsRole === 'admin')
   const [day, setDay] = useState<string | null>(null)
   const [now, setNow] = useState<Date | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
@@ -296,7 +316,7 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
   const iconBtn = 'inline-flex h-11 w-11 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30'
 
   return (
-    <main className={cn('fixed inset-0 z-50 flex flex-col gap-3 overflow-y-auto bg-background p-4 text-foreground lg:px-5', canSeeDeliveries && !coming && 'lg:overflow-hidden')}>
+    <main className={cn('fixed inset-0 z-50 flex flex-col gap-3 overflow-y-auto bg-background p-4 text-foreground lg:px-5', canSeeDeliveries && !coming && 'lg:overflow-hidden', adminLayout && tvStyles.operations)}>
       <header className="flex shrink-0 flex-wrap items-center gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500"><Truck className="size-6" aria-hidden="true" /></span>
@@ -373,9 +393,10 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
             </ul>
           </div>
 
-          <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[1fr_22rem]">
+          <div data-operations-main className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[1fr_22rem]">
             <section aria-label="Riders" className="min-h-0 overflow-auto rounded-xl border border-border bg-card/60 px-4 py-2">
-              <table className="w-full min-w-[43rem] table-fixed">
+              {adminLayout && <div className={tvStyles.mobileRiders}>{r.riders.map(rider => <RiderCard key={rider.id} r={rider} c={clockOf.get(rider.id)} p={data.payouts?.[rider.id]} live={live} period={pay.period} />)}</div>}
+              <table className={cn("w-full min-w-[43rem] table-fixed", adminLayout && tvStyles.riderTable)}>
                 <caption className="sr-only">{`Riders on the round of ${dayLong(data.day)}: progress, delivered, not reached, refused, still out, value delivered and last delivery time`}</caption>
                 <colgroup><col className="w-[14%]" /><col className="w-[10%]" /><col className="w-[26%]" /><col /><col /><col /><col /><col /><col className="w-[19%]" /></colgroup>
                 <thead>
