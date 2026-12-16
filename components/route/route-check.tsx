@@ -2,7 +2,7 @@
 
 import { useId, useState } from 'react'
 import useSWR from 'swr'
-import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronsUp, Loader2, MapPin, RotateCcw, Route, TriangleAlert } from 'lucide-react'
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronsUp, Loader2, MapPin, RotateCcw, Route, Sparkles, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { sameStopSet } from '@/lib/route-order'
@@ -10,7 +10,7 @@ import { AddressDetail } from '@/components/deliveries/delivery-address'
 
 interface Stop { key: string; locality: string; rte: string | null; orders: number; units: number; addedSinceCheck: boolean; clients: { id: string; name: string; product: string; qty: number; address?: string | null; pinRecheck?: boolean }[] }
 interface RiderRoute { riderId: string; rider: string; contractor: string; orders: number; units: number; stops: Stop[]; standard: string[]; checkedAt: string | null; checkedBy: string | null; printedAt: string | null }
-interface Payload { date: string; editable: boolean; riders: RiderRoute[] }
+interface Payload { allowAI: boolean; date: string; editable: boolean; riders: RiderRoute[] }
 
 async function routeRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init)
@@ -62,7 +62,7 @@ export function RouteCheck({ date, contractorId, className }: { date: string; co
       <ul className="space-y-2">
         {riders.map((r) => (
           <li key={`${date}:${r.riderId}`}>
-            <RiderRouteCard route={r} date={date} editable={data?.editable ?? false} open={open === r.riderId} onToggle={() => setOpen(open === r.riderId ? null : r.riderId)} onSaved={() => mutate()} />
+            <RiderRouteCard allowAI={!!data?.allowAI} route={r} date={date} editable={data?.editable ?? false} open={open === r.riderId} onToggle={() => setOpen(open === r.riderId ? null : r.riderId)} onSaved={() => mutate()} />
           </li>
         ))}
       </ul>
@@ -70,14 +70,14 @@ export function RouteCheck({ date, contractorId, className }: { date: string; co
   )
 }
 
-type RouteDraft = { base: string; stops: string[]; guessed?: boolean }
+type RouteDraft = { base: string; stops: string[]; guessed?: boolean; aiMissing?: number }
 
-function RiderRouteCard({ route, date, editable, open, onToggle, onSaved }: { route: RiderRoute; date: string; editable: boolean; open: boolean; onToggle: () => void; onSaved: () => Promise<unknown> | void }) {
+function RiderRouteCard({ allowAI, route, date, editable, open, onToggle, onSaved }: { allowAI: boolean; route: RiderRoute; date: string; editable: boolean; open: boolean; onToggle: () => void; onSaved: () => Promise<unknown> | void }) {
   const serverOrder = route.stops.map((s) => s.key)
   const base = JSON.stringify([route.checkedAt, serverOrder])
   const [draft, setDraft] = useState<RouteDraft | null>(null)
   const [openStop, setOpenStop] = useState<string | null>(null)
-  const [pending, setPending] = useState<'guess' | 'save' | null>(null)
+  const [pending, setPending] = useState<'guess' | 'openai' | 'save' | null>(null)
   const [failed, setFailed] = useState('')
   const busy = pending !== null
   const activeDraft = draft?.base === base ? draft : null
@@ -99,19 +99,19 @@ function RiderRouteCard({ route, date, editable, open, onToggle, onSaved }: { ro
     next.splice(to, 0, item)
     setDraft({ base, stops: next, guessed: activeDraft?.guessed })
   }
-  const post = <T,>(change: { stops: string[] } | { reset: true } | { action: 'guess' }) => routeRequest<T>('/api/route-order', {
+  const post = <T,>(change: { stops: string[] } | { reset: true } | { action: 'guess' | 'openai' }) => routeRequest<T>('/api/route-order', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ date, riderId: route.riderId, ...change }),
   })
-  const guess = async () => {
-    setPending('guess')
+  const guess = async (action: 'guess' | 'openai') => {
+    setPending(action)
     setFailed('')
     try {
-      const result = await post<{ stops: string[] }>({ action: 'guess' })
+      const result = await post<{ stops: string[]; missing?: number }>({ action })
       if (!sameStopSet(serverOrder, result.stops)) {
         await onSaved()
         throw new Error('The regions changed. Review the current route and try again.')
       }
-      setDraft({ base, stops: result.stops, guessed: true })
+      setDraft({ base, stops: result.stops, guessed: action === 'guess', aiMissing: action === 'openai' ? result.missing ?? 0 : undefined })
     } catch (e) {
       setFailed(e instanceof Error ? e.message : 'Could not guess this route')
     } finally {
@@ -156,15 +156,28 @@ function RiderRouteCard({ route, date, editable, open, onToggle, onSaved }: { ro
           )}
           {editable && route.stops.length >= 2 && route.stops.length <= 50 && (
             <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/20 p-2.5">
+              {allowAI && !activeDraft && <Button type="button" disabled={busy} onClick={() => guess('openai')}
+                className="min-h-11 w-full gap-2 rounded-xl bg-[#a7edd1] font-semibold text-[#12382f] hover:bg-[#c5f8e5]">
+                {pending === 'openai' ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
+                {pending === 'openai' ? 'Planning route…' : 'Suggest with OpenAI'}
+              </Button>}
+              {activeDraft?.aiMissing !== undefined && <div role="status" className="rounded-xl border border-emerald-300/25 bg-emerald-300/10 p-3">
+                <p className="text-xs font-medium text-emerald-200">OpenAI draft · {dirty ? 'Not saved' : 'Matches current route'}</p>
+                <p className="mt-1 text-base font-semibold">First stop · {first?.locality}</p>
+                <p className="text-xs">Last stop · {last?.locality}</p>
+                <p className="mt-2 text-xs text-slate-300">Review the numbered stops below. Select “Route is OK” to confirm.</p>
+                {activeDraft.aiMissing > 0 && <p className="text-xs text-amber-300">Missing map points for {activeDraft.aiMissing} regions. Check their positions.</p>}
+              </div>}
+              {failed && <p role="alert" className="text-xs text-amber-300">{failed}</p>}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-36 flex-1">
                   <p className="text-xs font-medium">Start near La Marie</p>
-                  <p className="text-[11px] text-muted-foreground">Uses public region points. Check rider preferences and delivery windows before confirming.</p>
+                  <p className="text-[11px] text-muted-foreground">{allowAI ? 'OpenAI considers region points, order counts and saved time windows. No live traffic.' : 'Check rider preferences and delivery windows before confirming.'}</p>
                 </div>
                 {activeDraft ? (
                   <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(null); setFailed('') }}>Discard draft</Button>
                 ) : (
-                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={guess}>
+                  <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => guess('guess')}>
                     {pending === 'guess' ? <Loader2 data-icon="inline-start" className="animate-spin" aria-hidden="true" /> : <Route data-icon="inline-start" aria-hidden="true" />}
                     {pending === 'guess' ? 'Guessing…' : 'Guess route'}
                   </Button>

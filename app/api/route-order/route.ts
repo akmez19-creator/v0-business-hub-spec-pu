@@ -5,6 +5,7 @@ import { dayLabels } from '@/lib/list-labels'
 import { mergeStops, sameStopSet, standardStops, stopKey } from '@/lib/route-order'
 import { fetchAll } from '@/lib/supabase/fetch-all'
 import { verifiedAddress, type DeliveryAddressFields } from '@/lib/delivery-address'
+import { routeBrief, suggestRoute } from '@/lib/openai-route'
 import { guessRoute, RouteGuessError } from '@/lib/guess-route'
 import { canDispatchOrder, ROUND_ASSIGNABLE_STATUSES, ROUND_DISPATCH_FIELDS, type RoundDispatchOrder } from '@/lib/stock/live-opening-rows'
 
@@ -110,7 +111,7 @@ export async function GET(request: Request) {
     }
   }).sort((a, b) => a.rider.localeCompare(b.rider))
 
-  return NextResponse.json({ date, editable: date >= muToday(), riders }, { headers: { 'Cache-Control': 'no-store' } })
+  return NextResponse.json({ date, editable: date >= muToday(), allowAI: !s.contractorId, riders }, { headers: { 'Cache-Control': 'no-store' } })
 }
 
 export async function POST(request: Request) {
@@ -126,7 +127,9 @@ export async function POST(request: Request) {
   if (!rider) return NextResponse.json({ error: 'Rider not found' }, { status: 404 })
   if (s.contractorId && rider.contractor_id !== s.contractorId) return NextResponse.json({ error: 'Not your rider' }, { status: 403 })
 
-  const guessing = body.action === 'guess'
+  const ai = body.action === 'openai'
+  if (ai && s.contractorId) return NextResponse.json({ error: 'Store access required' }, { status: 403 })
+  const guessing = ai || body.action === 'guess'
   if (!guessing && body.action !== undefined) return NextResponse.json({ error: 'Refresh Route Check and try again' }, { status: 400 })
   if (!guessing && body.reset === true) {
     const { error } = await db.from('rider_route_orders').delete().eq('sheet_date', date).eq('rider_id', riderId)
@@ -141,6 +144,29 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Could not load this rider’s regions' }, { status: 500 })
   }
   const standard = standardStops(rows)
+
+  if (ai) {
+    if (standard.length < 2 || standard.length > 50) return NextResponse.json({ error: 'Choose a route with 2–50 regions.' }, { status: 422 })
+    if (!process.env.OPENAI_API_KEY) return NextResponse.json({ error: 'OpenAI is unavailable. Try Guess route.' }, { status: 503 })
+    try {
+      const [places, slots] = await Promise.all([
+        db.from('localities').select('id,name'),
+        db.from('locality_time_windows').select('locality_id,start_time'),
+      ])
+      if (places.error || slots.error) throw new Error('Time windows unavailable')
+      const starts = new Map(slots.data.map(slot => [slot.locality_id, slot.start_time]))
+      const windows = new Map<string, string>()
+      for (const place of places.data) {
+        const time = starts.get(place.id)
+        if (typeof time === 'string') windows.set(stopKey(place.name), time)
+      }
+      const brief = routeBrief(standard, rows, windows)
+      const stops = await suggestRoute(standard, brief)
+      return NextResponse.json({ stops, missing: brief.regions.filter(region => !region.name).length }, { headers: { 'Cache-Control': 'no-store' } })
+    } catch {
+      return NextResponse.json({ error: 'OpenAI could not suggest a complete route. Try again or use Guess route.' }, { status: 502 })
+    }
+  }
 
   if (guessing) {
     try {
