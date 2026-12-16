@@ -1,5 +1,7 @@
 'use client'
 
+import { phoneLookup } from '@/lib/admin-account-panel/browser'
+
 import { useState, useEffect, useRef } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -71,7 +73,8 @@ export function AgentCatalogue({ categories }: { categories: CategoryCount[] }) 
     seq.current = id
     setLoading(true)
     const t = setTimeout(async () => {
-      const res = await searchCatalogue(query, category)
+      const res = await phoneLookup('catalogue', query, () => searchCatalogue(query, category), category)
+        .catch(() => ({ results: [], fallback: false }))
       if (seq.current === id) {
         setItems(res.results)
         setFallback(res.fallback)

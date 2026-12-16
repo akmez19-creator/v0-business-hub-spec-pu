@@ -1,3 +1,4 @@
+import { phoneContext } from '@/lib/admin-account-panel/server'
 import { nextWorkingDay } from '@/lib/orders/quick-order'
 import { planningDay } from '@/lib/planning-day'
 import { assignPoolLikeLastRound } from '@/lib/pool-assign'
@@ -89,7 +90,7 @@ export default async function StockOutPage({ searchParams }: PageProps) {
   // SAFETY NET (owner, 5 Nov): "no stock" means NO client on any rider's list for that product - only the store-side
   // line remains. Any open order of this day still flagged no_stock (flagged elsewhere, e.g. by an agent) is rolled
   // to the next working day here, exactly like the Opening Stock button does.
-  {
+  if (!(await phoneContext())) {
     // A FLAG FROM AN EARLIER DAY IS NOT A DECISION FOR THIS DAY (owner, 10 Nov: Aluminium Tape "still in stock" yet
     // pushed to Thursday). The no-stock button rolls an order to the next day but leaves it flagged, so this safety net
     // pushed it one more day EVERY time Stock Out was opened on its new day - 50 orders, some flagged since 4 Nov, and

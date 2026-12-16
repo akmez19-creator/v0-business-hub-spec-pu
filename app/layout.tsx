@@ -1,3 +1,4 @@
+import { phoneBootstrap } from '@/lib/admin-account-panel/bootstrap'
 import React from "react"
 import type { Metadata, Viewport } from 'next'
 import { InstallApp } from '@/components/pwa/install-app'
@@ -56,8 +57,9 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: phoneBootstrap }} />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="mobile-web-app-capable" content="yes" />

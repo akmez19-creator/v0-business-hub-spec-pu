@@ -1,5 +1,7 @@
 'use server'
 
+import { phoneContext } from '@/lib/admin-account-panel/server'
+
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
@@ -76,6 +78,7 @@ export async function signUp(formData: FormData) {
 }
 
 export async function signOut() {
+  if (await phoneContext()) return
   const supabase = await createClient()
   await supabase.auth.signOut()
   revalidatePath('/', 'layout')

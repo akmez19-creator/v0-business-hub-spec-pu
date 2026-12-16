@@ -21,28 +21,19 @@ export function RoleSwitcherProvider({
 }) {
   const [viewAsRole, setViewAsRole] = useState<UserRole | null>(null)
 
-  // Clear view-as role on page refresh (stored in session only)
+  // Legacy menu preview is not account impersonation. Never restore it across
+  // a reload/account switch, especially into a non-admin session.
   useEffect(() => {
-    const stored = sessionStorage.getItem('viewAsRole')
-    if (stored && ['admin', 'manager', 'marketing_agent', 'contractor', 'rider'].includes(stored)) {
-      setViewAsRole(stored as UserRole)
-    }
+    try { sessionStorage.removeItem('viewAsRole') } catch { /* Optional browser storage. */ }
   }, [])
-
-  useEffect(() => {
-    if (viewAsRole) {
-      sessionStorage.setItem('viewAsRole', viewAsRole)
-    } else {
-      sessionStorage.removeItem('viewAsRole')
-    }
-  }, [viewAsRole])
+  const safeViewAsRole = actualRole === 'admin' ? viewAsRole : null
 
   return (
     <RoleSwitcherContext.Provider 
       value={{ 
-        viewAsRole, 
-        setViewAsRole, 
-        isViewingAs: viewAsRole !== null,
+        viewAsRole: safeViewAsRole,
+        setViewAsRole: role => setViewAsRole(actualRole === 'admin' ? role : null),
+        isViewingAs: safeViewAsRole !== null,
         actualRole
       }}
     >

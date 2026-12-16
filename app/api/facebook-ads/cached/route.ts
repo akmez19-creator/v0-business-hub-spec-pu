@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { phoneContext } from '@/lib/admin-account-panel/server'
 import { extractConversions } from '@/lib/ads-conversions'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
@@ -250,8 +251,8 @@ export async function GET(request: Request) {
     
     const now = new Date().toISOString()
     
-    // Save to cache
-    await supabase
+    // Phone navigation never writes to the shared cache.
+    if (!(await phoneContext())) await supabase
       .from('ads_cache')
       .upsert({
         cache_key: cacheKey,

@@ -6,7 +6,6 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import type { Profile } from '@/lib/types'
 import { useEffectiveRole } from './role-switcher-context'
-import { RoleSwitcher } from './role-switcher'
 import { SwitchAccountMenuItem } from './switch-account'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -24,8 +23,8 @@ type Preferences = { key: string; pins: string[]; wide: boolean; compactInbox: b
 const COMPACT_ROUTES = ['/dashboard/inbox']
 
 export function DashboardWorkspace({ profile, children }: { profile: Profile; children: React.ReactNode }) {
-  const effectiveRole = useEffectiveRole()
-  if (profile.role === 'admin' && effectiveRole === 'admin') {
+  // Account inspection stays beside the real admin workspace; legacy menu previews must not replace it.
+  if (profile.role === 'admin') {
     return <AdminAppWorkspace profile={profile}>{children}</AdminAppWorkspace>
   }
   return <LegacyDashboardWorkspace profile={profile}>{children}</LegacyDashboardWorkspace>
@@ -156,7 +155,6 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
             {!adminExperience && compactRoute && <button type="button" className={styles.chromeToggle} onClick={() => updatePreferences({ ...saved, compactInbox: !saved.compactInbox })} aria-pressed={!saved.compactInbox} aria-label={saved.compactInbox ? 'Show navigation bars' : 'Hide navigation bars'} title={saved.compactInbox ? 'Show the navigation and shortcut bars' : 'Hide them to give the inbox the full screen'}>
               {saved.compactInbox ? <PanelTopOpen aria-hidden="true" /> : <PanelTopClose aria-hidden="true" />}<span>{saved.compactInbox ? 'Menu' : 'Hide menu'}</span>
             </button>}
-            <div className={styles.roleWrap}><RoleSwitcher /></div>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button type="button" className={styles.accountButton} aria-label="Open account menu">

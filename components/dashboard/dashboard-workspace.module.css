@@ -192,7 +192,7 @@
   .destinationIcon { width: 29px; height: 29px; }
   .destinationArrow { display: none; }
 }
-@media (max-width: 759px) {
+@media screen {
   .canopy { width: calc(100% - 16px); margin-top: 8px; border-radius: 16px; }
   .topbar { min-height: 67px; gap: 8px; padding: 10px 11px; }
   .brand { min-width: 0; gap: 9px; margin-right: auto; }
@@ -380,4 +380,10 @@
  .moduleMenuGrid button strong { font-size:13px; }
  .dialog[data-admin-menu] .dialogDescription { display:none; }
  .dialog[data-admin-menu] .dialogTitle { font-size:21px !important; }
+}
+
+/* The legacy shell is used only by staff. Admin uses AdminAppWorkspace. */
+@media screen {
+  .shell:not([data-admin-experience]) { max-width: 480px; margin-inline: auto; }
+  .dialog { max-width: min(100vw, 480px) !important; }
 }

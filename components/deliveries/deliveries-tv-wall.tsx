@@ -316,7 +316,7 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
   const iconBtn = 'inline-flex h-11 w-11 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30'
 
   return (
-    <main className={cn('fixed inset-0 z-50 flex flex-col gap-3 overflow-y-auto bg-background p-4 text-foreground lg:px-5', canSeeDeliveries && !coming && 'lg:overflow-hidden', adminLayout && tvStyles.operations)}>
+    <main data-tv-wall className={cn('fixed inset-0 z-50 flex flex-col gap-3 overflow-y-auto bg-background p-4 text-foreground lg:px-5', canSeeDeliveries && !coming && 'lg:overflow-hidden', adminLayout && tvStyles.operations)}>
       <header className="flex shrink-0 flex-wrap items-center gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500"><Truck className="size-6" aria-hidden="true" /></span>

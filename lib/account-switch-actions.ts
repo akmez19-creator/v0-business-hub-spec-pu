@@ -1,5 +1,6 @@
 'use server'
 
+import { phoneContext } from '@/lib/admin-account-panel/server'
 import { redirect } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
@@ -20,6 +21,7 @@ const HOME_BY_ROLE: Partial<Record<UserRole, string>> = {
  * `linked_profile_id` on one side can never grant access to another account.
  */
 async function resolveLinked(): Promise<{ me: { id: string }; linked: LinkedAccount } | null> {
+  if (await phoneContext()) return null
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return null

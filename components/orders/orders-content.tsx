@@ -2,7 +2,7 @@
 
 import React from "react"
 import { createPortal } from 'react-dom'
-import { useState, useMemo, useCallback, useEffect } from 'react'
+import { startTransition, useState, useMemo, useCallback, useEffect } from 'react'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import type { Delivery, DeliveryStatus, SalesType } from '@/lib/types'
@@ -705,7 +705,7 @@ export function OrdersContent({
   const [replyLogSaving, setReplyLogSaving] = useState(false)
   const [replyLogSearch, setReplyLogSearch] = useState('')
   const [replyLogFilter, setReplyLogFilter] = useState<'all' | 'with-pin' | 'no-pin' | 'replied' | 'pending'>('all')
-  const [modifyTarget, setModifyTarget] = useState<{ deliveryId: string; customerName: string; products: string; amount: number } | null>(null)
+  const [modifyTarget, setModifyTarget] = useState<{ deliveryId: string; customerName: string; products: string; amount: number; qty: number } | null>(null)
 
   const [batchSending, setBatchSending] = useState(false)
   const [individualQueue, setIndividualQueue] = useState<{ phone: string; name: string; message: string }[]>([])
@@ -1454,6 +1454,7 @@ export function OrdersContent({
                                   deliveryId: first.id,
                                   customerName: order.customerName,
                                   products: first.products || '',
+                                  qty: Number(first.qty) || 1,
                                   amount: order.totalAmount,
                                 })
                               }}
@@ -2358,6 +2359,7 @@ export function OrdersContent({
           customerName={modifyTarget.customerName}
           currentProducts={modifyTarget.products}
           currentAmount={modifyTarget.amount}
+          currentQty={modifyTarget.qty}
           onModified={() => {
             setModifyTarget(null)
             router.refresh()

@@ -306,7 +306,7 @@ export async function modifyOrder(params: {
   
   // Parse existing products (format: "2x Product A, 1x Product B")
   if (currentProducts) {
-    const items = currentProducts.split(',').map(s => s.trim())
+    const items = currentProducts.split(',').map((s: string) => s.trim())
     for (const item of items) {
       const match = item.match(/^(\d+)\s*x\s*(.+)$/i)
       if (match) {

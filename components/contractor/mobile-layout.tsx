@@ -77,6 +77,8 @@ export function ContractorMobileLayout({
   const navItems = getNavItems(isAlsoRider, hasPartners, ordersEnabled)
 
   const startHideTimer = useCallback(() => {
+    // In the admin phone the menu should remain discoverable until Focus is selected.
+    if (window.__mbmPhone) return
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current)
     hideTimerRef.current = setTimeout(() => setBarsVisible(false), 9000)
   }, [])
@@ -241,7 +243,7 @@ export function ContractorMobileLayout({
                     <span className="text-sm">Profile Settings</span>
                   </Link>
                   <SwitchAccountButton scope={profile.email} />
-                  <form action={signOut} className="w-full">
+                  <form data-account-sign-out action={signOut} className="w-full">
                     <button
                       type="submit"
                       className="flex items-center gap-3 w-full p-3 rounded-xl bg-destructive/10 hover:bg-destructive/20 text-destructive transition-colors"
@@ -278,7 +280,7 @@ export function ContractorMobileLayout({
       </header>
 
       {/* Main Content */}
-      <main className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300", barsVisible ? "pt-[calc(6rem+env(safe-area-inset-top))] pb-[calc(5rem+env(safe-area-inset-bottom))]" : "pt-[calc(0.5rem+env(safe-area-inset-top))] pb-[calc(0.5rem+env(safe-area-inset-bottom))]")} onClick={() => { if (barsVisible) { setBarsVisible(false); if (hideTimerRef.current) clearTimeout(hideTimerRef.current) } }}>
+      <main className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300", barsVisible ? "pt-[calc(6rem+env(safe-area-inset-top))] pb-[calc(5rem+env(safe-area-inset-bottom))]" : "pt-[calc(0.5rem+env(safe-area-inset-top))] pb-[calc(0.5rem+env(safe-area-inset-bottom))]")} onClick={() => { if (!window.__mbmPhone && barsVisible) { setBarsVisible(false); if (hideTimerRef.current) clearTimeout(hideTimerRef.current) } }}>
         <div className="stagger-children">
           {children}
         </div>
