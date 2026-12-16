@@ -393,7 +393,7 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
             </ul>
           </div>
 
-          <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[1fr_22rem]">
+          <div data-operations-main className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[1fr_22rem]">
             <section aria-label="Riders" className="min-h-0 overflow-auto rounded-xl border border-border bg-card/60 px-4 py-2">
               {adminLayout && <div className={tvStyles.mobileRiders}>{r.riders.map(rider => <RiderCard key={rider.id} r={rider} c={clockOf.get(rider.id)} p={data.payouts?.[rider.id]} live={live} period={pay.period} />)}</div>}
               <table className={cn("w-full min-w-[43rem] table-fixed", adminLayout && tvStyles.riderTable)}>
