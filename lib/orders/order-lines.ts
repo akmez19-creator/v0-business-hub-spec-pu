@@ -7,7 +7,7 @@
  * that text back into cart lines - and be honest when we cannot.
  */
 
-import { setTextFor, type QuickOrderProduct, type QuickOrderVariant } from '@/lib/orders/quick-order'
+import { setTextFor, type QuickOrderProduct, type QuickOrderVariant } from './quick-order'
 
 export type OrderLine = {
   /** Catalogue product. Null when the text could not be matched. */

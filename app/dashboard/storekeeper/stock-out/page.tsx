@@ -8,6 +8,7 @@ import { withPrintedSheets } from '@/lib/stock/opening-stock'
 import { ROUND_CALL_FIELDS } from '@/lib/confirmation-calls'
 import { canPlanRoundStock, isCallExcludedFromRound, liveOpeningRows, rolledNoStockFor } from '@/lib/stock/live-opening-rows'
 import { fetchAll } from '@/lib/supabase/fetch-all'
+import { stockPhotoLookup } from '@/lib/stock/product-photo'
 import { RoundCallSummary } from '@/components/storekeeper/round-call-summary'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { StockDispatchContent } from '@/components/storekeeper/stock-dispatch-content'
@@ -136,7 +137,7 @@ export default async function StockOutPage({ searchParams }: PageProps) {
     .like('reschedule_reason', rolledNoStockFor(selectedDate))
     .or('sales_type.is.null,sales_type.neq.refund')
     .in('status', ['pending', 'assigned']).order('id').range(from, to))
-  const [deliveries, contractorsResult, sessionsResult, productsResult] = await Promise.all([
+  const [deliveries, contractorsResult, sessionsResult, products] = await Promise.all([
     // Fetch all deliveries for selected date (assigned or not) to show opening stock
     fetchAll((from, to) => adminDb
       .from('deliveries')
@@ -183,10 +184,9 @@ export default async function StockOutPage({ searchParams }: PageProps) {
       `)
       .eq('dispatch_date', selectedDate)
       .eq('status', 'dispatched'),
-    // Fetch products with images
-    adminDb
-      .from('products')
-      .select('id, name, image_url, sold_out')
+    // Check the entire catalogue so a same-name item beyond the first page isn't missed.
+    fetchAll((from, to) => adminDb.from('products')
+      .select('id, name, image_url, sold_out').order('id').range(from, to)).catch(() => [])
   ])
 
   const liveDate = selectedDate >= today ? selectedDate : undefined
@@ -195,13 +195,11 @@ export default async function StockOutPage({ searchParams }: PageProps) {
   const priorShortages = liveDate ? [] : (noStockRolled ?? []).filter((row) => !dueIds.has(row.id))
   const contractors = contractorsResult.data
   const sessions = sessionsResult.data || []
-  const products = productsResult.data || []
 
   // One name per product for the day, as on the AD list (Load, dispatch and rider sheets all agree).
   const labelOf = dayLabels((deliveries || []) as { products?: string | null; list_product?: string | null }[])
 
-  // Build product image map
-  const productImageMap = new Map(products.map(p => [p.name, p.image_url]))
+  const photoFor = stockPhotoLookup(products)
   const soldOutSet = new Set(products.filter((p) => (p as unknown as { sold_out?: boolean }).sold_out).map((p) => p.name))
 
   // Build contractor name map
@@ -233,7 +231,7 @@ export default async function StockOutPage({ searchParams }: PageProps) {
       contractor_name: d.contractor_id ? (contractorMap.get(d.contractor_id) || 'Unknown') : 'Unassigned',
       product_id: d.product_id,
       products: labelOf(d.products) || 'Unknown Product',
-      product_image: productImageMap.get(d.products || '') || null,
+      product_image: photoFor(d.products, d.product_id),
       sold_out: soldOutSet.has(d.products || ''),
       // Units the STORE hands out = order qty minus the units already on his van (partial keeps: van_qty < qty).
       qty: Math.max(0, (Number(d.qty) || 1) - Math.min(Number(d.qty) || 1, Number((d as unknown as { van_qty?: number | null }).van_qty ?? 0))),

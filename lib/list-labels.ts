@@ -1,3 +1,4 @@
+import { matchesProductLabel } from './product-label'
 import { pickDisplayLabel, returnMergeKey } from './returns-merge'
 import { setTextFor, type QuickOrderProduct } from './orders/quick-order'
 
@@ -12,7 +13,7 @@ export function dayLabels(rows: { products?: string | null; list_product?: strin
     const key = returnMergeKey(r.products)
     if (!key) continue
     if (!byKey.has(key)) byKey.set(key, [])
-    if (r.list_product) byKey.get(key)!.push(r.list_product)
+    if (r.list_product && matchesProductLabel(r.products, r.list_product)) byKey.get(key)!.push(r.list_product)
   }
   const chosen = new Map([...byKey].filter(([, labels]) => labels.length > 0).map(([key, labels]) => [key, pickDisplayLabel(labels)]))
   return (product) => chosen.get(returnMergeKey(product)) ?? (product ?? '').trim()
@@ -31,7 +32,7 @@ export async function listNamesFor(db: { from: (t: string) => any }, products: (
   const { data } = await db.from('deliveries').select('products, list_product').in('products', wanted).not('list_product', 'is', null).gte('created_at', since).limit(2000)
   const votes = new Map<string, Map<string, number>>()
   for (const r of (data ?? []) as { products: string; list_product: string }[]) {
-    if (!r.list_product || r.list_product.trim() === r.products.trim()) continue
+    if (!matchesProductLabel(r.products, r.list_product) || returnMergeKey(r.list_product) === returnMergeKey(r.products)) continue
     const m = votes.get(r.products) ?? new Map<string, number>()
     m.set(r.list_product, (m.get(r.list_product) ?? 0) + 1)
     votes.set(r.products, m)

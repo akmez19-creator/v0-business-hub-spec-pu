@@ -1,6 +1,7 @@
 'use server'
 
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { productFieldsFor } from '@/lib/orders/product-identity'
 import { validDeliveryCoordinates } from '@/lib/delivery-address'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { revalidatePath } from 'next/cache'
@@ -67,6 +68,7 @@ export async function createDelivery(formData: FormData) {
     created_by: user.id,
   }
 
+  Object.assign(delivery, await productFieldsFor(supabase, delivery.products))
   const { error } = await supabase.from('deliveries').insert(delivery)
 
   if (error) {
@@ -109,6 +111,9 @@ export async function updateDelivery(id: string, formData: FormData) {
     updated_at: new Date().toISOString(),
   }
 
+  const { data: current, error: readError } = await supabase.from('deliveries').select('products').eq('id', id).single()
+  if (readError || !current) return { error: 'Could not check the current product. Reload before saving.' }
+  if (delivery.products !== current.products) Object.assign(delivery, await productFieldsFor(supabase, delivery.products))
   const { error } = await supabase
     .from('deliveries')
     .update(delivery)
@@ -730,6 +735,7 @@ export async function updateDeliveryFields(
   }
   if (Object.keys(patch).length === 0) return { success: true, unchanged: true }
   const updateData: Record<string, unknown> = { ...patch, updated_at: new Date().toISOString() }
+  if ('products' in patch) Object.assign(updateData, await productFieldsFor(supabase, patch.products))
   if ('locality' in patch) updateData.locality = await normalizeLocality(patch.locality ?? null)
   // A new day on an order that went out or was moved before is a POSTPONEMENT: the load day stays, rescheduled_to
   // carries the new day (Christian Lebon, Mon 9 Nov: moved to Monday, no deliveries that day, due Tuesday).

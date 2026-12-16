@@ -1,5 +1,5 @@
 import { MAURITIUS_REGIONS } from './mauritius-regions'
-import { sameStopSet, stopKey } from './route-order'
+import { mergeStops, sameStopSet, stopKey } from './route-order'
 
 const ENDPOINT = 'https://api.heigit.org/vroom/v0'
 const START = MAURITIUS_REGIONS['La Marie']
@@ -45,4 +45,25 @@ export async function guessRoute(stops: readonly string[], apiKey: string | unde
     throw new RouteGuessError('The road service could not include every region. Keep the current order or arrange it manually.', 502)
   }
   return order
+}
+
+// No routing subscription required. Use only public region centres, retain
+// unknown stops beside their standard neighbours and never claim road times.
+export function distanceDraft(standard: readonly string[]) {
+  if (standard.length < 2 || standard.length > 50) throw new RouteGuessError('Route guesses need between 2 and 50 regions.', 422)
+  const remaining = standard.filter(key => regionPoints.has(key))
+  if (remaining.length < 2) throw new RouteGuessError('Too few mapped regions. Arrange this route manually.', 422)
+  let from = START
+  const distance = (key: string) => {
+    const point = regionPoints.get(key)!
+    return Math.hypot(point.lat - from.lat, (point.lng - from.lng) * Math.cos(from.lat * Math.PI / 180))
+  }
+  const visited: string[] = []
+  while (remaining.length) {
+    remaining.sort((a, b) => distance(a) - distance(b))
+    const next = remaining.shift()!
+    visited.push(next)
+    from = regionPoints.get(next)!
+  }
+  return { stops: mergeStops(visited, standard), source: 'distance', missing: standard.length - visited.length }
 }

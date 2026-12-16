@@ -3,7 +3,7 @@ import { dayLabels } from '@/lib/list-labels'
 import { NOT_LOADED, SHEET_BASELINE_FROM, sheetPrintedBefore } from '@/lib/stock/return-check'
 
 export type OpeningRow = { product: string; label: string; qty: number; rider: string | null; noStock: boolean; fromVan?: boolean; vanQty?: number; issuedWithoutCall?: boolean }
-export type LiveOpeningRow = OpeningRow & { riderId: string | null }
+export type LiveOpeningRow = OpeningRow & { riderId: string | null; productId?: string | null; listName?: string | null; issued?: boolean }
 
 /**
  * THE OPENING STOCK OF A PAST DAY IS THE PRINTED SHEET (owner, 12 Nov: "need to be exactly the print-out").
@@ -19,7 +19,7 @@ export async function withPrintedSheets(db: SupabaseClient, date: string, today:
   let query = db.from('rider_sheet_issues').select('rider_id, issue_no, issued_at, orders').eq('sheet_date', date).lt('issued_at', sheetPrintedBefore(date)).order('issue_no', { ascending: false })
   if (riderIds) query = query.in('rider_id', riderIds)
   const { data: issues } = await query
-  type Printed = { id: string; product: string; qty: number }
+  type Printed = { id: string; product: string; printedLabel?: string; qty: number }
   const latest = new Map<string, { issuedAt: string; orders: Printed[] }>()
   for (const i of issues ?? []) if (!latest.has(i.rider_id as string)) latest.set(i.rider_id as string, { issuedAt: i.issued_at as string, orders: (i.orders ?? []) as Printed[] })
   if (!latest.size) return { rows: live, printedAt: null }
@@ -44,7 +44,7 @@ export async function withPrintedSheets(db: SupabaseClient, date: string, today:
   for (const [riderId, sheet] of latest) {
     for (const o of sheet.orders) {
       // One row per NAME ON THE PAPER: two catalogue spellings printed under one name are one line, as on the sheet.
-      const label = labelOf(o.product) || o.product
+      const label = o.printedLabel || labelOf(o.product) || o.product
       rows.push({ product: label, label, qty: Math.max(1, Number(o.qty) || 1), rider: nameOf.get(riderId) ?? null, noStock: notLoaded.has(`${o.id}|${riderId}`) })
     }
   }

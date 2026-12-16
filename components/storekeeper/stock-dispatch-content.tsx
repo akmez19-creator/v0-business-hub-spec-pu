@@ -311,6 +311,8 @@ export function StockDispatchContent({
       const key = d.products || 'Unknown'
       if (!map.has(key)) map.set(key, { product: key, image: d.product_image, qty: 0, deliveryIds: [], deliveries: [] })
       const p = map.get(key)!
+      // A single stock line cannot safely show one of two different photos.
+      if (p.image !== d.product_image) p.image = null
       // `?? 1`, never `|| 1`: a stored qty of 0 is a deliberate "moves no
       // stock" (typed on refund rows), and `0 || 1` would silently show 1.
       p.qty += d.qty ?? 1

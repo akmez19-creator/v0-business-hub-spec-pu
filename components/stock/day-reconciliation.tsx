@@ -1,3 +1,4 @@
+import { productLabel } from '@/lib/product-label'
 import { createAdminClient } from '@/lib/supabase/server'
 import { cn } from '@/lib/utils'
 import { soldFromVan, SHEET_BASELINE_FROM } from '@/lib/stock/return-check'
@@ -73,7 +74,7 @@ export async function DayReconciliation({ riderIds, day, compact = false }: { ri
     if (!onSheet) continue
     const q = Math.max(1, Number(r.qty) || 1), v = unitValue(r) * q
     const x = get(rid)
-    const label = (r.list_product ?? r.products ?? '?').trim()
+    const label = productLabel(r) || '?'
     x.out.units += q; x.out.value += v
     if (r.status === 'delivered' && r.active_date === day) {
       x.delivered.units += q; x.delivered.value += num(r.amount); x.delivered.orders++
@@ -104,7 +105,7 @@ export async function DayReconciliation({ riderIds, day, compact = false }: { ri
     const stillOnVan = !back && (r.status === 'cms' || r.status === 'nwd' || (r.rescheduled_to && r.rescheduled_to > day) || r.active_date > day) && r.stock_out
     if (back) { x.back.units += q; x.back.value += v }
     else if (stillOnVan) { x.onVan.units += q; x.onVan.value += v }
-    else x.unaccounted.push({ code: r.order_code, customer: r.customer_name, product: (r.list_product ?? r.products ?? '?').trim(), qty: q, value: v, why: r.status === 'pending' || r.status === 'assigned' ? 'no result entered' : `status ${r.status}, not received, not on the van` })
+    else x.unaccounted.push({ code: r.order_code, customer: r.customer_name, product: productLabel(r) || '?', qty: q, value: v, why: r.status === 'pending' || r.status === 'assigned' ? 'no result entered' : `status ${r.status}, not received, not on the van` })
   }
   for (const d of sheet.values()) {
     if (!d.hasSheet) continue

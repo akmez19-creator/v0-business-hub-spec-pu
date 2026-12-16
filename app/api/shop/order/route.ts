@@ -127,6 +127,7 @@ export async function POST(request: Request) {
         status: 'pending',
         entry_date: nowIso.split('T')[0],
         products: p.name,
+        product_id: p.id,
         qty,
         amount,
         // WEB distinguishes storefront orders from MBM / DBM page orders

@@ -22,6 +22,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import { MAX_QUICK_ORDER_QTY, priceFor, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { exactProductId, productFieldsFor } from '@/lib/orders/product-identity'
 import { listNamesFor } from '@/lib/list-labels'
 import { resolveRegionAllocation } from '@/lib/allocation/resolve'
 import { AMEND_WINDOW_DAYS, isAmendable } from '@/lib/inbox/ride-with'
@@ -266,13 +267,16 @@ export async function POST(request: Request) {
     let qty = Number(order.qty ?? 1) || 1
     let repriced = false
     if (forCall && body.productId) {
-      const { data: picked, error: productError } = await admin.from('products').select('id, name, price, bundle_prices, is_b1g1, has_variants, sold_out').eq('id', body.productId).eq('is_active', true).maybeSingle()
+      const { data: picked, error: productError } = await admin.from('products').select('id, name, price, bundle_prices, is_b1g1, has_variants, sold_out, product_variants(attribute_value)').eq('id', body.productId).eq('is_active', true).maybeSingle()
       if (productError) return NextResponse.json({ success: false, error: 'Could not check catalogue pricing. Try again.' }, { status: 503 })
       if (!picked || picked.sold_out) return NextResponse.json({ success: false, error: 'Choose an available product from the catalogue.' }, { status: 409 })
       const nextQty = body.qty!
       const amount = priceFor(picked as QuickOrderProduct, nextQty)
       if (amount <= 0 || Math.abs(amount - body.expectedAmount!) > 0.005) return NextResponse.json({ success: false, error: 'The catalogue price is missing or has changed. Refresh before quoting the order.' }, { status: 409 })
-      const same = order.product_id ? order.product_id === picked.id : products.toLowerCase() === picked.name.trim().toLowerCase()
+      const same = !!exactProductId(products, [picked]) && (!order.product_id || order.product_id === picked.id)
+      if (!same && order.product_id === picked.id) {
+        return NextResponse.json({ success: false, error: 'The saved product link disagrees with this order. Check the item in Deliveries before changing its quantity.' }, { status: 409 })
+      }
       if (!same) {
         const names = await listNamesFor(admin, [picked.name])
         Object.assign(updates, { products: picked.name, product_id: picked.id, list_product: names.get(picked.name) ?? picked.name })
@@ -283,7 +287,7 @@ export async function POST(request: Request) {
     }
     if (!forCall && typeof body.products === 'string' && body.products.trim() && body.products.trim().toLowerCase() !== products.toLowerCase()) {
       products = body.products.trim().slice(0, 500)
-      updates.products = products
+      Object.assign(updates, { products }, await productFieldsFor(admin, products))
       repriced = true
       changed.push(`product to ${products}`)
     }

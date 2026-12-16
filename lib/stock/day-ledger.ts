@@ -1,3 +1,4 @@
+import { dayLabels } from '@/lib/list-labels'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { readItemChange, readDeliveryRevision } from '@/lib/stock/item-change'
 import { soldFromVan, NOT_LOADED, NOT_ON_PAPER, VAN_SALE, sheetPrintedBefore, SHEET_BASELINE_FROM } from '@/lib/stock/return-check'
@@ -58,9 +59,8 @@ export async function computeDayLedger(db: SupabaseClient, riderIds: string[], s
   }
   // ONE label per product = the LIST name ("500G Waterproof Sealer - B1G1"), as printed on the sheet, even for rows
   // or leftover lines that only carry the raw catalogue name. B1G1 = one unit (one pack) on the sheet and here.
-  const listName = new Map<string, string>()
-  for (const r of rows.values()) if (r.list_product && r.products) listName.set(r.products.trim().toLowerCase(), r.list_product.trim())
-  const labelOf = (raw: string | null | undefined, list?: string | null) => (list?.trim() || listName.get((raw ?? '').trim().toLowerCase()) || (raw ?? '').trim() || '?')
+  const safeLabel = dayLabels([...rows.values()])
+  const labelOf = (raw: string | null | undefined) => safeLabel(raw) || '?'
   for (const r of rows.values()) {
     if (r.status === 'cancelled' || r.sales_type === 'refund' || r.no_stock) continue
     const rid = attemptRider.get(r.id) ?? r.rider_id
@@ -73,7 +73,7 @@ export async function computeDayLedger(db: SupabaseClient, riderIds: string[], s
     const q = Math.max(1, Number(r.qty) || 1)
     const who = { riderId: rid, deliveryId: r.id, orderCode: r.order_code, customer: r.customer_name }
     // SOLD FROM THE VAN to another client (swap / door extra): it left the van as a delivery, it is not a CMS coming back.
-    if (soldFromVan(r)) { const label = labelOf(r.products, r.list_product); const l0 = line(rid, label); l0.loaded += q; l0.delivered += q; trace.push({ ...who, label, loaded: q, delivered: q, kind: 'sold_from_van' }); continue }
+    if (soldFromVan(r)) { const label = labelOf(r.products); const l0 = line(rid, label); l0.loaded += q; l0.delivered += q; trace.push({ ...who, label, loaded: q, delivered: q, kind: 'sold_from_van' }); continue }
     const rev = deliveredThatDay ? revision(r.delivery_notes) : null
     if (rev && rev.bookedProduct.toLowerCase() !== rev.tookProduct.toLowerCase()) {
       // SWAP: the booked units come back on their own leftover line; the unit taken came off the van's stock of the
@@ -83,9 +83,9 @@ export async function computeDayLedger(db: SupabaseClient, riderIds: string[], s
     }
     if (rev && rev.tookQty > rev.bookedQty) {
       // MORE UNITS THAN BOOKED (Coletta: booked 1, took 2): loaded = what was booked; the extra was a van unit.
-      const label = labelOf(r.products, r.list_product); const l1 = line(rid, label); l1.loaded += rev.bookedQty; l1.delivered += rev.tookQty; trace.push({ ...who, label, loaded: rev.bookedQty, delivered: rev.tookQty, kind: 'extra_taken' }); continue
+      const label = labelOf(r.products); const l1 = line(rid, label); l1.loaded += rev.bookedQty; l1.delivered += rev.tookQty; trace.push({ ...who, label, loaded: rev.bookedQty, delivered: rev.tookQty, kind: 'extra_taken' }); continue
     }
-    const label = labelOf(r.products, r.list_product)
+    const label = labelOf(r.products)
     const l = line(rid, label)
     l.loaded += q
     trace.push({ ...who, label, loaded: q, delivered: deliveredThatDay ? q : 0, kind: 'order' })
@@ -110,9 +110,7 @@ export async function computeDayLedger(db: SupabaseClient, riderIds: string[], s
     // Same label as the order it came from, so "Sun Protection Sleeve" (raw) and "Sun Protection Sleeve - Set of 3"
     // (list name) are one line, not two.
     const src = lo.delivery_id ? rows.get(lo.delivery_id as string) : undefined
-    // The leftover carries ITS product: on a swap the source row now names the product TAKEN, not the one coming back.
-    const sameAsRow = !!src && (src.products ?? '').trim().toLowerCase() === String(lo.product_name ?? '').trim().toLowerCase()
-    const label = labelOf(lo.product_name as string, sameAsRow ? src?.list_product : null)
+    const label = labelOf(lo.product_name as string)
     const l = line(rid, label)
     l.loaded += q
     l.notTaken += q
@@ -176,7 +174,6 @@ type FullRow = Row & { created_at: string; stock_out_at: string | null; stock_ve
 export async function computeSheetLedger(db: SupabaseClient, riderIds: string[], day: string, today: string): Promise<Map<string, RiderDay>> {
   const out = new Map<string, RiderDay>()
   if (!riderIds.length) return out
-  const { dayLabels } = await import('@/lib/list-labels')
 
   const [{ data: issues }, { data: attempts }, { data: settlements }] = await Promise.all([
     db.from('rider_sheet_issues').select('rider_id, issue_no, issued_at, orders').eq('sheet_date', day).in('rider_id', riderIds).lt('issued_at', sheetPrintedBefore(day)).order('issue_no', { ascending: false }),

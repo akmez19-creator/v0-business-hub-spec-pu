@@ -5,7 +5,7 @@ import { muToday } from '@/lib/business-date'
 import { ROUND_CALL_FIELDS } from '@/lib/confirmation-calls'
 import { canIncludeInLiveLoad } from '@/lib/stock/live-opening-rows'
 
-export interface IssuedOrder { id: string; code: string | null; customer: string | null; product: string; qty: number; amount: number; locality: string | null; address?: string | null }
+export interface IssuedOrder { id: string; code: string | null; customer: string | null; product: string; printedLabel?: string; qty: number; amount: number; locality: string | null; address?: string | null }
 export interface RemovedOrder extends IssuedOrder { reason: string }
 export interface RiderChanges {
   riderId: string
@@ -37,11 +37,11 @@ interface OpenRow extends DeliveryAddressFields {
 }
 const nameOf = (v: OpenRow['riders']) => (Array.isArray(v) ? v[0]?.name : v?.name) ?? ''
 
-function toIssued(rows: OpenRow[]): Map<string, IssuedOrder[]> {
+function toIssued(rows: OpenRow[], printedLabel?: ReturnType<typeof dayLabels>): Map<string, IssuedOrder[]> {
   const byRider = new Map<string, IssuedOrder[]>()
   for (const r of rows) {
     const list = byRider.get(r.rider_id) ?? []
-    list.push({ id: r.id, code: r.order_code, customer: r.customer_name, product: (r.products ?? '').trim(), qty: Number(r.qty ?? 1), amount: Number(r.amount ?? 0), locality: r.locality, address: verifiedAddress(r)?.detail ?? null })
+    list.push({ id: r.id, code: r.order_code, customer: r.customer_name, product: (r.products ?? '').trim(), ...(printedLabel ? { printedLabel: printedLabel(r.products) } : {}), qty: Number(r.qty ?? 1), amount: Number(r.amount ?? 0), locality: r.locality, address: verifiedAddress(r)?.detail ?? null })
     byRider.set(r.rider_id, list)
   }
   return byRider
@@ -49,7 +49,9 @@ function toIssued(rows: OpenRow[]): Map<string, IssuedOrder[]> {
 
 /** Remember what is on each rider's paper right now (called when a sheet is printed / downloaded). */
 export async function recordSheetIssues(db: SupabaseClient, date: string, rows: OpenRow[], issuedBy: string, kind: 'full' | 'changes' = 'full', onlyRiders?: Set<string>) {
-  const byRider = toIssued(rows)
+  // Keep the raw product for stock accounting and the exact display name for
+  // future comparisons. A partial changes sheet does not reprint every row.
+  const byRider = toIssued(rows, kind === 'full' ? dayLabels(rows) : undefined)
   const contractorOfRider = new Map(rows.map((r) => [r.rider_id, r.contractor_id]))
   for (const [riderId, orders] of byRider) {
     if (onlyRiders && !onlyRiders.has(riderId)) continue
@@ -104,7 +106,7 @@ export async function loadSheetChanges(db: SupabaseClient, date: string, contrac
     if (!riderName.get(r.id as string)) riderName.set(r.id as string, r.name as string)
     if (!contractorName.get(r.id as string)) contractorName.set(r.id as string, nameOf(r.contractors as OpenRow['contractors']))
   }
-  const show = (o: IssuedOrder): IssuedOrder => ({ ...o, product: label(o.product) || o.product })
+  const show = (o: IssuedOrder): IssuedOrder => ({ ...o, product: o.printedLabel || label(o.product) || o.product })
 
   const diffs: RiderChanges[] = []
   const goneIds = new Set<string>()
