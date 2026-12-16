@@ -7,7 +7,7 @@ import { listingSchema, missingForSubmit, type ListingInput } from '@/lib/suppli
 
 export type SaveResult = { ok: true; id: string; status: string } | { ok: false; error: string; fields?: Record<string, string> }
 
-/** Create or update one of the signed-in supplier's listings; `submit` sends it to AKMEZ. */
+/** Create or update one of the signed-in supplier's listings; `submit` sends it to Made by Moris. */
 export async function saveListing(id: string | null, input: ListingInput, submit: boolean): Promise<SaveResult> {
   const session = await getSupplierSession()
   if (session.state !== 'ok') return { ok: false, error: 'Your session ended. Sign in again.' }
@@ -31,7 +31,7 @@ export async function saveListing(id: string | null, input: ListingInput, submit
     if (!data) return { ok: false, error: 'Listing not found.' }
     current = data
   }
-  // An accepted listing that is changed goes back for review, so AKMEZ sees the new prices.
+  // An accepted listing that is changed goes back for review, so Made by Moris sees the new prices.
   const status = submit ? 'submitted' : current?.status === 'accepted' || current?.status === 'submitted' ? 'submitted' : current?.status === 'rejected' ? 'rejected' : 'draft'
 
   const row = {

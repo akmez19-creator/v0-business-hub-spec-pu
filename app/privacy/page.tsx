@@ -2,9 +2,9 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 
 export const metadata: Metadata = {
-  title: 'Privacy Policy | Akmez',
+  title: 'Privacy Policy | Made by Moris',
   description:
-    'How Akmez collects, uses, stores and deletes data obtained through the Meta Graph API, WhatsApp Business Cloud API and Facebook Pages.',
+    'How Made by Moris collects, uses, stores and deletes data obtained through the Meta Graph API, WhatsApp Business Cloud API and Facebook Pages.',
 }
 
 const EFFECTIVE_DATE = '16 August 2026'
@@ -15,7 +15,7 @@ const SECTIONS = [
     id: 'who-we-are',
     title: 'Who we are',
     body: [
-      'This privacy policy applies to the internal business dashboard operated by A AKMEZ GROUP LTD ("we", "us", "our"), reachable at akmez.tech.',
+      'This privacy policy applies to the internal business dashboard operated by A AKMEZ GROUP LTD ("we", "us", "our").',
       'The dashboard is a private tool used by our own staff to read and reply to customer enquiries that arrive through the Facebook Pages, Messenger accounts and WhatsApp Business numbers we operate. It is not a public product, it is not offered to third parties, and no account can be created on it by members of the public.',
       'The Pages and WhatsApp Business numbers covered by this policy include Made By Moris, Destockage By Moris, Hot Sales By Moris and Buildeco.',
     ],

@@ -8,7 +8,7 @@ const ALLOWED = ['admin', 'manager']
 export const dynamic = 'force-dynamic'
 
 export const metadata = {
-  title: 'AI Agent | AKMEZ Business Hub',
+  title: 'AI Agent | Made by Moris',
   description: 'The AI answering customers under its own account: every decision it took, what it held for the team, and the switches that govern it.',
 }
 

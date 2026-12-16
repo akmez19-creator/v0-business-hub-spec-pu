@@ -1,5 +1,6 @@
 'use client'
 
+import { customerReplyUrl, deliveryMessage } from '@/lib/customer-brand'
 import React from "react"
 import { createPortal } from 'react-dom'
 import { startTransition, useState, useMemo, useCallback, useEffect } from 'react'
@@ -225,10 +226,10 @@ function getCombinedNotes(order: ClientOrder): string | null {
 const MAX_BATCH_CONTACTS = 20
 
 const DEFAULT_TEMPLATES: Record<string, { label: string; text: string }> = {
-  onway: { label: 'On my way', text: 'Hi, I am on my way to deliver your order. Please be available. Thank you!' },
-  arrived: { label: 'Arrived', text: 'Hi, I have arrived with your delivery. Please come to collect it. Thank you!' },
-  delivered: { label: 'Delivered', text: 'Hi, your order has been successfully delivered. Thank you for your purchase!' },
-  unavailable: { label: 'Not available', text: 'Hi, I tried to deliver your order but no one was available. Please contact us to reschedule. Thank you.' },
+  onway: { label: 'On my way', text: 'Hi, your order is on its way. Please be available.' },
+  arrived: { label: 'Arrived', text: 'Hi, I am here with your order. Please come to collect it.' },
+  delivered: { label: 'Delivered', text: 'Hi, your order was delivered. Thank you!' },
+  unavailable: { label: 'Not available', text: 'Hi, we missed you. Please contact us to reschedule.' },
 }
 
 // ── Helpers ──
@@ -720,7 +721,7 @@ export function OrdersContent({
     const toSend = messagePanel.orders.filter(o => o.contact1 && selectedContacts.has(o.contact1))
     if (toSend.length === 0) return
 
-    const genericMsg = template.text
+    const genericMsg = deliveryMessage(template.text)
     const phones = toSend.map(o => formatPhone(o.contact1!))
 
     if (method === 'sms') {
@@ -752,14 +753,13 @@ export function OrdersContent({
     // Generate unique reply tokens
     const allDeliveryIds = toSend.flatMap(o => o.items.map(i => i.id))
     const { tokens } = await generateReplyTokens(allDeliveryIds)
-    const baseUrl = window.location.origin
 
     // Build personalized queue
     const queue = toSend.map(o => {
       const firstItemId = o.items[0]?.id
       const replyToken = firstItemId ? tokens[firstItemId] : null
-      const replyLink = replyToken ? `${baseUrl}/reply/${replyToken}` : ''
-      const msg = `Hi ${o.customerName}, ${template.text.replace(/^Hi,?\s*/i, '')}${replyLink ? `\nReply or share location: ${replyLink}` : ''}`
+      const replyLink = replyToken ? customerReplyUrl(replyToken) : ''
+      const msg = `${deliveryMessage(template.text, o.customerName)}${replyLink ? `\nReply or send pin: ${replyLink}` : ''}`
       return { phone: formatPhone(o.contact1!), name: o.customerName, message: msg }
     })
 
@@ -810,10 +810,9 @@ export function OrdersContent({
     setSingleSending(order.key)
     const { tokens } = await generateReplyTokens([itemId])
     const replyToken = tokens[itemId]
-    const baseUrl = window.location.origin
-    const replyLink = replyToken ? `${baseUrl}/reply/${replyToken}` : ''
+    const replyLink = replyToken ? customerReplyUrl(replyToken) : ''
     const template = templates.find(t => t.id === selectedTemplate) || templates[0]
-    const msg = `Hi ${order.customerName}, ${template.text.replace(/^Hi,?\s*/i, '')}${replyLink ? `\nReply or share location: ${replyLink}` : ''}`
+    const msg = `${deliveryMessage(template.text, order.customerName)}${replyLink ? `\nReply or send pin: ${replyLink}` : ''}`
     const phone = formatPhone(order.contact1)
     setSingleSending(null)
     if (method === 'sms') {
@@ -1554,7 +1553,7 @@ export function OrdersContent({
                   <div className="mt-2 px-2 py-2 rounded-lg bg-muted/30 border border-border/30">
                     <p className="text-[10px] text-muted-foreground/60 mb-1">Batch preview:</p>
                     <p className="text-[11px] text-foreground/80 leading-relaxed">
-                      {templates.find(t => t.id === selectedTemplate)?.text}
+                      {deliveryMessage(templates.find(t => t.id === selectedTemplate)?.text || '')}
                     </p>
                   </div>
                   <div className="mt-1.5 px-2 py-1.5 rounded-lg bg-blue-500/5 border border-blue-500/15">

@@ -309,26 +309,13 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-background via-background to-card/30">
-      <div className="max-w-md mx-auto px-3 py-4 space-y-3">
+      <div className="delivery-reply max-w-md mx-auto px-3 py-4 space-y-3">
         
         {/* Compact Header */}
         <header className="flex items-center gap-3 p-3 rounded-2xl bg-card/50 border border-border/50">
-          {/* Small 3D Package Icon */}
-          <div className="relative shrink-0">
-            <div className="absolute inset-0 rounded-xl bg-primary/20 blur-lg" />
-            <div 
-              className="relative w-12 h-12 rounded-xl bg-gradient-to-br from-primary/90 to-primary flex items-center justify-center shadow-[0_6px_20px_rgba(255,150,50,0.3)]"
-              style={{ transform: 'perspective(500px) rotateX(3deg) rotateY(-3deg)' }}
-            >
-              <Package className="w-6 h-6 text-primary-foreground" />
-            </div>
-          </div>
+          <img src="/brand/mark.svg" width="48" height="48" alt="" />
           <div className="flex-1 min-w-0">
-            {company && (
-              <p className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider truncate">
-                {company.company_name}
-              </p>
-            )}
+            <p className="text-sm font-semibold">Made by Moris</p>
             <h1 className="text-base font-bold text-foreground leading-tight">
               {isDelivered ? 'Delivered' : 
                isNWD ? 'Rescheduled (NWD)' : 
@@ -547,8 +534,14 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
 
         {/* Invoice / Receipt - Full details */}
         {showInvoice && (
-          <section className="rounded-xl bg-card border border-border overflow-hidden">
-            {/* Company header */}
+          <section id="customer-document" className="rounded-xl bg-card border border-border overflow-hidden">
+            <style>{`@media print {
+              .delivery-reply > :not(#customer-document), #customer-document button { display: none !important }
+              .delivery-reply, #customer-document { max-width: none; overflow: visible; margin: 0; padding: 0 }
+              #customer-document, #customer-document * { color: black !important; background: white !important; border-color: #ddd !important }
+            }`}</style>
+            <button type="button" onClick={() => window.print()} className="block mx-auto my-3 rounded-lg border px-4 py-3 text-sm font-semibold">Print or save PDF</button>
+            <img src="/brand/logo.svg" alt="Made by Moris" className="mx-auto mb-3 w-44 rounded-lg bg-white p-2" />
             {company && (
               <div className="text-center p-4 bg-muted/20 border-b border-border">
                 <p className="font-bold text-foreground">{company.company_name}</p>
@@ -564,7 +557,7 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
             <div className="p-4 space-y-3">
               {/* Document type and date */}
               <div className="flex justify-between items-center pb-2 border-b border-border">
-                <span className="text-sm font-bold text-foreground uppercase">{isDelivered ? 'Invoice' : 'Proforma Invoice'}</span>
+                <span className="text-sm font-bold text-foreground uppercase">{isDelivered ? 'Invoice / Receipt' : 'Proforma Invoice'}</span>
                 <span className="text-xs text-muted-foreground">{new Date().toLocaleDateString()}</span>
               </div>
 
@@ -672,7 +665,7 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
 
         {/* Footer */}
         <footer className="text-center py-2">
-          <p className="text-[10px] text-muted-foreground/50">{company?.company_name || 'Juice Dash'}</p>
+          <p className="text-[10px] text-muted-foreground/50">Made by Moris</p>
         </footer>
       </div>
 

@@ -3,8 +3,8 @@ import type { MetadataRoute } from 'next'
 export default function manifest(): MetadataRoute.Manifest {
   return {
     id: '/dashboard',
-    name: 'AKMEZ Business Hub',
-    short_name: 'AKMEZ',
+    name: 'Made by Moris',
+    short_name: 'Moris',
     description: 'Deliveries, rounds, stock and clients in one app.',
     start_url: '/dashboard',
     scope: '/',

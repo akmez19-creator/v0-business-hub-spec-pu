@@ -143,9 +143,9 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
       <a className={styles.skipLink} href="#akmez-workspace-content">Skip to page content</a>
       <header className={styles.canopy}>
         <div className={styles.topbar}>
-          <button type="button" className={styles.brand} onClick={event => showMenu('all', event.currentTarget)} aria-label={adminExperience ? "Open Made By Moris workspace menu" : "Open Akmez workspace menu"}>
-            <span className={styles.brandMark}><Layers3 aria-hidden="true" /></span>
-            <span className={styles.brandText}><strong>{adminExperience ? 'MADE BY MORIS' : 'AKMEZ'}</strong><span>{adminExperience ? 'ADMIN WORKSPACE' : 'YOUR CONNECTED WORKSPACE'}</span></span>
+          <button type="button" className={styles.brand} onClick={event => showMenu('all', event.currentTarget)} aria-label="Open Made by Moris workspace menu">
+            <img src="/brand/mark.svg" alt="" width="36" height="36" />
+            <span className={styles.brandText}><strong>Made by Moris</strong><span>{adminExperience ? 'ADMIN WORKSPACE' : 'YOUR CONNECTED WORKSPACE'}</span></span>
           </button>
           <div className={styles.context}><span>{group?.label ?? 'Account'} /</span><strong>{currentTitle}</strong></div>
           <button type="button" className={styles.searchTrigger} onClick={event => showMenu('all', event.currentTarget)} aria-label="Search all workspace pages">
@@ -205,7 +205,7 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent ref={navigatorRef} className={styles.dialog} data-admin-menu={adminExperience || undefined} data-menu-overview={adminExperience && filter === 'all' && !normalizedQuery || undefined} showCloseButton={false} onOpenAutoFocus={event => { event.preventDefault(); searchRef.current?.focus() }} onCloseAutoFocus={event => { event.preventDefault(); const target = launcherRef.current; (target?.isConnected ? target : menuRef.current)?.focus() }}>
           <div className={styles.dialogHeader}>
-            <div><div className={styles.dialogEyebrow}><Compass aria-hidden="true" /> {adminExperience ? 'MADE BY MORIS' : 'AKMEZ'} / NAVIGATOR</div><DialogTitle className={styles.dialogTitle}>{adminExperience ? 'Workspace menu' : 'Your next move, one step away.'}</DialogTitle><DialogDescription className={styles.dialogDescription}>Find a page, explore a workspace, or pin your everyday tools.</DialogDescription></div>
+            <div><div className={styles.dialogEyebrow}><Compass aria-hidden="true" /> Made by Moris / NAVIGATOR</div><DialogTitle className={styles.dialogTitle}>{adminExperience ? 'Workspace menu' : 'Your next move, one step away.'}</DialogTitle><DialogDescription className={styles.dialogDescription}>Find a page, explore a workspace, or pin your everyday tools.</DialogDescription></div>
             <button type="button" className={styles.iconButton} onClick={() => setOpen(false)} aria-label="Close workspace menu"><X aria-hidden="true" /></button>
           </div>
           <div className={styles.dialogSearchWrap}><Search aria-hidden="true" /><input ref={searchRef} className={styles.searchInput} value={query} onChange={event => setQuery(event.target.value)} placeholder="Search pages, workflows or tools…" aria-label="Search workspace pages" autoComplete="off" />{query ? <button type="button" className={styles.clearButton} onClick={() => { setQuery(''); searchRef.current?.focus() }} aria-label="Clear menu search"><X aria-hidden="true" /></button> : <kbd className={styles.shortcutKey}>ESC</kbd>}</div>

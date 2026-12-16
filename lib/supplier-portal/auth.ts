@@ -9,7 +9,7 @@ import { createAdminClient, createClient } from '@/lib/supabase/server'
  *
  * Safety: role 'supplier' is shut out of every table by the RESTRICTIVE `supplier_lockout` policies
  * (public.is_supplier_user()), own profile row excepted, so a supplier's browser session can read nothing
- * of AKMEZ even through the Supabase API. The portal reads only that supplier's listings with the admin client.
+ * of Made by Moris even through the Supabase API. The portal reads only that supplier's listings with the admin client.
  */
 
 export type SupplierSession =

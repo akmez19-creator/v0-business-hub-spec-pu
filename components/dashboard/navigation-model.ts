@@ -61,7 +61,7 @@ const pagePurpose: Record<string, string> = {
   '/dashboard/contractors/stock': 'Stock held by your team.',
   '/dashboard/contractors/earnings': 'Your team\u2019s earnings per day.',
   '/dashboard/contractors/accounting': 'Statements and settlements.',
-  '/dashboard/contractors/wallet': 'Your balance with Akmez.',
+  '/dashboard/contractors/wallet': 'Your balance with Made by Moris.',
   '/dashboard/storekeeper': 'The store today: in, out, cash.',
   '/dashboard/storekeeper/cash-collection': 'Cash riders hand in at the store.',
   '/dashboard/storekeeper/stock-in': 'Receive stock into the store.',

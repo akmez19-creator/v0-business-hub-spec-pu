@@ -1,4 +1,4 @@
-// Akmez Extension Background Script v4.0
+// Made by Moris Extension Background Script v4.0
 // Handles API calls from content script - syncs with popup auth state
 // Automatically refreshes expired sessions using the stored refresh token
 

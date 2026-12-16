@@ -51,7 +51,7 @@ export function SupplierUsers({ users, suppliers }: { users: SupplierUserRow[]; 
         <div>
           <h2 id="supplier-users" className="font-semibold">Supplier users</h2>
           <p className="text-xs text-muted-foreground">
-            Users with the role <span className="font-medium text-foreground">Supplier</span>. They sign in at the normal login and land on their portal; the role can read nothing else of AKMEZ. Also in <Link href="/dashboard/admin/users" className="underline underline-offset-2">User Management</Link>.
+            Users with the role <span className="font-medium text-foreground">Supplier</span>. They sign in at the normal login and land on their portal; the role can read nothing else of Made by Moris. Also in <Link href="/dashboard/admin/users" className="underline underline-offset-2">User Management</Link>.
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={() => setOpen((o) => !o)} aria-expanded={open}>

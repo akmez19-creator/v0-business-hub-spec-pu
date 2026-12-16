@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 
 export const metadata = {
   title: 'Supplier listings',
-  description: 'Products local suppliers list for AKMEZ through the supplier portal: media, cost by quantity, styles and retail price.',
+  description: 'Products local suppliers list for Made by Moris through the supplier portal: media, cost by quantity, styles and retail price.',
 }
 
 const TABS: ListingStatus[] = ['submitted', 'accepted', 'rejected', 'draft']

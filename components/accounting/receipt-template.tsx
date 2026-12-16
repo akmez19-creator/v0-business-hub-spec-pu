@@ -43,15 +43,9 @@ export const ReceiptTemplate = forwardRef<HTMLDivElement, ReceiptTemplateProps>(
       >
         {/* Header */}
         <div className="text-center border-b-2 border-black pb-4 mb-4">
-          {company?.logo_url && (
-            <img 
-              src={company.logo_url} 
-              alt="Company Logo" 
-              className="h-12 mx-auto mb-2"
-            />
-          )}
+          <img src="/brand/print.svg" alt="Made by Moris" className="h-10 mx-auto mb-2" />
           <h1 className="text-xl font-bold uppercase">
-            {company?.company_name || 'COMPANY NAME'}
+            {company?.company_name || 'Made by Moris'}
           </h1>
           {company?.company_address && (
             <p className="text-sm text-gray-600">{company.company_address}</p>

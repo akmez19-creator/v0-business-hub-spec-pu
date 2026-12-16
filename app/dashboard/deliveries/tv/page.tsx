@@ -4,7 +4,7 @@ import { DeliveriesTvWall } from '@/components/deliveries/deliveries-tv-wall'
 import { CONFIRMATION_TV_ROLES } from '@/lib/confirmation-tv'
 
 export const dynamic = 'force-dynamic'
-export const metadata = { title: 'Operations TV | AKMEZ Business Hub' }
+export const metadata = { title: 'Operations TV | Made by Moris' }
 
 export default async function OperationsTvPage() {
   const supabase = await createClient()

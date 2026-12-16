@@ -9,7 +9,7 @@ import { loadSourcingSelections } from '@/lib/purchase-orders/1688-sourcing-serv
 import type { ResearchQueueStatus, SourcingSelection } from '@/lib/purchase-orders/1688-sourcing-types'
 
 export const metadata = {
-  title: 'Reorders | China Imports | Business Hub',
+  title: 'Reorders | China Imports | Made by Moris',
   description: 'Background 1688 research, photographed Inventory SKU review and saved replacement proposals. Explicit confirmation records separate new imports without rewriting purchasing history.',
 }
 

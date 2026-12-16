@@ -5,7 +5,7 @@ import { PurchaseOrdersContent } from '@/components/purchase-orders/po-content'
 import type { PurchaseOrder } from '@/components/purchase-orders/po-columns'
 
 export const metadata = {
-  title: 'Imports | Business Hub',
+  title: 'Imports | Made by Moris',
   description: 'China imports, supplier purchasing history, pricing and shipment tracking.',
 }
 

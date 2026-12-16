@@ -1,4 +1,4 @@
-// Akmez 1688 Guide - content script
+// Made by Moris 1688 Guide - content script
 // -----------------------------------------------------------------------------
 // 1688.com is entirely in Chinese and its markup class names are generated and
 // change without notice. So NOTHING here is selector-based: every control is
@@ -1244,7 +1244,7 @@
   // is reloaded before the first paint.
   //
   // Threads are kept globally rather than per-site, because a purchasing
-  // question that starts on 1688 usually finishes on the Akmez dashboard and
+  // question that starts on 1688 usually finishes on the Made by Moris dashboard and
   // splitting it in two would lose exactly the context that makes it useful.
   // ---------------------------------------------------------------------------
   const DB_KEY = 'akzChatV2'
@@ -1634,7 +1634,7 @@
       captureThread(keyAtStart)
     } catch (e) {
       if (SUP.key !== keyAtStart) return
-      SUP.error = 'Could not reach Akmez. Check your connection.'
+      SUP.error = 'Could not reach Made by Moris. Check your connection.'
     } finally {
       if (SUP.key === keyAtStart) {
         SUP.loading = false
@@ -1644,7 +1644,7 @@
   }
 
   /**
-   * Pulls the full history for the open chat and stores it in Akmez.
+   * Pulls the full history for the open chat and stores it in Made by Moris.
    *
    * Runs at most once per conversation per page life: the auto-scroll is the
    * expensive, most visible part and repeating it on every poll would yank the
@@ -1697,7 +1697,7 @@
         SUP.capture = { state: 'saved', total: json.total || 0, complete: scan.complete }
       }
     } catch {
-      if (SUP.key === keyAtStart) SUP.capture = { state: 'error', detail: 'could not reach Akmez' }
+      if (SUP.key === keyAtStart) SUP.capture = { state: 'error', detail: 'could not reach Made by Moris' }
     } finally {
       if (SUP.key === keyAtStart) render()
     }
@@ -1764,7 +1764,7 @@
     render(true)
 
     /**
-     * Is the Akmez server itself reachable?
+     * Is the Made by Moris server itself reachable?
      *
      * A failed guide-ai call has two completely different causes that look
      * identical in the panel: the user's connection is down, or the server is
@@ -1836,8 +1836,8 @@
         const up = await serverReachable()
         addMessage('assistant', {
           text: up
-            ? 'The Akmez server is up, but the AI service is not part of the deployment currently live, so nothing can answer this. Your question is fine - the backend needs to be republished. Nothing you retype here will help until then.'
-            : 'Could not reach the Akmez server at all, so this never got asked. Check your internet connection, then try again.',
+            ? 'The Made by Moris server is up, but the AI service is not part of the deployment currently live, so nothing can answer this. Your question is fine - the backend needs to be republished. Nothing you retype here will help until then.'
+            : 'Could not reach the Made by Moris server at all, so this never got asked. Check your internet connection, then try again.',
           error: true,
         })
         return
@@ -1846,7 +1846,7 @@
         throw new Error('The AI is rate limited right now. Wait a moment, then ask again.')
       }
       if (res.status >= 500) {
-        throw new Error('The Akmez AI server hit an error. Try again in a moment.')
+        throw new Error('The Made by Moris AI server hit an error. Try again in a moment.')
       }
 
       // Only now is a JSON body a fair assumption. An error page is HTML, and
@@ -1888,8 +1888,8 @@
         // page carries no CORS header, so the browser blocks it and the real
         // status never reaches this code; probing a sibling settles which it is.
         text = (await serverReachable())
-          ? 'The Akmez server is up, but its AI service did not respond, so this was never answered. It is almost certainly not included in the deployment currently live - the backend needs republishing. Your question is fine.'
-          : 'Could not reach the Akmez server, so this never got asked. Check your internet connection, then try again.'
+          ? 'The Made by Moris server is up, but its AI service did not respond, so this was never answered. It is almost certainly not included in the deployment currently live - the backend needs republishing. Your question is fine.'
+          : 'Could not reach the Made by Moris server, so this never got asked. Check your internet connection, then try again.'
       }
       addMessage('assistant', { text, error: true })
     } finally {
@@ -1987,7 +1987,7 @@
 
   const fab = document.createElement('button')
   fab.className = 'akz-fab akz-root'
-  fab.title = 'Akmez Guide - ask the AI about this page (Alt+Z)'
+  fab.title = 'Made by Moris Guide - ask the AI about this page (Alt+Z)'
   fab.textContent = 'AI'
   document.body.appendChild(fab)
 
@@ -2058,7 +2058,7 @@
       const kind = detectPage()
       const picks = SUGGESTIONS[kind] || SUGGESTIONS.other
       return `<div class="akz-welcome">
-        <div class="akz-wmark">A</div>
+        <div class="akz-wmark">m.</div>
         <div class="akz-wttl">Ask about this page</div>
         <div class="akz-wsub">I can read what is on screen, explain the Chinese, and click things for you.</div>
         <div class="akz-chips">
@@ -2071,7 +2071,7 @@
         m.role === 'user'
           ? `<div class="akz-msg akz-me"><div class="akz-bub">${fmt(m.text)}</div></div>`
           : `<div class="akz-msg akz-ai-msg${m.error ? ' akz-msg-err' : ''}">
-               <div class="akz-avatar">A</div>
+               <div class="akz-avatar">m.</div>
                <div class="akz-bub">
                  ${m.text ? `<div class="akz-answer">${fmt(m.text)}</div>` : ''}
                  ${stepsHtml(m)}
@@ -2110,7 +2110,7 @@
   /** The Supplier tab: our own purchase history for the open conversation. */
   function supplierHtml() {
     if (!isMessengerContext()) {
-      return `<div class="akz-empty">Open a supplier conversation in the 1688 messenger and their Akmez order history appears here automatically.</div>`
+      return `<div class="akz-empty">Open a supplier conversation in the 1688 messenger and their Made by Moris order history appears here automatically.</div>`
     }
     if (SUP.loading && !SUP.summary) {
       return `<div class="akz-empty">Looking up ${esc(SUP.names.join(' / ') || 'this supplier')}…</div>`
@@ -2134,8 +2134,8 @@
         <div class="akz-supname">${unread ? 'Supplier not identified' : who}</div>
         <div class="akz-empty">${
           unread
-            ? `Could not read the supplier name from this page.<div class="akz-supnote">Type it below and Akmez will look up their orders.</div>`
-            : `No purchase orders on file under this name.<div class="akz-supnote">This is a first order, or they are saved in Akmez under a different name. Nothing was matched by guesswork.</div>`
+            ? `Could not read the supplier name from this page.<div class="akz-supnote">Type it below and Made by Moris will look up their orders.</div>`
+            : `No purchase orders on file under this name.<div class="akz-supnote">This is a first order, or they are saved in Made by Moris under a different name. Nothing was matched by guesswork.</div>`
         }</div>
         ${captureHtml()}
         ${overrideHtml()}
@@ -2212,7 +2212,7 @@
     }[c.state]
     if (line) return `<div class="akz-supnote">${esc(line)}</div>`
     if (c.state === 'saved') {
-      return `<div class="akz-supnote">Conversation saved to Akmez - ${c.total} message${
+      return `<div class="akz-supnote">Conversation saved to Made by Moris - ${c.total} message${
         c.total === 1 ? '' : 's'
       }${c.complete ? ' (full history)' : ' (visible history so far)'}.</div>`
     }
@@ -2263,7 +2263,7 @@
   function overrideHtml() {
     return `<div class="akz-secttl">Wrong supplier?</div>
       <div class="akz-suprow">
-        <input class="akz-supinput" data-akz="supname" placeholder="Type the supplier name as saved in Akmez" value="${esc(SUP.manual)}" />
+        <input class="akz-supinput" data-akz="supname" placeholder="Type the supplier name as saved in Made by Moris" value="${esc(SUP.manual)}" />
         <button class="akz-btn" data-akz="supsetname">Look up</button>
       </div>
       ${SUP.manual ? `<div class="akz-supnote">Using the name you typed. <a href="#" data-akz="supclear">Go back to reading it from the page</a>.</div>` : ''}`
@@ -2323,7 +2323,7 @@
 
     const signedOut = `
       <div class="akz-signin">
-        <div class="akz-sitxt">Sign in with your Akmez account to ask the AI about this page.</div>
+        <div class="akz-sitxt">Sign in with your Made by Moris account to ask the AI about this page.</div>
         <input class="akz-in" data-akz="email" type="email" placeholder="Email" autocomplete="username" />
         <input class="akz-in" data-akz="pass" type="password" placeholder="Password" autocomplete="current-password" />
         <button class="akz-btn" data-akz="signin">Sign in</button>
@@ -2337,7 +2337,7 @@
            ${
              aiBusy
                ? `<div class="akz-msg akz-ai-msg">
-                    <div class="akz-avatar">A</div>
+                    <div class="akz-avatar">m.</div>
                     <div class="akz-bub"><div class="akz-typing"><i></i><i></i><i></i></div></div>
                   </div>`
                : ''
@@ -2386,7 +2386,7 @@
           <div class="akz-row"><span class="akz-k">Factory</span><span class="akz-v">${cap.factory ? 'Yes' : 'Not shown'}</span></div>
           <div class="akz-row"><span class="akz-k">OEM / custom</span><span class="akz-v">${cap.oem ? 'Yes' : 'Not shown'}</span></div>
           <button class="akz-btn" data-akz="copy">Copy listing for a purchase order</button>
-          <button class="akz-btn akz-ghost" data-akz="open">Open Akmez purchasing</button>
+          <button class="akz-btn akz-ghost" data-akz="open">Open Made by Moris purchasing</button>
         </div>`
             : on1688()
               ? `<div class="akz-secttl">Tip</div>
@@ -2409,9 +2409,9 @@
 
     panel.innerHTML = `
       <div class="akz-head">
-        <div class="akz-logo">A</div>
+        <div class="akz-logo">m.</div>
         <div class="akz-htxt">
-          <div class="akz-title">Akmez AI</div>
+          <div class="akz-title">Made by Moris AI</div>
           <div class="akz-sub">${authName ? esc(authName) : 'Co-pilot for any page'}</div>
         </div>
         <button class="akz-x" data-akz="new" title="New conversation" aria-label="New conversation">

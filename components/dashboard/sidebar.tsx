@@ -406,8 +406,8 @@ export function DashboardSidebar({ profile }: { profile: Profile }) {
             
             {/* Expanded logo text */}
             <div className="opacity-0 group-hover/sidebar:opacity-100 transition-all duration-300 whitespace-nowrap overflow-hidden">
-              <h1 className="text-lg font-bold text-white">AKMEZ</h1>
-              <p className="text-[10px] text-white/50 uppercase tracking-wider">Business Hub</p>
+              <h1 className="text-lg font-bold text-white">Made by Moris</h1>
+              <p className="text-[10px] text-white/50 uppercase tracking-wider">Workspace</p>
             </div>
           </div>
         </div>

@@ -27,9 +27,9 @@ export const viewport: Viewport = {
 }
 
 export const metadata: Metadata = {
-  applicationName: 'AKMEZ Business Hub',
-  appleWebApp: { capable: true, title: 'AKMEZ', statusBarStyle: 'black-translucent' },
-  title: 'Business Hub - Delivery & Client Management',
+  applicationName: 'Made by Moris',
+  appleWebApp: { capable: true, title: 'Made by Moris', statusBarStyle: 'black-translucent' },
+  title: 'Made by Moris - Delivery & Client Management',
   description: 'Comprehensive business management platform for deliveries, logistics, and client database',
   generator: 'v0.app',
   icons: {

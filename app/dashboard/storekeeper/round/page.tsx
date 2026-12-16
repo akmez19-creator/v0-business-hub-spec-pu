@@ -6,7 +6,7 @@ import { muToday } from '@/lib/business-date'
 import { cn } from '@/lib/utils'
 
 export const dynamic = 'force-dynamic'
-export const metadata = { title: 'Rounds | AKMEZ Business Hub' }
+export const metadata = { title: 'Rounds | Made by Moris' }
 
 const fmtRs = (n: number) => `Rs ${Math.round(n).toLocaleString('en-US')}`
 const fmtDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })

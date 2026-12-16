@@ -5,7 +5,7 @@ import { ArrowDown, ArrowRight, ArrowUpRight, Boxes, ChevronRight, Compass, Data
 
 const catalog = {
   "schemaVersion": 1,
-  "title": "Akmez Verified Live Catalog",
+  "title": "Made by Moris Verified Live Catalog",
   "description": "Descriptive architecture and workflow data from the production UI audit, reconciled with the downloaded current source. This catalog contains no executable operations.",
   "evidence": {
     "sourceDocument": "work/live-feature-audit.md",
@@ -1492,7 +1492,7 @@ const catalog = {
     {
       "id": "extensions-guide",
       "groupId": "administration",
-      "name": "Extensions & Akmez Guide",
+      "name": "Extensions & Made by Moris Guide",
       "purpose": "Describe companion tools that support order entry and contextual assistance.",
       "routes": [
         "/dashboard/tools"
@@ -1527,7 +1527,7 @@ const catalog = {
       "humanBoundary": "Documented extension claims require current-source verification before being presented as implemented automation. Reply drafting is described separately from human sending.",
       "features": [
         "Quick Order Extension",
-        "Akmez Guide",
+        "Made by Moris Guide",
         "Chat / History / Guide",
         "1688 translation and listing capture descriptions"
       ],
@@ -5166,13 +5166,13 @@ export function SystemBlueprintPage(_props:{stats?:SystemStats}) {
   const clearFilters=()=>{setQuery('');setArea('all');setStatus('all')}
   const navigateTab=(id:Tab)=>{setTab(id);setQuery('');setArea('all');setStatus('all')}
   useEffect(()=>{const el=dialog.current;if(!el)return;if(selected&&!el.open)el.showModal();if(!selected&&el.open)el.close()},[selected])
-  function exportMap(){const blob=new Blob([JSON.stringify({title:'Akmez System Blueprint',version:source.version,checkedOn:source.checkedOn,catalog,source,improvements},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='akmez-blueprint-2026-09-11.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+  function exportMap(){const blob=new Blob([JSON.stringify({title:'Made by Moris System Blueprint',version:source.version,checkedOn:source.checkedOn,catalog,source,improvements},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='made-by-moris-blueprint-2026-09-11.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 
-  return <section className="akz-bp" aria-label="Akmez system blueprint">
+  return <section className="akz-bp" aria-label="Made by Moris system blueprint">
     <style>{blueprintCSS}</style>
     <header className="bp-hero">
       <BlueprintSkyline className="bp-skyline"/>
-      <div className="bp-hero-content"><p className="bp-eyebrow"><span>AKMEZ / SYSTEM ATLAS</span><span className="bp-tag" data-tone="jade">Edition 2026.09</span></p><h1 className="bp-title">A clear view.<br/><span>Your whole world, connected.</span></h1><p className="bp-subtitle">From the first conversation to the final collection. Explore the people, information and decisions that move Akmez forward.</p><button type="button" className="bp-btn bp-btn-primary" onClick={()=>chooseFlow('lead-to-collection')}>Follow the main workflow <ArrowRight size={17} aria-hidden="true"/></button></div>
+      <div className="bp-hero-content"><p className="bp-eyebrow"><span>Made by Moris / SYSTEM ATLAS</span><span className="bp-tag" data-tone="jade">Edition 2026.09</span></p><h1 className="bp-title">A clear view.<br/><span>Your whole world, connected.</span></h1><p className="bp-subtitle">From the first conversation to the final collection. Explore the people, information and decisions that move Made by Moris forward.</p><button type="button" className="bp-btn bp-btn-primary" onClick={()=>chooseFlow('lead-to-collection')}>Follow the main workflow <ArrowRight size={17} aria-hidden="true"/></button></div>
       <div className="bp-hero-meta">{[[catalog.modules.length,'mapped modules'],[catalog.workflows.length,'guided workflows'],[catalog.roles.length,'role profiles'],[catalog.groups.length,'business areas']].map(([count,label])=><div className="bp-stat" key={label}><span className="bp-stat-number">{count}</span><span className="bp-stat-label">{label}</span></div>)}</div>
     </header>
 
@@ -5181,7 +5181,7 @@ export function SystemBlueprintPage(_props:{stats?:SystemStats}) {
 
     <div id={`${tabPrefix}-panel`} role={query?'region':'tabpanel'} aria-label={query?'Search results':undefined} aria-labelledby={query?undefined:`${tabPrefix}-${tab}`} className="bp-panel">
     {query||tab==='modules'?<>
-      <Head number="02" title={query?'Find your way through Akmez':'Every module has a part to play'}><span aria-live="polite">{matches.length} of {catalog.modules.length} mapped modules</span></Head>
+      <Head number="02" title={query?'Find your way through Made by Moris':'Every module has a part to play'}><span aria-live="polite">{matches.length} of {catalog.modules.length} mapped modules</span></Head>
       <div className="bp-filters"><label className="bp-small">Business area <select className="bp-select" aria-label="Filter modules by business area" value={area} onChange={e=>setArea(e.target.value)}><option value="all">All areas</option>{catalog.groups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label><label className="bp-small">Evidence <select className="bp-select" aria-label="Filter modules by evidence" value={status} onChange={e=>setStatus(e.target.value)}><option value="all">All evidence</option>{catalog.evidenceStatuses.map(s=><option key={s.id} value={s.id}>{s.label}</option>)}</select></label>{(area!=='all'||status!=='all'||query)&&<button className="bp-btn" onClick={clearFilters}>Reset filters</button>}</div>
       {matches.length?<div className="bp-list">{matches.map(m=><ModuleRow key={m.id} module={m} onOpen={setSelected}/>)}</div>:<div className="bp-empty"><Search size={28}/><h3>No matching modules</h3><p>Try “stock”, “supplier”, “CMS” or a shorter phrase.</p><button className="bp-btn" onClick={clearFilters}>Show every module</button></div>}
     </>:tab==='overview'?<>
@@ -5220,7 +5220,7 @@ export function SystemBlueprintPage(_props:{stats?:SystemStats}) {
       <div className="bp-section-head"><div><p className="bp-kicker">THE NEXT CHAPTER</p><h2 className="bp-heading">Ideas worth improving together</h2></div><p className="bp-muted">Review priorities. These cards do not change operational behavior.</p></div><div className="bp-grid">{improvements.map(idea=><article className="bp-card" key={idea.id}><span className="bp-tag" data-tone={idea.priority==='High'?'amber':'jade'}>{idea.priority} priority · Review idea</span><h3 className="bp-card-title">{idea.title}</h3><p className="bp-muted">{idea.problem}</p><h4>Direction</h4><p>{idea.proposal}</p><p className="bp-small bp-accent">{idea.benefit}</p><details><summary className="bp-link">Decision boundary</summary><p className="bp-small">{idea.humanBoundary}</p></details></article>)}</div>
     </>}
     </div>
-    <footer className="bp-footer"><span>AKMEZ / SYSTEM ATLAS</span><span>Source {source.version} · Reviewed 11 Sep 2026</span><span>Descriptive architecture · No operational actions</span></footer>
+    <footer className="bp-footer"><span>Made by Moris / SYSTEM ATLAS</span><span>Source {source.version} · Reviewed 11 Sep 2026</span><span>Descriptive architecture · No operational actions</span></footer>
 
     <dialog ref={dialog} className="bp-dialog" aria-labelledby={`${tabPrefix}-detail-title`} onCancel={()=>setSelected(null)} onClose={()=>setSelected(null)} onClick={e=>{if(e.target===e.currentTarget)setSelected(null)}}>{selected&&<>
       <div className="bp-dialog-head"><div><p className="bp-kicker">{groupById.get(selected.groupId)?.name}</p><h2 id={`${tabPrefix}-detail-title`} className="bp-heading">{selected.name}</h2></div><button type="button" className="bp-dialog-close bp-btn" aria-label="Close module details" onClick={()=>setSelected(null)} autoFocus><X size={20}/></button></div>

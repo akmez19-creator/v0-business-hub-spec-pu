@@ -86,7 +86,7 @@ export function ToolsPurchaserPrompt() {
           <CardTitle className="text-balance">Supplier reply instruction</CardTitle>
           <CardDescription className="text-pretty leading-relaxed">
             What the assistant is told before it drafts a message to a 1688 supplier. It always sees
-            the supplier&apos;s real order history from Akmez alongside this. Change it whenever the
+            the supplier&apos;s real order history from Made by Moris alongside this. Change it whenever the
             way you negotiate changes — it takes effect on the next draft, with no re-download.
           </CardDescription>
         </CardHeader>

@@ -9,7 +9,7 @@ import { SettleThroughForm, type ClearedRow } from '@/components/storekeeper/set
 import { muToday } from '@/lib/business-date'
 
 export const dynamic = 'force-dynamic'
-export const metadata = { title: 'Shortages | AKMEZ Business Hub' }
+export const metadata = { title: 'Shortages | Made by Moris' }
 
 const fmtRs = (n: number) => `Rs ${Math.round(n).toLocaleString('en-US')}`
 

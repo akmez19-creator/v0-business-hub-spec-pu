@@ -107,7 +107,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
   return <div className={styles.app} data-account-panel={accountPanel || undefined} data-dashboard-shell data-admin-experience data-admin-home={isHome || undefined}>
     <a href="#akmez-workspace-content" className={styles.skip}>Skip to page content</a>
     <aside className={styles.sidebar} aria-label="Admin navigation">
-      <AdminHomeLink className={styles.brand} aria-label="Made By Moris home"><span className={styles.mark}>m.</span><span><strong>made by moris</strong><small>BUSINESS WORKSPACE</small></span></AdminHomeLink>
+      <AdminHomeLink className={styles.brand} aria-label="Made By Moris home"><img width="39" height="39" alt="" src="/brand/mark.svg" className="size-[34px] shrink-0 lg:size-[39px]" /><span><strong>made by moris</strong><small>BUSINESS WORKSPACE</small></span></AdminHomeLink>
       <div className={styles.workspaceTag}><span>M</span><div><strong>My business</strong><small>Administrator</small></div><span className={styles.adminTag}>ADMIN</span></div>
       <nav className={styles.navigation} aria-label="Business modules">
         <AdminHomeLink aria-current={isHome && !activeModule ? 'page' : undefined}><Home aria-hidden="true" /><span>Home</span></AdminHomeLink>
@@ -121,7 +121,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
     </aside>
 
     <header className={styles.topbar}>
-      <AdminHomeLink className={styles.mobileBrand} aria-label="Made By Moris home"><span className={styles.mark}>m.</span><strong>made by moris</strong></AdminHomeLink>
+      <AdminHomeLink className={styles.mobileBrand} aria-label="Made By Moris home"><img width="39" height="39" alt="" src="/brand/mark.svg" className="size-[34px] shrink-0 lg:size-[39px]" /><strong>made by moris</strong></AdminHomeLink>
       <div className={styles.breadcrumb}><span>{activeModule && !isHome ? activeModule.label : 'Workspace'}</span><ChevronRight aria-hidden="true" /><strong>{currentTitle}</strong></div>
       <button className={styles.searchButton} onClick={event => openMenu('search', event.currentTarget)} aria-label="Search all workspace pages"><Search aria-hidden="true" /><span>Search anything…</span><kbd>⌘ K</kbd></button>
       <div className={styles.accountActions}>
@@ -130,6 +130,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
           <DropdownMenuContent align="end" className={styles.accountMenu}>
             <DropdownMenuLabel>{profile.name || 'Your account'}</DropdownMenuLabel><DropdownMenuSeparator />
             <DropdownMenuItem asChild><Link href="/dashboard/profile" prefetch={false}><User aria-hidden="true" />Profile settings</Link></DropdownMenuItem>
+            <DropdownMenuItem asChild><a href="/brand/Made-by-Moris.zip" download>Download logo pack</a></DropdownMenuItem>
             <DropdownMenuItem onClick={() => { launcherRef.current = null; setQuery(''); setMenu('shortcuts') }}><Star aria-hidden="true" />Your shortcuts</DropdownMenuItem>
             <SwitchAccountMenuItem scope={profile.id} /><DropdownMenuSeparator />
             <DropdownMenuItem disabled={signingOut} onClick={signOut}><LogOut aria-hidden="true" />{signingOut ? 'Signing out…' : 'Sign out'}</DropdownMenuItem>

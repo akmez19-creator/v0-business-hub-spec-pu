@@ -29,7 +29,7 @@ import {
 } from 'lucide-react'
 
 // Current extension version - update this when making changes
-const EXTENSION_VERSION = '4.48.0'
+const EXTENSION_VERSION = '4.68.1'
 const LAST_UPDATED = '2026-07-27'
 
 export function ToolsDownloadPage() {
@@ -42,7 +42,7 @@ export function ToolsDownloadPage() {
       const link = document.createElement('a')
       // Add timestamp to bust cache
       link.href = '/api/download-extension?v=' + Date.now()
-      link.download = `akmez-quick-order-v${EXTENSION_VERSION}.zip`
+      link.download = `made-by-moris-quick-order-v${EXTENSION_VERSION}.zip`
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)
@@ -74,7 +74,7 @@ export function ToolsDownloadPage() {
     {
       icon: Clipboard,
       title: 'One-Click Copy',
-      description: 'Copy captured data with one click and paste directly into Akmez',
+      description: 'Copy captured data with one click and paste directly into Made by Moris',
       color: 'text-orange-400',
       bgColor: 'bg-orange-500/10',
       borderColor: 'border-orange-500/20'
@@ -127,7 +127,7 @@ export function ToolsDownloadPage() {
     { title: 'Open Extensions', desc: 'Go to chrome://extensions in your browser' },
     { title: 'Developer Mode', desc: 'Toggle "Developer mode" in the top right' },
     { title: 'Load Extension', desc: 'Click "Load unpacked" and select the folder' },
-    { title: 'Pin & Enjoy', desc: 'Pin Akmez Quick Order for easy access' }
+    { title: 'Pin & Enjoy', desc: 'Pin Made by Moris Quick Order for easy access' }
   ]
 
   return (
@@ -154,7 +154,7 @@ export function ToolsDownloadPage() {
               </h1>
               
               <p className="text-lg text-muted-foreground max-w-lg">
-                Speed up your workflow by copying customer data directly from Facebook Business Suite into Akmez orders.
+                Speed up your workflow by copying customer data directly from Facebook Business Suite into Made by Moris orders.
               </p>
               
               <div className="flex flex-col sm:flex-row items-center gap-4 pt-2">
@@ -183,9 +183,9 @@ export function ToolsDownloadPage() {
               <div className="relative rounded-2xl overflow-hidden border border-border/50 shadow-2xl transform rotate-2 hover:rotate-0 transition-transform duration-500 bg-card p-4" style={{ width: 320 }}>
                 {/* Extension Header */}
                 <div className="flex items-center gap-3 p-3 bg-gradient-to-r from-orange-500/20 to-orange-500/5 rounded-xl border border-orange-500/20 mb-4">
-                  <div className="w-10 h-10 rounded-xl bg-orange-500 flex items-center justify-center text-white font-bold text-lg">A</div>
+                  <div className="w-10 h-10 rounded-xl bg-orange-500 flex items-center justify-center text-white font-bold text-lg">m.</div>
                   <div className="flex-1">
-                    <div className="font-semibold text-foreground text-sm">Quick Order v4.0</div>
+                    <div className="font-semibold text-foreground text-sm">Quick Order v{EXTENSION_VERSION}</div>
                     <div className="text-xs text-muted-foreground">Create orders from anywhere</div>
                   </div>
                   <div className="flex items-center gap-1">
@@ -302,7 +302,7 @@ export function ToolsDownloadPage() {
                     <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                     <Input 
                       id="email"
-                      placeholder="agent@akmez.com"
+                      placeholder="agent@example.com"
                       className="pl-10 bg-muted/50 border-border/50"
                       disabled
                     />
@@ -469,7 +469,7 @@ export function ToolsDownloadPage() {
               </div>
               <div className="space-y-3">
                 {[
-                  'Click the Akmez extension icon',
+                  'Click the Made by Moris extension icon',
                   'Click "Start Selector Mode"',
                   'Click on customer name, press Ctrl+1',
                   'Click on phone number, press Ctrl+2',
@@ -486,20 +486,20 @@ export function ToolsDownloadPage() {
             </CardContent>
           </Card>
 
-          {/* Akmez Side */}
+          {/* Made by Moris Side */}
           <Card className="border-orange-500/20">
             <CardContent className="p-6">
               <div className="flex items-center gap-3 mb-5">
                 <div className="w-10 h-10 rounded-xl bg-orange-500/20 flex items-center justify-center">
                   <Clipboard className="w-5 h-5 text-orange-400" />
                 </div>
-                <h3 className="font-semibold text-foreground">On Akmez Create Order</h3>
+                <h3 className="font-semibold text-foreground">On Made by Moris Create Order</h3>
               </div>
               <div className="space-y-3">
                 {[
                   'Open the extension popup',
                   'Click "Copy" next to Customer Name',
-                  'Click the Paste button in Akmez form',
+                  'Click the Paste button in Made by Moris form',
                   'Repeat for Contact #1 and Contact #2',
                   'Select region, products, and submit!'
                 ].map((text, i) => (

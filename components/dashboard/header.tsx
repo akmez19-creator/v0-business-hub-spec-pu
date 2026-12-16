@@ -228,7 +228,7 @@ export function DashboardHeader({ profile }: { profile: Profile }) {
               <div className="flex items-center justify-center w-8 h-8 rounded-md bg-primary">
                 <Package className="w-4 h-4 text-primary-foreground" />
               </div>
-              <span className="font-semibold">Business Hub</span>
+              <span className="font-semibold">Made by Moris</span>
             </div>
             <nav className="p-4 space-y-1 overflow-y-auto max-h-[calc(100vh-4rem)]">
               {filteredNavItems.map((item) => {

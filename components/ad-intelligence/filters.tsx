@@ -27,7 +27,7 @@ export function FilterPanel({ draft, setDraft, categories, loading, apply, reset
   const set = <K extends keyof IntelligenceFilters>(key: K, value: IntelligenceFilters[K]) => setDraft({ ...draft, [key]: value })
   const numeric = (value: string) => value === '' ? undefined : Number(value)
   return <Card className="gap-4 py-5">
-    <CardHeader className="px-5"><CardTitle><span className="flex items-center gap-2 text-base"><SlidersHorizontal className="size-4" aria-hidden="true" />Explore saved ads</span></CardTitle><CardDescription>These filters search observations already in Akmez. They do not launch a paid collection.</CardDescription></CardHeader>
+    <CardHeader className="px-5"><CardTitle><span className="flex items-center gap-2 text-base"><SlidersHorizontal className="size-4" aria-hidden="true" />Explore saved ads</span></CardTitle><CardDescription>These filters search observations already in Made by Moris. They do not launch a paid collection.</CardDescription></CardHeader>
     <CardContent className="px-5"><form onSubmit={apply} className="flex flex-col gap-4" onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault() }}>
       <FieldGroup className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <FilterField id="int-keyword" label="Keyword"><InputGroup><InputGroupInput id="int-keyword" value={draft.keyword ?? ''} onChange={event => set('keyword', event.target.value)} placeholder="Copy, headline, page…" maxLength={200} /><InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon></InputGroup></FilterField>

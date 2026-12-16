@@ -9,7 +9,7 @@ import { dayLabel } from '@/lib/confirmation-calls'
 import { CANCELLATION_REVIEW_PATH, reviewDay } from '@/lib/cancellation-review'
 import { cancellationReviewAccess, defaultCancellationReviewDay, loadCancellationReview } from '@/lib/cancellation-review-server'
 
-export const metadata = { title: 'Cancellation Review | AKMEZ Operations' }
+export const metadata = { title: 'Cancellation Review | Made by Moris Operations' }
 
 export default async function CancellationReviewPage({ searchParams }: { searchParams: Promise<{ day?: string | string[] }> }) {
   const access = await cancellationReviewAccess()

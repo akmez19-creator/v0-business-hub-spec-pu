@@ -16,7 +16,7 @@ import {
   Globe,
 } from 'lucide-react'
 
-const VERSION = '2.0.0'
+const VERSION = '3.6.2'
 const LAST_UPDATED = '2026-08-20'
 
 const FEATURES = [
@@ -67,7 +67,7 @@ export function Tools1688Guide() {
     try {
       const link = document.createElement('a')
       link.href = '/api/download-extension-1688?v=' + Date.now()
-      link.download = `akmez-guide-v${VERSION}.zip`
+      link.download = `made-by-moris-guide-v${VERSION}.zip`
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)
@@ -90,7 +90,7 @@ export function Tools1688Guide() {
             </div>
 
             <h1 className="text-4xl md:text-5xl font-bold text-foreground leading-tight text-balance">
-              Akmez Guide
+              Made by Moris Guide
               <span className="block text-sky-400">AI on every page</span>
             </h1>
 
@@ -129,10 +129,10 @@ export function Tools1688Guide() {
             >
               <div className="flex items-center gap-3 p-3 rounded-xl bg-gradient-to-r from-orange-500/20 to-transparent border border-orange-500/20 mb-4">
                 <div className="w-9 h-9 rounded-xl bg-orange-500 flex items-center justify-center text-white font-bold">
-                  A
+                  m.
                 </div>
                 <div>
-                  <div className="text-sm font-semibold text-white">Akmez Guide</div>
+                  <div className="text-sm font-semibold text-white">Made by Moris Guide</div>
                   <div className="text-[11px] text-slate-400">AI co-pilot for any page</div>
                 </div>
               </div>
@@ -229,7 +229,7 @@ export function Tools1688Guide() {
             </div>
             <p className="text-sm text-muted-foreground leading-relaxed mb-4">
               On any product page the guide captures the offer ID, listing link, price, MOQ, and the factory and OEM
-              badges. One click copies it all, ready to paste into a new purchase order in Akmez.
+              badges. One click copies it all, ready to paste into a new purchase order in Made by Moris.
             </p>
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Keyboard className="w-4 h-4 text-orange-400" />

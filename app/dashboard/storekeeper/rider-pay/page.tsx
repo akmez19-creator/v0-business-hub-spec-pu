@@ -9,7 +9,7 @@ import { RiderPayOverview, type DuesLine, type SettlementLine } from '@/componen
 import { cn } from '@/lib/utils'
 
 export const dynamic = 'force-dynamic'
-export const metadata = { title: 'Rider pay | AKMEZ Business Hub' }
+export const metadata = { title: 'Rider pay | Made by Moris' }
 
 /**
  * Storekeeper > Rider pay. "All together" (default, owner 5 Dec): every contractor's pay owed up to the last closed

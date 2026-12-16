@@ -98,25 +98,8 @@ function LoginForm() {
           {/* Center Content */}
           <div className={`transition-all duration-1000 delay-300 ${mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
             <div className="space-y-8">
-              {/* Logo Mark */}
-              <div className="relative w-20 h-20">
-                <div className="absolute inset-0 border border-cyan-500/20 rounded-xl rotate-45" />
-                <div className="absolute inset-2 border border-cyan-500/30 rounded-lg rotate-45" />
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <span className="text-cyan-400 font-bold text-3xl">B</span>
-                </div>
-                <div className="absolute -inset-2 bg-cyan-500/10 rounded-xl blur-xl" />
-              </div>
-
-              {/* Title */}
-              <div>
-                <h1 className="text-[clamp(2.5rem,5vw,4.5rem)] font-bold tracking-tight leading-none">
-                  <span className="text-white">Business</span>
-                </h1>
-                <h1 className="text-[clamp(2.5rem,5vw,4.5rem)] font-bold tracking-tight leading-none">
-                  <span className="bg-gradient-to-r from-cyan-400 to-cyan-300 bg-clip-text text-transparent">Hub</span>
-                </h1>
-              </div>
+              <img src="/brand/mark.svg" width="76" height="76" alt="" />
+              <h1 className="text-[clamp(2.5rem,5vw,4.5rem)] font-bold tracking-tight leading-none text-white">Made by Moris</h1>
 
               {/* Tagline */}
               <p className="text-white/40 text-sm max-w-xs leading-relaxed">
@@ -169,9 +152,8 @@ function LoginForm() {
                 <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
                 <span className="text-[10px] tracking-[0.3em] text-cyan-400/60 font-mono uppercase">System Online</span>
               </div>
-              <h1 className="text-3xl font-bold tracking-tight">
-                <span className="text-white">Business </span>
-                <span className="bg-gradient-to-r from-cyan-400 to-cyan-300 bg-clip-text text-transparent">Hub</span>
+              <h1 className="flex items-center justify-center gap-3 text-3xl font-bold tracking-tight">
+                <img src="/brand/mark.svg" width="44" height="44" alt="" />Made by Moris
               </h1>
             </div>
 
@@ -326,7 +308,7 @@ function LoginForm() {
 
                 {/* Sign Up Link */}
                 <div className="text-center">
-                  <p className="text-white/30 text-xs mb-2">New to Business Hub?</p>
+                  <p className="text-white/30 text-xs mb-2">New to Made by Moris?</p>
                   <Link 
                     href="/auth/sign-up"
                     className="inline-flex items-center gap-2 text-sm text-cyan-400/80 hover:text-cyan-400 transition-colors group"
@@ -339,12 +321,6 @@ function LoginForm() {
               </div>
             </div>
 
-            {/* Footer */}
-            <div className="mt-8 text-center">
-              <p className="text-[10px] tracking-[0.15em] text-white/20 font-mono uppercase">
-                akmez.tech
-              </p>
-            </div>
           </div>
         </div>
       </div>

@@ -1,4 +1,4 @@
-// Akmez 1688 Guide - service worker
+// Made by Moris 1688 Guide - service worker
 // Only job: forward the Alt+Z keyboard command to the guide running in the tab.
 
 chrome.commands.onCommand.addListener(command => {

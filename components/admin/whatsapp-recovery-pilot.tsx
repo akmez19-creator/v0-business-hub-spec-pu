@@ -16,7 +16,7 @@ const STATE_LABELS: Record<RecoverySnapshot['status']['state'], string> = {
 }
 const SURFACES: { value: ResponseSurface; title: string; description: string }[] = [
   { value: 'business_suite', title: 'Business Suite', description: 'Your team replies in Meta.' },
-  { value: 'akmez_manual', title: 'Akmez', description: 'Your team replies manually in Akmez.' },
+  { value: 'akmez_manual', title: 'Made by Moris', description: 'Your team replies manually in Made by Moris.' },
 ]
 const REASON_LABELS: Record<string, string> = {
   connection_lost: 'The worker stopped responding. Reconnect it, then request another history check.',
@@ -60,7 +60,7 @@ export function WhatsAppRecoveryPilot() {
         </Link>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-primary">Akmez · Conversation continuity</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-primary">Made by Moris · Conversation continuity</p>
             <h1 className="text-3xl font-semibold tracking-tight">WhatsApp recovery</h1>
             <p className="max-w-2xl text-sm leading-6 text-muted-foreground">Choose where your team replies and inspect the history copied from WhatsApp Web.</p>
           </div>
@@ -110,7 +110,7 @@ export function WhatsAppRecoveryPilot() {
                 </button>
               })}
             </div>
-            <p className="text-xs leading-5 text-muted-foreground">This saves your workflow preference in Akmez. It does not transfer control of the number, disable Business Suite, or send a message.</p>
+            <p className="text-xs leading-5 text-muted-foreground">This saves your workflow preference in Made by Moris. It does not transfer control of the number, disable Business Suite, or send a message.</p>
           </Card>
 
           <Card className="gap-5 p-5 sm:p-6">

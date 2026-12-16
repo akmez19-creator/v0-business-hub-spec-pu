@@ -1,4 +1,4 @@
-// Akmez Quick Order - Extension Popup v4.0.0
+// Made by Moris Quick Order - Extension Popup v4.0.0
 // This popup shows CONNECTION STATUS ONLY. All login and features are in the floating button (content.js).
 
 const content = document.getElementById('content');

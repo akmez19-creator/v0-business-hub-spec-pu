@@ -5,7 +5,7 @@ import { SuppliersContent, type SupplierSummary } from '@/components/purchase-or
 
 import { loadSupplierQuality } from '@/lib/purchase-orders/supplier-quality'
 
-export const metadata = { title: 'China Import Suppliers | Business Hub', description: 'China import suppliers, separate 1688 and internal ratings, dated quality notes, original purchasing history and saved conversations.' }
+export const metadata = { title: 'China Import Suppliers | Made by Moris', description: 'China import suppliers, separate 1688 and internal ratings, dated quality notes, original purchasing history and saved conversations.' }
 
 export default async function SuppliersPage({ searchParams }: { searchParams: Promise<{ supplier?: string }> }) {
   const { supplier: initialOpenName } = await searchParams

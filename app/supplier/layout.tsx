@@ -2,8 +2,8 @@ import type { Metadata } from 'next'
 import type React from 'react'
 
 export const metadata: Metadata = {
-  title: 'Supplier portal | AKMEZ',
-  description: 'List your products for AKMEZ: photos, videos, cost prices by quantity, styles and retail price.',
+  title: 'Supplier portal | Made by Moris',
+  description: 'List your products for Made by Moris: photos, videos, cost prices by quantity, styles and retail price.',
   robots: { index: false, follow: false },
 }
 

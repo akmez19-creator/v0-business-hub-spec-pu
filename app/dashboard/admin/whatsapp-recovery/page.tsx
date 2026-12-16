@@ -4,7 +4,7 @@ import { requireWhatsAppInboxUser } from '@/lib/whatsapp/number-scope'
 import { WhatsAppCentral } from '@/components/admin/whatsapp-central'
 
 export const dynamic = 'force-dynamic'
-export const metadata = { title: 'WhatsApp connections | AKMEZ', robots: { index: false, follow: false } }
+export const metadata = { title: 'WhatsApp connections | Made by Moris', robots: { index: false, follow: false } }
 
 export default async function WhatsAppRecoveryPage() {
   const user = await requireWhatsAppInboxUser()
