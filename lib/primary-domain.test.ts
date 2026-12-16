@@ -14,15 +14,19 @@ test('move new visits and preserve the full path and query', () => {
   expect(deliveryMessage('Visit https://madebymoris.vercel.app/shop')).toContain('https://www.madebymoris.co/shop')
 })
 
-test('preserve active staff sessions and move signed-out bookmarks', () => {
-  expect(primaryPageUrl(legacy('/dashboard'))).toBeNull()
-  expect(primaryPageUrl(legacy('/dashboard/orders?day=1'), true)?.href).toBe('https://www.madebymoris.co/dashboard/orders?day=1')
-  expect(primaryPageUrl(legacy('/dashboard', { headers: { 'sec-fetch-dest': 'iframe' } }), true)).toBeNull()
+test('move dashboard visits with or without an existing session and keep account frames local', () => {
+  expect(primaryPageUrl(legacy('/dashboard'))?.href).toBe('https://www.madebymoris.co/dashboard')
+  expect(primaryPageUrl(legacy('/dashboard/inbox', { headers: { cookie: 'session=example', 'sec-fetch-dest': 'document' } }))?.href).toBe('https://www.madebymoris.co/dashboard/inbox')
+  expect(primaryPageUrl(legacy('/dashboard/orders', { method: 'POST' }))).toBeNull()
+  expect(primaryPageUrl(legacy('/dashboard', { headers: { rsc: '1' } }))).toBeNull()
+  expect(primaryPageUrl(new Request('https://www.madebymoris.co/dashboard'))).toBeNull()
+  expect(primaryPageUrl(legacy('/dashboard/orders?day=1'))?.href).toBe('https://www.madebymoris.co/dashboard/orders?day=1')
+  expect(primaryPageUrl(legacy('/dashboard', { headers: { 'sec-fetch-dest': 'iframe' } }))).toBeNull()
 })
 
 test('leave API, callbacks, writes, and client-side requests on their original host', () => {
   for (const path of ['/api/extension', '/api/webhooks/whatsapp', '/api/cron/inbox-reconcile', '/auth/callback?code=example', '/manifest.webmanifest', '//example.org']) {
-    expect(primaryPageUrl(legacy(path), true)).toBeNull()
+    expect(primaryPageUrl(legacy(path))).toBeNull()
   }
   expect(primaryPageUrl(legacy('/reply/example', { method: 'POST' }))).toBeNull()
   expect(primaryPageUrl(legacy('/shop', { headers: { rsc: '1' } }))).toBeNull()

@@ -35,6 +35,7 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
   const router = useRouter()
   const searchParams = useSearchParams()
   const effectiveRole = useEffectiveRole()
+  const marketing = ['marketing_agent', 'marketing_front_office', 'marketing_back_office'].includes(effectiveRole)
   const adminExperience = profile.role === 'admin' && effectiveRole === 'admin'
   const destinations = useMemo(() => adminExperience ? getAdminNavigationDestinations() : getNavigationDestinations(effectiveRole), [effectiveRole, adminExperience])
   const groups = adminExperience ? adminNavigationGroups : navigationGroups
@@ -138,7 +139,7 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
   }
 
   return (
-    <div data-admin-home={adminExperience && pathname === '/dashboard' || undefined} data-admin-experience={adminExperience || undefined} data-dashboard-shell data-width={saved.wide ? 'wide' : 'focus'} data-compact={compact ? 'true' : undefined} className={styles.shell}>
+    <div data-admin-home={adminExperience && pathname === '/dashboard' || undefined} data-admin-experience={adminExperience || undefined} data-dashboard-shell data-marketing={marketing || undefined} data-width={saved.wide ? 'wide' : 'focus'} data-compact={compact ? 'true' : undefined} className={styles.shell}>
       <div className={styles.ambient} aria-hidden="true" />
       <a className={styles.skipLink} href="#akmez-workspace-content">Skip to page content</a>
       <header className={styles.canopy}>
@@ -203,7 +204,7 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
       <span className={styles.srOnly} role="status">{open ? '' : notice}</span>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent ref={navigatorRef} className={styles.dialog} data-admin-menu={adminExperience || undefined} data-menu-overview={adminExperience && filter === 'all' && !normalizedQuery || undefined} showCloseButton={false} onOpenAutoFocus={event => { event.preventDefault(); searchRef.current?.focus() }} onCloseAutoFocus={event => { event.preventDefault(); const target = launcherRef.current; (target?.isConnected ? target : menuRef.current)?.focus() }}>
+        <DialogContent ref={navigatorRef} className={styles.dialog} data-marketing={marketing || undefined} data-admin-menu={adminExperience || undefined} data-menu-overview={adminExperience && filter === 'all' && !normalizedQuery || undefined} showCloseButton={false} onOpenAutoFocus={event => { event.preventDefault(); searchRef.current?.focus() }} onCloseAutoFocus={event => { event.preventDefault(); const target = launcherRef.current; (target?.isConnected ? target : menuRef.current)?.focus() }}>
           <div className={styles.dialogHeader}>
             <div><div className={styles.dialogEyebrow}><Compass aria-hidden="true" /> Made by Moris / NAVIGATOR</div><DialogTitle className={styles.dialogTitle}>{adminExperience ? 'Workspace menu' : 'Your next move, one step away.'}</DialogTitle><DialogDescription className={styles.dialogDescription}>Find a page, explore a workspace, or pin your everyday tools.</DialogDescription></div>
             <button type="button" className={styles.iconButton} onClick={() => setOpen(false)} aria-label="Close workspace menu"><X aria-hidden="true" /></button>
