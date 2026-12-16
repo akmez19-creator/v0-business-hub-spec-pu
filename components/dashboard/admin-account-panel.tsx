@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check, LockKeyhole, Pencil, Search, ShieldCheck, Smartphone, X } from 'lucide-react'
 import { ROLE_LABELS } from '@/lib/types'
-import type { PanelDirectory, PanelView } from '@/lib/admin-account-panel/types'
+import type { PanelDirectory, PanelView, PanelWorkspace } from '@/lib/admin-account-panel/types'
+import { ContractorDashboardContent } from '@/components/contractor/dashboard-content'
+import { RiderDashboardContent } from '@/components/rider/dashboard-content'
 import styles from './admin-account-panel.module.css'
 
 async function request<T>(method: string, body?: unknown, query = '', signal?: AbortSignal): Promise<T> {
@@ -25,6 +27,10 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [workspace, setWorkspace] = useState<PanelWorkspace | null>(null)
+  const [workspaceError, setWorkspaceError] = useState('')
+  const [section, setSection] = useState<'home' | 'account'>('home')
+  const [workspaceRetry, setWorkspaceRetry] = useState(0)
   const [view, setView] = useState<PanelView | null>(null)
   const [confirm, setConfirm] = useState(false)
   const [name, setName] = useState('')
@@ -34,6 +40,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const viewRef = useRef<PanelView | null>(null)
   const mounted = useRef(true)
   const expiryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hasWorkspace = view && ['rider', 'contractor'].includes(view.person.role)
   const isActions = view?.mode === 'actions'
 
   // No local/session storage: every mount and selection starts a new read-only view.
@@ -60,6 +67,16 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
     return () => { clearTimeout(timer); abort.abort() }
   }, [query, page])
 
+  useEffect(() => {
+    setWorkspace(null); setWorkspaceError('')
+    if (!view || !['rider', 'contractor'].includes(view.person.role)) return
+    const abort = new AbortController()
+    void request<PanelWorkspace>('GET', undefined, `?viewId=${encodeURIComponent(view.viewId)}`, abort.signal)
+      .then(data => { if (!abort.signal.aborted) setWorkspace(data) })
+      .catch(err => { if (!abort.signal.aborted) setWorkspaceError(err.message) })
+    return () => abort.abort()
+  }, [view?.viewId, view?.person.role, workspaceRetry])
+
   function apply(next: PanelView) {
     if (!mounted.current) {
       void request('DELETE', { viewId: next.viewId }).catch(() => {})
@@ -78,7 +95,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
 
   async function select(targetId: string) {
     if (busy) return
-    setBusy(true); setError(''); setNotice(''); setConfirm(false)
+    setBusy(true); setError(''); setNotice(''); setConfirm(false); setSection('home')
     try {
       const next = await request<PanelView>('POST', { targetId })
       apply(next)
@@ -92,6 +109,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
     setBusy(true); setError('')
     try {
       apply(await request<PanelView>('PATCH', { operation: 'mode', mode: nextMode, targetId: view.person.id, viewId: view.viewId }))
+      if (nextMode === 'actions') setSection('account')
       setNotice(nextMode === 'actions' ? 'Contact editing enabled for this account.' : 'Read-only mode restored.')
     } catch (err) {
       // Fail closed locally as well: never leave editing enabled after a failed mode transition.
@@ -130,15 +148,22 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
       <div className={styles.phoneBar}><span className={styles.brand}>m.</span><span>made by moris</span><ShieldCheck aria-hidden="true" /></div>
       {view ? <>
         <div className={styles.accountNav}><button onClick={back} disabled={busy}><ArrowLeft aria-hidden="true" />All accounts</button><span className={styles.mode} data-actions={isActions || undefined}>{isActions ? <Pencil aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}{isActions ? 'Actions enabled' : 'Read-only'}</span></div>
+        {hasWorkspace && <nav className={styles.tabs} aria-label="Selected account sections"><button aria-current={section === 'home' ? 'page' : undefined} onClick={() => setSection('home')}>Workspace</button><button aria-current={section === 'account' ? 'page' : undefined} onClick={() => setSection('account')}>Account details</button></nav>}
         <div className={styles.scroll}>
           <div className={styles.person}><span className={styles.avatar}>{(view.person.name || view.person.email).charAt(0).toUpperCase()}</span><h2 tabIndex={-1} ref={headingRef}>{view.person.name || 'Unnamed account'}</h2><p>{ROLE_LABELS[view.person.role] || view.person.role}</p><span className={styles.status}>{view.person.approved ? 'Approved' : 'Pending approval'}</span></div>
-          <section className={styles.card}><h3>Account details</h3><form onSubmit={save}>
+          {hasWorkspace && section === 'home' ? <div className={styles.workspace}>
+            {workspaceError ? <div className={styles.empty} role="alert"><p>{workspaceError}</p><button onClick={() => setWorkspaceRetry(value => value + 1)}>Retry</button></div>
+              : !workspace ? <p className={styles.empty} role="status">Loading workspace…</p>
+              : workspace.home ? workspace.kind === 'rider' ? <RiderDashboardContent {...workspace.home} embedded /> : <ContractorDashboardContent {...workspace.home} embedded />
+              : <p className={styles.empty}>This account has no linked role record.</p>}
+            <p className={styles.scope}>This home uses the same calculations as the person’s own dashboard. Delivery actions and other workspace pages are not connected yet.</p>
+          </div> : <section className={styles.card}><h3>Account details</h3><form onSubmit={save}>
             <label>Name<input value={name} onChange={e => setName(e.target.value)} readOnly={!isActions} disabled={busy} required maxLength={120} autoComplete="off" /></label>
             <label>Phone<input type="tel" value={phone} onChange={e => setPhone(e.target.value)} readOnly={!isActions} disabled={busy} maxLength={40} autoComplete="off" /></label>
             <label>Email<span className={styles.value}>{view.person.email}</span></label>
             {isActions && <button className={styles.primary} disabled={busy} type="submit"><Check aria-hidden="true" />{busy ? 'Please wait…' : 'Save contact details'}</button>}
-          </form></section>
-          <p className={styles.scope}>Account details only. The full user workspace is not connected to this panel yet.</p>
+          </form></section>}
+          {!hasWorkspace && <p className={styles.scope}>Account details only. This role’s workspace is not connected to this panel yet.</p>}
         </div>
         <footer className={styles.footer}>
           {confirm ? <div className={styles.confirm}><strong>Enable contact editing for {view.person.name || view.person.email}?</strong><p>Changes are made by your admin account. Switching people resets to read-only.</p><div><button disabled={busy} onClick={() => setConfirm(false)}>Cancel</button><button disabled={busy} className={styles.primary} onClick={() => mode('actions')}>{busy ? 'Enabling…' : 'Enable actions'}</button></div></div>

@@ -21,8 +21,6 @@ import {
 import { ProgressRing, XPBar } from '@/components/ui/gamification'
 
 interface RiderDashboardContentProps {
-  rider: any
-  profile: any
   stats: {
     todayTotal: number
     todayDelivered: number
@@ -45,17 +43,17 @@ interface RiderDashboardContentProps {
   level: number
   xp: number
   xpToNextLevel: number
+  embedded?: boolean
 }
 
 export function RiderDashboardContent({
-  rider,
-  profile,
   stats,
   stock,
   recentPayouts,
   level,
   xp,
   xpToNextLevel,
+  embedded = false,
 }: RiderDashboardContentProps) {
   const todayProgress = stats.todayTotal > 0 ? Math.round((stats.todayDelivered / stats.todayTotal) * 100) : 0
 
@@ -164,8 +162,8 @@ export function RiderDashboardContent({
         </div>
       </div>
 
-      {/* Quick Links */}
-      <div className="grid grid-cols-2 gap-3">
+      {/* Quick Links: account-panel snapshots cannot navigate into the admin login. */}
+      {!embedded && <div className="grid grid-cols-2 gap-3">
         <Link
           href="/dashboard/riders/map"
           className="glass-card rounded-xl p-4 flex items-center gap-3 active:scale-[0.98] transition-transform"
@@ -220,7 +218,7 @@ export function RiderDashboardContent({
             {stats.lifetimeDelivered} {stats.payMode === 'daily' ? 'days worked' : 'lifetime deliveries'}
           </p>
         </div>
-      </div>
+      </div>}
 
       {/* Recent Payouts */}
       {recentPayouts.length > 0 && (

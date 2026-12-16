@@ -1,0 +1,163 @@
+import { muToday, SYSTEM_LIVE_FROM } from '@/lib/business-date'
+import { loadDayPay } from '@/lib/rider-day-pay'
+import { isPayoutEligible } from '@/lib/types'
+import { muMonths, readPaidDeliveries } from '@/lib/paid-deliveries'
+import { isPendingReattempt } from '@/lib/reschedule-stock'
+import type { createClient } from '@/lib/supabase/server'
+
+/** Shared calculation for the rider's own home and the admin's selected-account view.
+ * The caller authorizes the profile before invoking this loader; it never changes authentication.
+ */
+export async function loadRiderHome(supabase: Awaited<ReturnType<typeof createClient>>, profile: { id: string; rider_id: string | null }) {
+  // Get rider record
+  let rider = null
+  const { data: riderByProfile } = await supabase
+    .from('riders')
+    .select('*')
+    .eq('profile_id', profile.id)
+    .single()
+
+  if (riderByProfile) {
+    rider = riderByProfile
+  } else if (profile.rider_id) {
+    const { data: riderById } = await supabase
+      .from('riders')
+      .select('*')
+      .eq('id', profile.rider_id)
+      .single()
+    rider = riderById
+  }
+
+  if (!rider) return null
+  // Payment settings - same client, same pattern as working earnings page
+  const { data: psRows } = await supabase
+    .from('rider_payment_settings')
+    .select('*')
+    .eq('rider_id', rider.id)
+    .order('effective_from', { ascending: false })
+    .limit(1)
+
+  const paymentSettings = psRows?.[0] || null
+  const isDaily = paymentSettings?.payment_type === 'daily'
+  const dailyRate = Number(paymentSettings?.daily_rate || 0)
+  const riderRate = isDaily ? dailyRate : Number(paymentSettings?.per_delivery_rate || 90)
+  const dayPay = isDaily ? await loadDayPay(rider.id, dailyRate) : null
+
+  // Date helpers
+  // Mauritius dates; the week runs from Monday (it started on Sunday before).
+  const today = muToday()
+  const { weekStart: weekStartStr, thisMonthStart: monthStartStr } = muMonths(today)
+
+  /**
+   * Groups by the day the order is DUE (`active_date`), falling back to
+   * `delivery_date` for the history queries that do not select it.
+   *
+   * Using `delivery_date` here once the caller filters on `active_date` would
+   * SPLIT one client into two: a client with an order rescheduled onto today
+   * plus a fresh order today has two different `delivery_date` values but is
+   * one stop, so the round count would over-report.
+   */
+  function countUniqueClients(
+    rows: { customer_name: string; contact_1: string; delivery_date: string; active_date?: string | null }[],
+  ) {
+    const seen = new Set<string>()
+    for (const r of rows) {
+      const day = r.active_date || r.delivery_date
+      seen.add(`${(r.customer_name || '').trim().toLowerCase()}|${(r.contact_1 || '').trim()}|${day}`)
+    }
+    return seen.size
+  }
+
+  // Today's deliveries (all statuses for progress) - same client
+  const { data: allTodayRows } = await supabase
+    .from('deliveries')
+    .select('customer_name, contact_1, delivery_date, active_date, status, sales_type, rescheduled_to')
+    .eq('rider_id', rider.id)
+    // The day it is TO BE delivered - see the note in riders/stock/page.tsx.
+    // Rescheduled orders were missing from the rider's own round count.
+    .eq('active_date', today)
+
+  const allToday = allTodayRows || []
+  const todayClientMap = new Map<string, { status: string; sales_type: string | null; reattempt: boolean }>()
+  for (const d of allToday) {
+    const key = `${(d.customer_name || '').trim().toLowerCase()}|${(d.contact_1 || '').trim()}`
+    if (!todayClientMap.has(key)) todayClientMap.set(key, {
+      status: d.status,
+      sales_type: d.sales_type,
+      reattempt: isPendingReattempt(d),
+    })
+  }
+  const todayEntries = Array.from(todayClientMap.values())
+  const todayTotal = todayClientMap.size
+  const todayDelivered = todayEntries.filter(e => e.status === 'delivered').length
+  const todayPayableDelivered = todayEntries.filter(e => e.status === 'delivered' && isPayoutEligible(e.sales_type)).length
+  // A rescheduled order carries the status of the day it FAILED, so reading
+  // status alone told the rider his round was already part-failed before he
+  // set off - and left those stops out of "Left" entirely. They are the work
+  // he still has to do today.
+  const todayLeft = todayEntries.filter(e => e.reattempt || ['pending', 'assigned', 'picked_up'].includes(e.status)).length
+  const todayFailed = todayEntries.filter(e => !e.reattempt && ['nwd', 'cms'].includes(e.status)).length
+
+  // Paid deliveries on the day DELIVERED, paged (lib/paid-deliveries.ts; owner
+  // 2 Dec: same rule as the TV wall and Finance). One read, every period from it.
+  const lifetimeRows = await readPaidDeliveries(supabase, { riderIds: [rider.id], from: SYSTEM_LIVE_FROM })
+  const allMonthRows = lifetimeRows.filter(r => r.delivery_date >= monthStartStr)
+  const weekRows = lifetimeRows.filter(r => r.delivery_date >= weekStartStr)
+
+  const weekDelivered = countUniqueClients(weekRows)
+  const monthDelivered = countUniqueClients(allMonthRows)
+  const lifetimeDelivered = countUniqueClients(lifetimeRows)
+
+  // Payouts received - same client
+  const { data: payoutsData } = await supabase
+    .from('payment_transactions')
+    .select('amount, created_at, description')
+    .eq('recipient_id', rider.id)
+    .eq('recipient_type', 'rider')
+    .eq('transaction_type', 'payout')
+    .order('created_at', { ascending: false })
+
+  const payouts = payoutsData || []
+  const totalPaidOut = payouts.reduce((s, p) => s + Number(p.amount || 0), 0)
+
+  // Stock - same client
+  const { data: stockRows } = await supabase
+    .from('rider_stock')
+    .select('*')
+    .eq('rider_id', rider.id)
+    .eq('stock_date', today)
+    .limit(1)
+
+  const todayStock = stockRows?.[0] || null
+
+  // Gamification
+  const level = Math.floor(lifetimeDelivered / 50) + 1
+  const xpInCurrentLevel = lifetimeDelivered % 50
+
+  return {
+    stats: {
+          todayTotal,
+          todayDelivered,
+          todayLeft,
+          todayFailed,
+          // Per-day rider: money and "del" counts are days worked x daily rate (+ adjustments).
+          todayEarnings: dayPay ? dayPay(today, today).amount : todayPayableDelivered * riderRate,
+          weekDelivered: dayPay ? dayPay(weekStartStr).days : weekDelivered,
+          weekEarnings: dayPay ? dayPay(weekStartStr).amount : weekDelivered * riderRate,
+          monthDelivered: dayPay ? dayPay(monthStartStr).days : monthDelivered,
+          monthEarnings: dayPay ? dayPay(monthStartStr).amount : monthDelivered * riderRate,
+          lifetimeDelivered: dayPay ? dayPay().days : lifetimeDelivered,
+          lifetimeEarnings: dayPay ? dayPay().amount : lifetimeDelivered * riderRate,
+          totalPaidOut,
+          balanceOwed: (dayPay ? dayPay().amount : lifetimeDelivered * riderRate) - totalPaidOut,
+          riderRate,
+          payMode: isDaily ? 'daily' as const : 'per_delivery' as const,
+    },
+    // Only fields used by the view cross the server/client boundary.
+    stock: todayStock ? { opening_stock: todayStock.opening_stock, closing_stock: todayStock.closing_stock } : null,
+    recentPayouts: payouts.slice(0, 5),
+    level, xp: xpInCurrentLevel, xpToNextLevel: 50,
+  }
+}
+
+export type RiderHomeData = NonNullable<Awaited<ReturnType<typeof loadRiderHome>>>

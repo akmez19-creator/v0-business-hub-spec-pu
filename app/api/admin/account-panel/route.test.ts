@@ -21,6 +21,8 @@ vi.mock('@/lib/supabase/server', () => ({
     } }
   },
 }))
+vi.mock('@/lib/rider-home', () => ({ loadRiderHome: vi.fn(async () => ({ stats: { todayTotal: 2 } })) }))
+import { loadRiderHome } from '@/lib/rider-home'
 import { DELETE, GET, PATCH, POST } from './route'
 const secret = 'unit-test-only-key'
 function req(method: string, body?: unknown, origin = 'https://example.test') {
@@ -107,6 +109,18 @@ describe('account panel authorization', () => {
     for (const body of [{ operation: 'contact', targetId: state.actorId }, { operation: 'delete', targetId: person.id }]) {
       expect((await PATCH(req('PATCH', { ...body, viewId: cap.viewId, name: 'New', phone: '' }))).status).toBe(400)
     }
+    expect(state.writes).not.toHaveBeenCalled()
+  })
+  it('loads the selected rider home only with a matching active capability', async () => {
+    const cap = view()
+    const request = req('GET')
+    request.nextUrl.searchParams.set('viewId', cap.viewId)
+    const result = await GET(request)
+    expect(result.status).toBe(200)
+    expect(await result.json()).toEqual({ kind: 'rider', home: { stats: { todayTotal: 2 } } })
+    expect(loadRiderHome).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: person.id }))
+    request.nextUrl.searchParams.set('viewId', 'stale')
+    expect((await GET(request)).status).toBe(409)
     expect(state.writes).not.toHaveBeenCalled()
   })
   it('closing the panel clears only the matching panel cookie, not the admin login', async () => {

@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { loadContractorHome } from '@/lib/contractor-home'
+import { loadRiderHome } from '@/lib/rider-home'
 import { cookies } from 'next/headers'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { issueCapability, isId, PANEL_COOKIE, PANEL_TTL_SECONDS, readCapability, sealCapability, type PanelCapability } from '@/lib/admin-account-panel/capability'
@@ -40,6 +42,25 @@ async function currentView(actorId: string, viewId: unknown) {
 export async function GET(request: NextRequest) {
   const auth = await authorize(request)
   if ('error' in auth) return auth.error
+  const viewId = request.nextUrl.searchParams.get('viewId')
+  if (viewId) {
+    const view = await currentView(auth.actorId, viewId)
+    if (!view) return response({ error: 'This panel session has ended. Open the account again.' }, 409)
+    const db = createAdminClient()
+    const { data: selected, error } = await db.from('profiles').select('id,role,rider_id,contractor_id').eq('id', view.targetId).single()
+    if (error || !selected) return response({ error: 'This account is unavailable.' }, 404)
+    if (!['rider', 'contractor'].includes(selected.role)) return response({ error: 'This role workspace is not connected yet.' }, 501)
+    try {
+      if (selected.role === 'contractor') {
+        const result = await loadContractorHome(db, selected)
+        return response({ kind: 'contractor', home: result?.content || null })
+      }
+      const home = await loadRiderHome(db, selected)
+      return response({ kind: 'rider', home })
+    } catch {
+      return response({ error: 'Could not load this account’s workspace. Please retry.' }, 503)
+    }
+  }
   const page = Number(request.nextUrl.searchParams.get('page') || 0)
   if (!Number.isInteger(page) || page < 0 || page > 10000) return response({ error: 'Invalid page.' }, 400)
   const q = (request.nextUrl.searchParams.get('q') || '').trim().slice(0, 100)
