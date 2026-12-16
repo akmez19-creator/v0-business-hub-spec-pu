@@ -24,8 +24,8 @@ type Preferences = { key: string; pins: string[]; wide: boolean; compactInbox: b
 const COMPACT_ROUTES = ['/dashboard/inbox']
 
 export function DashboardWorkspace({ profile, children }: { profile: Profile; children: React.ReactNode }) {
-  const effectiveRole = useEffectiveRole()
-  if (profile.role === 'admin' && effectiveRole === 'admin') {
+  // Account inspection stays beside the real admin workspace; legacy menu previews must not replace it.
+  if (profile.role === 'admin') {
     return <AdminAppWorkspace profile={profile}>{children}</AdminAppWorkspace>
   }
   return <LegacyDashboardWorkspace profile={profile}>{children}</LegacyDashboardWorkspace>
