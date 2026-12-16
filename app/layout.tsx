@@ -1,3 +1,4 @@
+import { legacyDashboardBootstrap } from '@/lib/primary-domain'
 import { phoneBootstrap } from '@/lib/admin-account-panel/bootstrap'
 import React from "react"
 import type { Metadata, Viewport } from 'next'
@@ -59,6 +60,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: legacyDashboardBootstrap }} />
         <script dangerouslySetInnerHTML={{ __html: phoneBootstrap }} />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

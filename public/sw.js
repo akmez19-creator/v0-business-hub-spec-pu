@@ -5,6 +5,8 @@ self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim(
 
 self.addEventListener('fetch', (event) => {
   if (event.request.mode !== 'navigate') return
+  // Let the browser follow cross-domain redirects directly on the former site.
+  if (['akmez.tech', 'www.akmez.tech', 'madebymoris.vercel.app'].includes(self.location.hostname)) return
   event.respondWith(
     fetch(event.request).catch(
       () =>
