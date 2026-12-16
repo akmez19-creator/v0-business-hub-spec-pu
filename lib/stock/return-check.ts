@@ -1,3 +1,4 @@
+import { productLabel } from '@/lib/product-label'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { returnMergeKey } from '@/lib/returns-merge'
 import { expectedReturnsLegacy } from '@/lib/stock/return-check-legacy'
@@ -124,7 +125,7 @@ export async function expectedReturns(db: SupabaseClient, riderId: string, day: 
     const soldThatDay = !(r.status === 'delivered' && r.active_date === day) && (soldNote.match(/AK-\d+/g) ?? []).some((code) => deliveredCodes.has(code))
     // The stamp sits on the order, whatever day it was made: a unit sold on the 13th was still on the van on the 10th-12th.
     if ((soldFromVan(r) && r.active_date === day) || soldThatDay) {
-      const k = productBase(String(r.list_product ?? r.products ?? ''))
+      const k = productBase(productLabel(r))
       consumed.set(k, (consumed.get(k) ?? 0) + (printed?.get(r.id as string) ?? Math.max(1, Number(r.qty) || 1)))
       continue
     }
@@ -169,7 +170,7 @@ export async function expectedReturns(db: SupabaseClient, riderId: string, day: 
     const wasOnVan = booked?.product || (onPaperName && productBase(onPaperName) !== productBase(String(r.products ?? '')) ? onPaperName : null)
     addedIds.add(r.id as string)
     const why = r.status === 'cms' ? 'CMS - client not reached' : r.status === 'delivered' ? `not delivered that day - delivered ${r.active_date}` : r.status === 'cancelled' ? 'cancelled after the round' : (r.active_date as string) > day ? `postponed to ${r.active_date}` : r.status === 'pending' || r.status === 'assigned' ? 'no result entered' : r.status
-    add((wasOnVan ?? r.list_product ?? r.products ?? '?').trim(), q, { orderCode: r.order_code, customer: r.customer_name, phone: r.contact_1, qty: q, status: r.status, why: wasOnVan ? `${why} - client wants ${String(r.products ?? 'another item')} next time, this unit comes back` : why })
+    add(wasOnVan ?? (productLabel(r) || '?'), q, { orderCode: r.order_code, customer: r.customer_name, phone: r.contact_1, qty: q, status: r.status, why: wasOnVan ? `${why} - client wants ${String(r.products ?? 'another item')} next time, this unit comes back` : why })
   }
   // ON THE PAPER, MOVED IN THE SYSTEM AFTERWARDS, NO RESULT THAT DAY (Ally's sealer: on Ouwais's sheet of 11 Nov,
   // re-assigned at 12:28 after the vans had left). It is no longer among this rider's orders of the day, so it is
@@ -187,12 +188,12 @@ export async function expectedReturns(db: SupabaseClient, riderId: string, day: 
       const q = printed.get(r.id as string)!
       // Sold from a van that SAME day = gone. A sale on a later day (Arshad's robot: on Tarik's sheet 10-12 Nov, re-routed
       // to Ouwais, whose van sold it on the 13th) leaves the unit on Tarik's van on the earlier days, as By day counts it.
-      if (soldFromVan(r) && r.active_date === day) { const k = productBase(String(r.list_product ?? r.products ?? '')); consumed.set(k, (consumed.get(k) ?? 0) + q); continue }
+      if (soldFromVan(r) && r.active_date === day) { const k = productBase(productLabel(r)); consumed.set(k, (consumed.get(k) ?? 0) + q); continue }
       addedIds.add(r.id as string)
       const where = r.status === 'cancelled' ? 'cancelled' : r.status === 'delivered' ? `delivered ${r.active_date}` : r.active_date !== day ? `moved to ${r.active_date}` : 'moved to another rider'
       // Named as the paper named it: the order may carry another item since (Allison: printed as a Make Up Pen on Tarik's
       // sheet of 11 Nov, changed to an Ice Cube Mold, delivered the 13th) - the unit on the van was the pen.
-      add(String(printedProduct.get(r.id as string) ?? r.list_product ?? r.products ?? '?').trim(), q, { orderCode: r.order_code, customer: r.customer_name, phone: r.contact_1, qty: q, status: 'moved', why: `on the printed sheet, ${where} afterwards - no result that day` })
+      add(printedProduct.get(r.id as string) ?? (productLabel(r) || '?'), q, { orderCode: r.order_code, customer: r.customer_name, phone: r.contact_1, qty: q, status: 'moved', why: `on the printed sheet, ${where} afterwards - no result that day` })
     }
   }
   for (const c of clientItems) add(c.product, c.qty, c.client)
@@ -211,7 +212,7 @@ export async function expectedReturns(db: SupabaseClient, riderId: string, day: 
         continue
       }
       const rest = printed.get(r.id as string)! - Math.max(1, Number(r.qty) || 1)
-      if (rest > 0) add(String(r.list_product ?? r.products ?? '?').trim(), rest, { orderCode: r.order_code, customer: r.customer_name, phone: r.contact_1, qty: rest, status: 'not_taken', why: `sheet ${printed.get(r.id as string)}, delivered ${Math.max(1, Number(r.qty) || 1)} - ${rest} not taken` })
+      if (rest > 0) add(productLabel(r) || '?', rest, { orderCode: r.order_code, customer: r.customer_name, phone: r.contact_1, qty: rest, status: 'not_taken', why: `sheet ${printed.get(r.id as string)}, delivered ${Math.max(1, Number(r.qty) || 1)} - ${rest} not taken` })
     }
   }
   // CARRIED UNITS THAT CAME BACK THAT EVENING: an order postponed on an EARLIER round whose unit stayed on the van for a
@@ -249,7 +250,7 @@ export async function expectedReturns(db: SupabaseClient, riderId: string, day: 
       if (backSinceLastRound(r.id as string)) continue
       if (/SOLD FROM VAN:|Sold from the van to|Taken from the van for/i.test((r.delivery_notes as string) ?? '')) continue
       const q = Math.max(1, Number(r.qty) || 1)
-      add(String(r.list_product ?? r.products ?? '?').trim(), q, { orderCode: r.order_code as string | null, customer: r.customer_name as string | null, phone: r.contact_1 as string | null, qty: q, status: 'carried', why: `carried on the van for ${r.active_date} - came back that evening` })
+      add(productLabel(r) || '?', q, { orderCode: r.order_code as string | null, customer: r.customer_name as string | null, phone: r.contact_1 as string | null, qty: q, status: 'carried', why: `carried on the van for ${r.active_date} - came back that evening` })
     }
   }
   // Hand-back lines of orders that LEFT this van that day (re-routed / reassigned): the order is on another rider
@@ -289,7 +290,7 @@ export async function expectedReturns(db: SupabaseClient, riderId: string, day: 
     for (const r of rows.values()) {
       if (r.status !== 'delivered' || r.active_date !== day || r.rider_id !== riderId || r.sales_type === 'refund') continue
       const note = (r.delivery_notes as string | null) ?? ''
-      const product = String(r.list_product ?? r.products ?? '').trim()
+      const product = productLabel(r)
       const dq = Math.max(1, Number(r.qty) || 1)
       const mark = /VAN SALE UNMATCHED (\d+)/.exec(note)
       if (mark) marked.set(productBase(product), (marked.get(productBase(product)) ?? 0) + Math.max(1, Number(mark[1]) || 1))
@@ -323,7 +324,7 @@ export async function expectedReturns(db: SupabaseClient, riderId: string, day: 
     // The sale row carries the catalogue name ("500G Waterproof Sealer"); the day's line may carry the LIST name
     // ("500G Waterproof Sealer - B1G1"). Match on the key first, then on the name without its list suffix.
     const base = (v: string) => returnMergeKey(v.replace(/\s*-\s*(b1g1|set of \d+|pack of \d+)\s*$/i, '').trim()) || v.trim().toLowerCase()
-    const key = returnMergeKey((r.list_product ?? r.products ?? '').trim()) || (r.products ?? '').toLowerCase()
+    const key = returnMergeKey(productLabel(r)) || (r.products ?? '').toLowerCase()
     const line = lines.get(key) ?? [...lines.values()].find((l) => base(l.product) === base(r.products ?? '')) ?? null
     if (!line) continue
     const drop = Math.min(n, line.expected)

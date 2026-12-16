@@ -1,5 +1,6 @@
 'use client'
 
+import { productLabel } from '@/lib/product-label'
 import { useMemo, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
@@ -47,7 +48,7 @@ const byRunOrder = (a: Order, b: Order) => compareRte(a.rte, b.rte) || (a.locali
 /** A-Z by customer name (the sheet's other reading order), ties by run order. */
 const byName = (a: Order, b: Order) => a.customer_name.localeCompare(b.customer_name, undefined, { sensitivity: 'base' }) || byRunOrder(a, b)
 /** By product (same product grouped), ties by name. */
-const byProduct = (a: Order, b: Order) => (a.list_product ?? a.products ?? '').localeCompare(b.list_product ?? b.products ?? '', undefined, { sensitivity: 'base' }) || byName(a, b)
+const byProduct = (a: Order, b: Order) => productLabel(a).localeCompare(productLabel(b), undefined, { sensitivity: 'base' }) || byName(a, b)
 /** By result: open first, then postponed, CMS, delivered - ties by name. */
 const resultRank = (o: Order) => (o.status === 'pending' || o.status === 'assigned' ? (o.rescheduled_to ? 1 : 0) : o.status === 'cms' || o.status === 'nwd' ? 2 : 3)
 const byResult = (a: Order, b: Order) => resultRank(a) - resultRank(b) || byName(a, b)
@@ -118,7 +119,7 @@ export function CloseRoundContent({ selectedDate, availableDates, today, riders,
   const terms = fold(q).split(/\s+/).filter(Boolean)
   const matches = (o: Order) => {
     if (!terms.length) return true
-    const hay = fold([o.customer_name, o.products, o.list_product, o.locality, o.contact_1, o.order_code, o.notes, o.delivery_notes, o.rte, riderName(o.rider_id), resultWords(o, selectedDate), String(o.amount)].join(' '))
+    const hay = fold([o.customer_name, o.products, productLabel(o), o.locality, o.contact_1, o.order_code, o.notes, o.delivery_notes, o.rte, riderName(o.rider_id), resultWords(o, selectedDate), String(o.amount)].join(' '))
     const phone = (o.contact_1 ?? '').replace(/\D/g, '').replace(/^230/, '')
     const phoneQuery = q.replace(/\D/g, '').replace(/^230/, '')
     if (/^[\d\s+-]+$/.test(q) && phoneQuery.length >= 3 && phone.includes(phoneQuery)) return true
@@ -213,7 +214,7 @@ export function CloseRoundContent({ selectedDate, availableDates, today, riders,
           <p className="font-semibold text-amber-500">Changed by the office after loading ({officeChanged.length})</p>
           <p className="text-[11px] text-muted-foreground">The client asked for another day or place while the order was on the van. The goods stay with the rider; nothing to deliver today for these.</p>
           <ul className="space-y-0.5">
-            {officeChanged.map((o) => <li key={o.id}>{o.customer_name} · {o.list_product ?? o.products} — <span className="text-amber-500">{o.rescheduled_to ? `moved to ${fmtDay(o.rescheduled_to)}` : 'moved'}</span>{o.reschedule_reason ? <span className="text-muted-foreground"> · {o.reschedule_reason.replace(/\s*\(amendment.*\)$/, '').replace(/\s*\(agent amendment.*\)$/, '')}</span> : null}</li>)}
+            {officeChanged.map((o) => <li key={o.id}>{o.customer_name} · {productLabel(o)} — <span className="text-amber-500">{o.rescheduled_to ? `moved to ${fmtDay(o.rescheduled_to)}` : 'moved'}</span>{o.reschedule_reason ? <span className="text-muted-foreground"> · {o.reschedule_reason.replace(/\s*\(amendment.*\)$/, '').replace(/\s*\(agent amendment.*\)$/, '')}</span> : null}</li>)}
           </ul>
         </div>
       )}
@@ -239,7 +240,7 @@ export function CloseRoundContent({ selectedDate, availableDates, today, riders,
                     <span className="w-6 shrink-0 pt-0.5 text-right tabular-nums text-muted-foreground">{n}</span>
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate font-medium">{o.customer_name}</span>
-                      <span className="truncate text-muted-foreground">{o.qty > 1 ? `${o.qty} × ` : ''}{o.list_product ?? o.products}</span>
+                      <span className="truncate text-muted-foreground">{o.qty > 1 ? `${o.qty} × ` : ''}{productLabel(o)}</span>
                       <span className="truncate text-[11px] text-muted-foreground">{[o.locality, o.order_code, riders.length > 1 ? riderName(o.rider_id) : null].filter(Boolean).join(' · ')}</span>
                     </span>
                     <span className="flex shrink-0 flex-col items-end gap-0.5">
@@ -376,7 +377,7 @@ function OrderRow({ order: o, products, localities, riderName, today, roundDate,
         <div className="min-w-0">
           <p className="font-medium text-sm truncate">{o.rte && <span className="mr-1.5 rounded bg-muted px-1 py-0.5 text-[10px] font-mono text-muted-foreground">{o.rte}</span>}{o.customer_name}{sameClient > 1 && <span className="ml-1 rounded bg-sky-500/15 px-1 py-0.5 text-[10px] font-medium text-sky-500">same client · {sameClient} items</span>} <span className="text-muted-foreground font-normal">· {o.locality}</span></p>
           <DeliveryAddress order={o} />
-          <p className="text-xs text-muted-foreground truncate">{o.qty > 1 ? `${o.qty} × ` : ''}{o.list_product ?? o.products} · {fmtRs(o.amount)}{o.sales_type && o.sales_type !== 'sale' ? ` · ${o.sales_type.replace('_', '-')}` : ''}</p>
+          <p className="text-xs text-muted-foreground truncate">{o.qty > 1 ? `${o.qty} × ` : ''}{productLabel(o)} · {fmtRs(o.amount)}{o.sales_type && o.sales_type !== 'sale' ? ` · ${o.sales_type.replace('_', '-')}` : ''}</p>
           {o.notes && <p className="text-[11px] text-muted-foreground/80 truncate">{o.notes}</p>}
         </div>
         <div className="text-right shrink-0">

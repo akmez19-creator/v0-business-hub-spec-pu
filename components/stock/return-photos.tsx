@@ -7,6 +7,9 @@ import { BoxCount } from './box-count'
 import { expectedReturnsBetween, SHEET_BASELINE_FROM } from '@/lib/stock/return-check'
 import { computeSheetLedger } from '@/lib/stock/day-ledger'
 import { muToday } from '@/lib/business-date'
+import { productTextCandidates } from '@/lib/orders/order-lines'
+import { stockPhotoLookup } from '@/lib/stock/product-photo'
+import { fetchAll } from '@/lib/supabase/fetch-all'
 
 /**
  * RETURN PHOTOS BY RIDER AND DAY (owner, 9 Nov): the picture of the boxes a rider sends ("Ouwais 07/11") sits next
@@ -32,10 +35,11 @@ export async function ReturnPhotos({ riderIds, day, days, dayHref, canDelete = f
   // earlier day)") shows the picture of its product.
   const plain = (name: string) => name.replace(/ \((carried over from an earlier day|client's own item - keep apart)\)$/, '')
   const allLines = [...expectedByPhoto.values()].flat()
-  const productNames = [...new Set(allLines.map((l) => plain(l.product)))]
-  const { data: productRows } = productNames.length ? await db.from('products').select('name, image_url').in('name', productNames) : { data: [] }
-  const imageByName = new Map((productRows ?? []).map((r) => [r.name as string, (r.image_url as string | null) ?? null]))
-  const images: Record<string, string | null> = Object.fromEntries(allLines.map((l) => [l.product, imageByName.get(plain(l.product)) ?? null]))
+  const productNames = [...new Set(allLines.flatMap((l) => productTextCandidates(plain(l.product))))]
+  const productRows = productNames.length ? await fetchAll((from, to) => db.from('products')
+    .select('id, name, image_url').in('name', productNames).order('id').range(from, to)).catch(() => []) : []
+  const photoFor = stockPhotoLookup(productRows)
+  const images: Record<string, string | null> = Object.fromEntries(allLines.map((l) => [l.product, photoFor(plain(l.product))]))
   // THE SAME SHEET AS "BY DAY" (owner, 12 Nov: "need to be the same"): what By day calls Left for this rider, and the
   // units the paper carried that never left the store, so the list can say how the two figures meet.
   const photoRiders = [...byRider.keys()]

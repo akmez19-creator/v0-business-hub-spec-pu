@@ -1,3 +1,5 @@
+import { Suspense } from 'react'
+import { OpeningProductCheck } from '@/components/stock/opening-product-check'
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { muToday } from '@/lib/business-date'
@@ -30,10 +32,16 @@ export default async function OpeningStockPage({ searchParams }: { searchParams:
       fetchAll((from, to) => db.from('deliveries').select(OPENING_STOCK_COLUMNS).eq('active_date', date).in('status', LOADED_STATUSES).or('sales_type.is.null,sales_type.neq.refund').order('contractor_id').order('id').range(from, to)),
       fetchAll((from, to) => db.from('deliveries').select(OPENING_STOCK_COLUMNS).eq('no_stock', true).like('reschedule_reason', rolledNoStockFor(date)).in('status', ['pending', 'assigned']).or('sales_type.is.null,sales_type.neq.refund').order('id').range(from, to)),
     ])
+    const rows = liveOpeningRows(due, rolled, date)
     return (
       <div className="mx-auto flex max-w-5xl flex-col gap-3 px-3">
         <RoundCallSummary db={db} date={date} canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />
-        <OpeningStockMatrix date={date} basePath="/dashboard/storekeeper/opening-stock" rows={liveOpeningRows(due, rolled, date)} />
+        {(profile.role === 'admin' || profile.approved === true) && (
+          <Suspense fallback={null}>
+            <OpeningProductCheck rows={rows} date={date} db={db} />
+          </Suspense>
+        )}
+        <OpeningStockMatrix date={date} basePath="/dashboard/storekeeper/opening-stock" rows={rows} />
       </div>
     )
   }

@@ -6,7 +6,7 @@ import { mergeStops, sameStopSet, standardStops, stopKey } from '@/lib/route-ord
 import { fetchAll } from '@/lib/supabase/fetch-all'
 import { verifiedAddress, type DeliveryAddressFields } from '@/lib/delivery-address'
 import { routeBrief, suggestRoute } from '@/lib/openai-route'
-import { guessRoute, RouteGuessError } from '@/lib/guess-route'
+import { distanceDraft, guessRoute, RouteGuessError } from '@/lib/guess-route'
 import { canDispatchOrder, ROUND_ASSIGNABLE_STATUSES, ROUND_DISPATCH_FIELDS, type RoundDispatchOrder } from '@/lib/stock/live-opening-rows'
 
 export const maxDuration = 30
@@ -170,6 +170,9 @@ export async function POST(request: Request) {
 
   if (guessing) {
     try {
+      if (!process.env.OPENROUTESERVICE_API_KEY?.trim()) {
+        return NextResponse.json(distanceDraft(standard), { headers: { 'Cache-Control': 'no-store' } })
+      }
       const stops = await guessRoute(standard, process.env.OPENROUTESERVICE_API_KEY)
       return NextResponse.json({ stops }, { headers: { 'Cache-Control': 'no-store' } })
     } catch (error) {

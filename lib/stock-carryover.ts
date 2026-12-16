@@ -12,6 +12,7 @@
  * the same panel renders it for the rider, the contractor and the storekeeper,
  * so the three screens cannot disagree.
  */
+import { productLabel } from './product-label'
 import { returnMergeKey, pickDisplayLabel } from './returns-merge'
 
 /** A unit (or several) the rider physically still has from an earlier round. */
@@ -93,7 +94,7 @@ export function buildCarryover(held: HeldRow[], needs: NeedRow[], targetDate: st
     if (!map.has(key)) map.set(key, { labels: [], held: { cms: 0, nwd: 0, postponed: 0, leftover: 0, client_item: 0 }, needed: 0, heldRows: [], needRows: [], delivered: 0, deliveredRows: [], receivedRows: [] })
     const s = map.get(key)!
     // Prefer the list wording (offer + pack size): that is how the storekeeper and riders name the goods.
-    s.labels.push(((label || product) || '').trim())
+    s.labels.push(productLabel({ products: product, list_product: label }))
     return s
   }
 

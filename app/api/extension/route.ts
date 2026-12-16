@@ -1,5 +1,5 @@
 import { customerReplyUrl } from '@/lib/customer-brand'
-import { listNamesFor } from '@/lib/list-labels'
+import { productFieldsFor, productFieldsForRows } from '@/lib/orders/product-identity'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
@@ -575,8 +575,10 @@ export async function POST(request: NextRequest) {
 
     // List name ("... - B1G1", "... - Set of 3") stamped at booking, same as the AD list does.
     {
-      const names = await listNamesFor(writeClient, (rows as { products: string | null }[]).map((r) => r.products))
-      for (const r of rows as { products: string | null; list_product?: string | null }[]) { const ln = names.get((r.products ?? '').trim()); if (ln) r.list_product = ln }
+      const fields = await productFieldsForRows(writeClient, rows.map((row, i) => ({
+        products: row.products, productId: splitPerProduct ? validLines[i].productId : undefined,
+      })))
+      rows.forEach((row, i) => Object.assign(row, fields[i]))
     }
     let pinFields: { client_lat: number; client_lng: number; location_source: string } | undefined
     const scope = body.whatsappOrderContext
@@ -688,7 +690,7 @@ export async function PATCH(request: NextRequest) {
 
     const { data: existing } = await admin
       .from('deliveries')
-      .select('id, created_by, status')
+      .select('id, created_by, status, products')
       .eq('id', id)
       .single()
 
@@ -718,7 +720,9 @@ export async function PATCH(request: NextRequest) {
     if (region) updates.locality = region
     if (isDate(body.deliveryDate)) updates.delivery_date = body.deliveryDate
     const products = str(body.products, 500)
-    if (products) updates.products = products
+    if (products && products !== existing.products) {
+      Object.assign(updates, { products }, await productFieldsFor(admin, products))
+    }
     const qty = num(body.qty)
     if (qty !== undefined) updates.qty = qty
     const amount = num(body.amount)

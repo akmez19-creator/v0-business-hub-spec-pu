@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { guessRoute, RouteGuessError } from './guess-route'
+import { distanceDraft, guessRoute, RouteGuessError } from './guess-route'
 
 const stops = ['pailles', 'terre rouge', 'tranquebar']
 const upstream = (jobs: number[], unassigned: number[] = []) => Response.json({ code: 0, unassigned, routes: [{ vehicle: 1, steps: [{ type: 'start' }, ...jobs.map((id) => ({ type: 'job', id })), { type: 'end' }] }] })
@@ -38,4 +38,11 @@ test('rejects missing, duplicate, extra, and unassigned stops', async () => {
 
 test('leaves the manual route available when the free limit is reached', async () => {
   await assert.rejects(guessRoute(stops, 'key', async () => new Response(null, { status: 429 })), (error) => error instanceof RouteGuessError && error.status === 429)
+})
+
+test('local suggestion starts close to La Marie and retains unmapped neighbours', () => {
+  assert.deepEqual(distanceDraft(['terre rouge', 'pailles', 'unknown', 'la marie']), {
+    source: 'distance', missing: 1, stops: ['la marie', 'pailles', 'unknown', 'terre rouge'],
+  })
+  assert.throws(() => distanceDraft(['unknown', 'pailles']), /Too few mapped/)
 })

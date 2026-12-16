@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
+import { productFieldsFor } from '@/lib/orders/product-identity'
 import { recordAgentActivity } from '@/lib/agent-activity'
 
 export interface AgentClientResult {
@@ -279,6 +280,10 @@ export async function updateOrderAsAgent(
 
   if (logRows.length === 0) return { ok: true, changed: 0 }
 
+  if ('products' in updates) {
+    if (updates.products !== null && typeof updates.products !== 'string') return { error: 'Invalid product name' }
+    Object.assign(updates, await productFieldsFor(db, updates.products))
+  }
   updates.updated_at = new Date().toISOString()
 
   // A new address or day means a new region owner. Without this the order kept
@@ -421,7 +426,7 @@ export async function setFreeItemAsAgent(
     if (existing.products === label) return { ok: true, changed: 0 }
     const { error } = await db
       .from('deliveries')
-      .update({ products: label, product_id: variant.product_id, updated_at: new Date().toISOString() })
+      .update({ products: label, list_product: label, product_id: variant.product_id, updated_at: new Date().toISOString() })
       .eq('id', existing.id)
     if (error) return { error: error.message }
     await db.from('delivery_change_log').insert([{
@@ -443,6 +448,7 @@ export async function setFreeItemAsAgent(
     ad_id: parent.ad_id,
     medium: parent.medium,
     products: label,
+    list_product: label,
     product_id: variant.product_id,
     // One free unit per paid unit - mirrors the extension. A parent of qty 2
     // gives 2 free, not 1.

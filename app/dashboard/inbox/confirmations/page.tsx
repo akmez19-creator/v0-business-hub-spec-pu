@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { exactProductId } from '@/lib/orders/product-identity'
 import { mauritiusNow } from '@/lib/business-date'
 import { priceFor, upcomingDeliveryDates, type Holiday, type QuickOrderProduct } from '@/lib/orders/quick-order'
 import { hhmm, windowLabel } from '@/lib/time-windows'
@@ -59,7 +60,7 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
   const [callResults, { data: locs }, { data: products }, { data: settings }, { data: creators }, { data: catalogueRows }] = await Promise.all([
     Promise.all(Array.from({ length: Math.ceil(ids.length / 200) }, (_, i) => db.from('order_confirmation_calls').select('delivery_id, outcome, attempts, retry_at, called_at, called_by_name, receipt_name, pin_requested, note, result_reason, no_answer_history').in('delivery_id', ids.slice(i * 200, (i + 1) * 200)))),
     localityNames.length ? db.from('localities').select('id, name').in('name', localityNames) : Promise.resolve({ data: [] }),
-    productIds.length ? db.from('products').select('id, name, price, bundle_prices, is_b1g1, has_variants').in('id', productIds) : Promise.resolve({ data: [] }),
+    productIds.length ? db.from('products').select('id, name, price, bundle_prices, is_b1g1, has_variants, product_variants(attribute_value)').in('id', productIds) : Promise.resolve({ data: [] }),
     db.from('extension_settings').select('page_mappings, holidays, cutoff_time, delivery_day_scheme, pinned_delivery_date').eq('id', 1).maybeSingle(),
     creatorIds.length ? db.from('profiles').select('id, name').in('id', creatorIds) : Promise.resolve({ data: [] }),
     db.from('products').select('id, name, price, bundle_prices, is_b1g1, has_variants, sold_out').eq('is_active', true).order('name'),
@@ -87,7 +88,9 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
   } satisfies ConfirmCallRecord]))
 
   const rows: ConfirmOrder[] = (orders ?? []).map((o) => {
-    const product = o.product_id ? productById.get(o.product_id as string) ?? null : null
+    // Historical edits may have changed the ordered text without its catalogue ID.
+    const linked = o.product_id ? productById.get(o.product_id as string) : null
+    const product = linked && exactProductId(o.products ?? '', [linked]) ? linked : null
     const qty = Math.max(1, Number(o.qty) || 1)
     const amount = Number(o.amount) || 0
     // One more unit, priced with the catalogue's own bundle tiers - the offer the agent can make on the call.
@@ -102,7 +105,7 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
       phone: (o.contact_1 as string | null) ?? '',
       phone2: (o.contact_2 as string | null) ?? '',
       product: (o.products as string | null) ?? '',
-      productId: (o.product_id as string | null) ?? null,
+      productId: product?.id ?? null,
       itemLocked: !!o.stock_out || o.payment_status === 'paid' || o.payment_method === 'already_paid',
       qty,
       amount,

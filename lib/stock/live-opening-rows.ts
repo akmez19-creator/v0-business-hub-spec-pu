@@ -5,7 +5,7 @@ import type { LiveOpeningRow } from './opening-stock'
 
 export const ROUND_ASSIGNABLE_STATUSES = ['pending', 'assigned'] as const
 export const ROUND_DISPATCH_FIELDS = `status, sales_type, no_stock, ${ROUND_CALL_FIELDS}` as const
-export const OPENING_STOCK_COLUMNS = `id, products, list_product, qty, rider_id, stock_out, stock_out_at, replacement_from_van, reschedule_stock_mode, van_qty, delivery_date, rescheduled_to, riders(name), ${ROUND_DISPATCH_FIELDS}` as const
+export const OPENING_STOCK_COLUMNS = `id, products, product_id, list_product, qty, rider_id, stock_out, stock_out_at, replacement_from_van, reschedule_stock_mode, van_qty, delivery_date, rescheduled_to, riders(name), ${ROUND_DISPATCH_FIELDS}` as const
 export const rolledNoStockFor = (date: string) => `Not loaded on ${date} (no stock at store)%`
 
 type RoundLoadOrder = RoundCallOrder & RescheduleStockRow
@@ -30,7 +30,7 @@ export function canDispatchOrder(order: RoundDispatchOrder): boolean {
 }
 
 type LoadOrder = RoundDispatchOrder & {
-  id: string; products: string | null; list_product: string | null; qty: number | null
+  id: string; product_id?: string | null; products: string | null; list_product: string | null; qty: number | null
   rider_id: string | null; riders: unknown; no_stock: boolean | null
   van_qty: number | null; replacement_from_van: boolean | null
 }
@@ -56,6 +56,7 @@ export function liveOpeningRows(due: LoadOrder[], rolled: LoadOrder[], liveDate?
     const qty = Math.max(1, Number(order.qty) || 1)
     const rider = (Array.isArray(order.riders) ? order.riders[0] : order.riders) as { name?: string } | null
     return {
+      productId: order.product_id, listName: order.list_product, issued: !!(liveDate && hasRoundIssue(order, liveDate)),
       product: order.products ?? '', label: labelOf(order.products), qty,
       rider: rider?.name ?? null, riderId: order.rider_id,
       noStock: order.no_stock === true, vanQty: Math.max(0, Math.min(qty, Number(order.van_qty ?? (order.replacement_from_van ? qty : 0)))),
