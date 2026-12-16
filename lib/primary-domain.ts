@@ -21,3 +21,14 @@ export function primaryPageUrl(request: Request): URL | null {
   target.search = url.search
   return target
 }
+
+// A previously installed service worker may deliver the old host's HTML.
+// Run once on document load, never inside the admin account phone.
+export const legacyDashboardBootstrap = `(() => {
+  if (window.top !== window || !${JSON.stringify([...previousHosts])}.includes(location.hostname)) return
+  const url = new URL(location.href)
+  if (!['dashboard', 'supplier'].includes(url.pathname.split('/')[1])) return
+  url.host = '${new URL(PRIMARY_ORIGIN).host}'
+  url.protocol = 'https:'
+  location.replace(url.href)
+})()`
