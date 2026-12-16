@@ -13,6 +13,7 @@ import { SwitchAccountMenuItem } from './switch-account'
 import { adminModules, adminTvDestinations, findAdminDestination, getAdminNavigationDestinations } from './admin-navigation-model'
 import { AdminModuleBrowser, AdminModuleHome } from './admin-module-home'
 import styles from './admin-app-workspace.module.css'
+import { AdminHomeLink } from './admin-home-link'
 
 const pages = getAdminNavigationDestinations()
 const defaultPins = ['/dashboard/inbox', '/dashboard/deliveries', '/dashboard/deliveries/inventory', '/dashboard/deliveries/collections']
@@ -103,12 +104,12 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
   return <div className={styles.app} data-dashboard-shell data-admin-experience data-admin-home={isHome || undefined}>
     <a href="#akmez-workspace-content" className={styles.skip}>Skip to page content</a>
     <aside className={styles.sidebar} aria-label="Admin navigation">
-      <Link href="/dashboard" prefetch={false} className={styles.brand} aria-label="Made By Moris home"><span className={styles.mark}>m.</span><span><strong>made by moris</strong><small>BUSINESS WORKSPACE</small></span></Link>
+      <AdminHomeLink className={styles.brand} aria-label="Made By Moris home"><span className={styles.mark}>m.</span><span><strong>made by moris</strong><small>BUSINESS WORKSPACE</small></span></AdminHomeLink>
       <div className={styles.workspaceTag}><span>M</span><div><strong>My business</strong><small>Administrator</small></div><span className={styles.adminTag}>ADMIN</span></div>
       <nav className={styles.navigation} aria-label="Business modules">
-        <Link href="/dashboard" prefetch={false} aria-current={isHome && !activeModule ? 'page' : undefined}><Home aria-hidden="true" /><span>Home</span></Link>
+        <AdminHomeLink aria-current={isHome && !activeModule ? 'page' : undefined}><Home aria-hidden="true" /><span>Home</span></AdminHomeLink>
         <span className={styles.navLabel}>WORKSPACE</span>
-        {adminModules.map(module => <Link key={module.id} href={`/dashboard?module=${module.id}`} prefetch={false} aria-current={activeModule?.id === module.id ? 'page' : undefined}><module.icon aria-hidden="true" /><span>{module.label}</span>{activeModule?.id === module.id && <span className={styles.activeDot} />}</Link>)}
+        {adminModules.map(module => <AdminHomeLink key={module.id} moduleId={module.id} aria-current={activeModule?.id === module.id ? 'page' : undefined}><module.icon aria-hidden="true" /><span>{module.label}</span>{activeModule?.id === module.id && <span className={styles.activeDot} />}</AdminHomeLink>)}
         <span className={styles.navLabel}>TV DISPLAYS</span>
         {adminTvDestinations.map(page => <Link key={page.href} href={page.href} prefetch={false} aria-current={current?.href === page.href ? 'page' : undefined}><page.icon aria-hidden="true" /><span>{page.label}</span><ArrowUpRight aria-hidden="true" /></Link>)}
       </nav>
@@ -117,7 +118,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
     </aside>
 
     <header className={styles.topbar}>
-      <Link href="/dashboard" prefetch={false} className={styles.mobileBrand} aria-label="Made By Moris home"><span className={styles.mark}>m.</span><strong>made by moris</strong></Link>
+      <AdminHomeLink className={styles.mobileBrand} aria-label="Made By Moris home"><span className={styles.mark}>m.</span><strong>made by moris</strong></AdminHomeLink>
       <div className={styles.breadcrumb}><span>{activeModule && !isHome ? activeModule.label : 'Workspace'}</span><ChevronRight aria-hidden="true" /><strong>{currentTitle}</strong></div>
       <button className={styles.searchButton} onClick={event => openMenu('search', event.currentTarget)} aria-label="Search all workspace pages"><Search aria-hidden="true" /><span>Search anything…</span><kbd>⌘ K</kbd></button>
       <div className={styles.accountActions}>
@@ -142,7 +143,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
     </main>
 
     <nav className={styles.bottomNav} aria-label="Mobile navigation">
-      <Link href="/dashboard" prefetch={false} aria-current={isHome && !activeModule ? 'page' : undefined}><Home aria-hidden="true" /><span>Home</span></Link>
+      <AdminHomeLink aria-current={isHome && !activeModule ? 'page' : undefined}><Home aria-hidden="true" /><span>Home</span></AdminHomeLink>
       <button onClick={event => openMenu('modules', event.currentTarget)} aria-haspopup="dialog" aria-expanded={menu === 'modules'} data-active={Boolean(activeModule) || undefined}><Grid2X2 aria-hidden="true" /><span>Modules</span></button>
       <Link href="/dashboard/deliveries/tv" prefetch={false}><Truck aria-hidden="true" /><span>Operations TV</span></Link>
       <Link href="/dashboard/ads?view=tv" prefetch={false}><Tv aria-hidden="true" /><span>Sales TV</span></Link>
