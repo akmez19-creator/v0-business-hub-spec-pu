@@ -46,7 +46,7 @@ export async function GET(request: NextRequest) {
   const q = (request.nextUrl.searchParams.get('q') || '').trim().slice(0, 100)
   // No PostgREST filter syntax from the user. Only letters, numbers, spaces, @, dot and hyphen.
   const search = q.replace(/[^\p{L}\p{N}\s@.\-]/gu, ' ').trim()
-  let query = createAdminClient().from('profiles').select(FIELDS).order('name', { ascending: true, nullsFirst: false }).order('id')
+  let query = createAdminClient().from('profiles').select('id,name,email,role,approved').order('name', { ascending: true, nullsFirst: false }).order('id')
   if (search) query = query.or(`name.ilike.%${search}%,email.ilike.%${search}%`)
   const { data, error } = await query.range(page * 40, page * 40 + 40)
   if (error) return response({ error: 'Could not load accounts.' }, 503)

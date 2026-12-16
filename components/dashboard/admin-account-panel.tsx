@@ -1,12 +1,22 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowLeft, Check, LockKeyhole, Pencil, Search, ShieldCheck, Smartphone, X } from 'lucide-react'
-import { ROLE_LABELS } from '@/lib/types'
-import type { PanelDirectory, PanelView } from '@/lib/admin-account-panel/types'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowLeft, Bike, Boxes, BriefcaseBusiness, Building2, Check, ChevronRight, Headset,
+  Laptop, LockKeyhole, Megaphone, Pencil, Search, ShieldCheck, Smartphone, Truck, X, type LucideIcon,
+} from 'lucide-react'
+import { ROLE_LABELS, type UserRole } from '@/lib/types'
+import { findAccounts, groupAccounts, groupLabels, readDirectory } from '@/lib/admin-account-panel/directory'
+import type { DirectoryPerson, PanelDirectory, PanelView } from '@/lib/admin-account-panel/types'
 import { FRAME_PARAM, landingPage } from '@/lib/admin-account-panel/policy'
 import { PHONE_WIDTH, PHONE_HEIGHT, phoneScale } from '@/lib/admin-account-panel/viewport'
 import styles from './admin-account-panel.module.css'
+
+const roleIcons: Record<UserRole, LucideIcon> = {
+  rider: Bike, storekeeper: Boxes, contractor: Building2, supplier: Truck,
+  marketing_agent: Megaphone, marketing_front_office: Headset, marketing_back_office: Laptop,
+  manager: BriefcaseBusiness, admin: ShieldCheck,
+}
 
 async function request<T>(method: string, body?: unknown, query = '', signal?: AbortSignal): Promise<T> {
   const result = await fetch(`/api/admin/account-panel${query}`, {
@@ -21,8 +31,13 @@ async function request<T>(method: string, body?: unknown, query = '', signal?: A
 
 export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState(0)
-  const [directory, setDirectory] = useState<PanelDirectory>({ people: [], hasMore: false })
+  const [role, setRole] = useState<UserRole | null>(null)
+  const [directory, setDirectory] = useState<DirectoryPerson[]>([])
+  const [retry, setRetry] = useState(0)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const groups = useMemo(() => groupAccounts(directory), [directory])
+  const filtered = useMemo(() => findAccounts(directory, role, query), [directory, role, query])
+  const showGroups = !role && !query.trim()
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -38,7 +53,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const [confirm, setConfirm] = useState(false)
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
-  const searchRef = useRef<HTMLInputElement>(null)
+  const pickerHeading = useRef<HTMLHeadingElement>(null)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const viewRef = useRef<PanelView | null>(null)
   const mounted = useRef(true)
@@ -65,7 +80,6 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   // No local/session storage: every mount and selection starts a new read-only view.
   useEffect(() => {
     mounted.current = true
-    searchRef.current?.focus()
     return () => {
       mounted.current = false
       if (expiryRef.current) clearTimeout(expiryRef.current)
@@ -74,18 +88,34 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
     }
   }, [])
 
+  // Focus a non-editable landmark on open, back and expiry. Tapping the
+  // search box is the only way the picker should request the touch keyboard.
+  useLayoutEffect(() => {
+    if (isDirectory) pickerHeading.current?.focus({ preventScroll: true })
+  }, [isDirectory, role])
+
   useEffect(() => {
     if (!isDirectory) return
     const abort = new AbortController()
-    const timer = setTimeout(() => {
-      setLoading(true)
-      void request<PanelDirectory>('GET', undefined, `?q=${encodeURIComponent(query)}&page=${page}`, abort.signal)
-        .then(data => { if (!abort.signal.aborted) { setDirectory(data); setError('') } })
-        .catch(err => { if (!abort.signal.aborted) { setDirectory({ people: [], hasMore: false }); setError(err.message) } })
-        .finally(() => { if (!abort.signal.aborted) setLoading(false) })
-    }, query ? 250 : 0)
-    return () => { clearTimeout(timer); abort.abort() }
-  }, [query, page, isDirectory])
+    setLoading(true)
+    setLoadFailed(false)
+    void readDirectory(page => request<PanelDirectory>('GET', undefined, '?page=' + page, abort.signal))
+      .then(people => {
+        if (!abort.signal.aborted) setDirectory(people)
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) { setDirectory([]); setLoadFailed(true) }
+      })
+      .finally(() => { if (!abort.signal.aborted) setLoading(false) })
+    return () => abort.abort()
+  }, [isDirectory, retry])
+
+  function chooseRole(next: UserRole | null) {
+    setRole(next)
+    setQuery('')
+    setError('')
+    setNotice('')
+  }
 
   useEffect(() => {
     if (!view) return
@@ -124,7 +154,6 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
     expiryRef.current = setTimeout(() => {
       viewRef.current = null; setView(null); setConfirm(false)
       setNotice('Session expired. Select the account again to continue in read-only mode.')
-      searchRef.current?.focus()
     }, Math.max(0, next.expiresAt - Date.now()))
   }
 
@@ -174,13 +203,12 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
       catch { setError('Could not close the previous session. Select an account to start a new read-only session.') }
       finally { if (mounted.current) setBusy(false) }
     }
-    searchRef.current?.focus()
   }
 
   return <aside className={styles.panel} aria-label="Account phone panel" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
     <header className={styles.heading}>
       {view ? <>
-        <button type="button" aria-label="All accounts" disabled={busy} onClick={back}><ArrowLeft /></button>
+        <button type="button" aria-label={role ? 'Back to ' + groupLabels[role] : 'All accounts'} disabled={busy} onClick={back}><ArrowLeft /></button>
         <div className={styles.identity}>
           <h2 ref={headingRef} tabIndex={-1}>{view.person.name || view.person.email}</h2>
           <span>{ROLE_LABELS[view.person.role] || view.person.role} · Pro Max</span>
@@ -190,11 +218,17 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
           onClick={() => setFullWidth(value => !value)}>{fullWidth ? 'Fit' : 'Full width'}</button>}
         <button type="button" className={styles.tool} disabled={busy} onClick={() => { rememberPage(); setReady(false); setNotice(''); setSection(section === 'home' ? 'account' : 'home') }}>
           {section === 'home' ? 'Details' : 'Open app'}</button>
-      </> : <div className={styles.title}><Smartphone aria-hidden="true" /><strong>Accounts</strong></div>}
+      </> : <>
+        {role && <button type="button" aria-label="All roles" onClick={() => chooseRole(null)}><ArrowLeft /></button>}
+        <div className={styles.title}>
+          {!role && <Smartphone aria-hidden="true" />}
+          <h2 tabIndex={-1} ref={pickerHeading}>{role ? groupLabels[role] : 'Accounts'}</h2>
+        </div>
+        <span className={styles.readFirst}><LockKeyhole aria-hidden="true" />Opens read-only</span>
+      </>}
       <button type="button" aria-label="Close account panel" onClick={onClose}><X /></button>
     </header>
     <div className={styles.phone} data-selected={view ? true : undefined}>
-      {!view && <div className={styles.phoneBar}><span className={styles.brand}>m.</span><span>made by moris</span><ShieldCheck aria-hidden="true" /></div>}
       {view ? <>
         {section === 'home' ? <div className={styles.stage}>
           <div ref={screen} className={styles.screen} aria-busy={!ready || busy}>
@@ -225,10 +259,51 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
             </div>}
         </footer>
       </> : <>
-        <div className={styles.intro}><h2>Open an account</h2><p>Choose a person. Always starts read-only.</p></div>
-        <label className={styles.search}><Search aria-hidden="true" /><input ref={searchRef} aria-label="Search accounts by name or email" placeholder="Search name or email" value={query} onChange={e => { setQuery(e.target.value); setPage(0); setLoading(true) }} /></label>
-        <div className={styles.scroll} aria-busy={loading || busy}>{loading ? <p className={styles.empty}>Loading accounts…</p> : directory.people.length ? <ul className={styles.people}>{directory.people.map(person => <li key={person.id}><button disabled={busy || (!person.approved && person.role !== 'admin')} onClick={() => select(person.id)}><span className={styles.smallAvatar}>{(person.name || person.email).charAt(0).toUpperCase()}</span><span><strong>{person.name || person.email}</strong><small>{ROLE_LABELS[person.role] || person.role}</small><small>{!person.approved && person.role !== 'admin' ? 'Pending approval' : person.email}</small></span><LockKeyhole aria-label="Opens read-only" /></button></li>)}</ul> : <p className={styles.empty}>No matching accounts.</p>}</div>
-        <div className={styles.pagination}><button disabled={page === 0 || loading || busy} onClick={() => { setLoading(true); setPage(page - 1) }}>Previous</button><span>Page {page + 1}</span><button disabled={!directory.hasMore || loading || busy} onClick={() => { setLoading(true); setPage(page + 1) }}>Next</button></div>
+        <div className={styles.search}>
+          <Search aria-hidden="true" />
+          <input aria-label="Search accounts by name or email" placeholder={role ? 'Search this role' : 'Search all accounts'}
+            value={query} onChange={e => setQuery(e.target.value)} autoComplete="off" autoCapitalize="none"
+            enterKeyHint="search" spellCheck={false} inputMode="search"
+            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+          {query && <button type="button" aria-label="Clear search" onClick={() => setQuery('')}><X /></button>}
+        </div>
+        <div className={styles.listHeading}>
+          <strong>{showGroups ? 'Choose a role' : query.trim() ? 'Search results' : 'Choose a person'}</strong>
+          {!loading && !loadFailed && <span aria-live="polite">{filtered.length} {filtered.length === 1 ? 'account' : 'accounts'}</span>}
+        </div>
+        <div className={styles.scroll} key={role || (showGroups ? 'roles' : 'search')} aria-busy={loading || busy}>
+          {loading ? <p className={styles.empty} role="status">Loading accounts…</p>
+            : loadFailed ? <div className={styles.empty} role="alert">Could not load accounts.
+              <button type="button" onClick={() => setRetry(n => n + 1)}>Try again</button></div>
+            : !filtered.length ? <p className={styles.empty}>{query.trim() ? 'No matching accounts.' : 'No accounts available.'}</p>
+            : showGroups ? <ul className={styles.roles} aria-label="Account roles">
+              {groups.map(group => {
+                const Icon = roleIcons[group.role]
+                return <li key={group.role}>
+                  <button type="button" data-role={group.role} onClick={() => chooseRole(group.role)}>
+                    <span className={styles.roleIcon}><Icon aria-hidden="true" /></span>
+                    <strong>{group.label}</strong>
+                    <span className={styles.count}>{group.count}</span><ChevronRight aria-hidden="true" />
+                  </button>
+                </li>
+              })}
+            </ul> : <ul className={styles.people} aria-label="People">
+              {filtered.map(person => {
+                const pending = !person.approved && person.role !== 'admin'
+                const display = person.name || person.email || 'Unnamed account'
+                return <li key={person.id}>
+                  <button type="button" disabled={busy || pending} onClick={() => select(person.id)}>
+                    <span className={styles.smallAvatar} aria-hidden="true">{display.charAt(0).toUpperCase()}</span>
+                    <span><strong>{display}</strong>
+                      {!role && <small>{ROLE_LABELS[person.role] || person.role}</small>}
+                      <small>{pending ? 'Pending approval' : person.email}</small>
+                    </span>
+                    {pending ? <LockKeyhole aria-label="Pending approval" /> : <ChevronRight aria-hidden="true" />}
+                  </button>
+                </li>
+              })}
+            </ul>}
+        </div>
       </>}
       {(error || notice) && <p className={styles.message} role={error ? 'alert' : 'status'} data-error={Boolean(error) || undefined}>{error || notice}</p>}
     </div>
