@@ -25,6 +25,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
   const isHome = pathname === '/dashboard'
   const moduleId = isHome ? searchParams.get('module') : null
   const current = findAdminDestination(pathname, searchParams.toString())
+  const isTv = adminTvDestinations.some(page => page.href === current?.href)
   const activeModule = adminModules.find(module => module.id === (isHome ? moduleId : current?.group))
   const currentTitle = isHome ? activeModule?.label ?? 'Home' : pathname === '/dashboard/profile' ? 'Profile settings' : current?.label ?? 'Workspace'
   const [menu, setMenu] = useState<'modules' | 'search' | 'shortcuts' | null>(null)
@@ -136,7 +137,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
     </header>
 
     <main ref={mainRef} id="akmez-workspace-content" tabIndex={-1} className={styles.main} data-dashboard-workspace>
-      <div className={styles.content} data-dashboard-content data-home={isHome || undefined}>
+      <div className={styles.content} data-dashboard-content data-home={isHome || undefined} data-tv={isTv || undefined}>
         {!isHome && activeModule && <nav className={styles.pageTabs} aria-label="Pages in this module">{pages.filter(page => page.group === activeModule.id).map(page => <Link key={page.href} href={page.href} prefetch={false} ref={current?.href === page.href ? activePageRef : undefined} aria-current={current?.href === page.href ? 'page' : undefined}>{page.label}</Link>)}</nav>}
         {isHome ? <AdminModuleHome name={profile.name || 'there'} moduleId={moduleId} pins={pins} onTogglePin={togglePin} /> : children}
       </div>
