@@ -28,12 +28,15 @@ export function ShopHeader({
           {navOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
 
-        <Link href="/shop" className="shrink-0">
+        <Link href="/shop" className="flex shrink-0 items-center gap-2">
+          <img src="/brand/mark.svg" alt="Made by Moris" width="32" height="32" />
+          <span>
           <span className="block font-display text-lg font-extrabold leading-none tracking-tight text-foreground sm:text-xl">
             Destockage
           </span>
           <span className="block font-display text-[0.6rem] font-bold uppercase tracking-[0.28em] text-primary">
             By Moris
+          </span>
           </span>
         </Link>
 

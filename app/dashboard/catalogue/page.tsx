@@ -4,7 +4,7 @@ import { AgentCatalogue } from '@/components/dashboard/agent-catalogue'
 import { getCatalogueCategories } from '@/lib/agent-catalogue'
 
 export const metadata = {
-  title: 'Products - Business Hub',
+  title: 'Products - Made by Moris',
   description: 'Look up a product, its price and whether it is in stock.',
 }
 

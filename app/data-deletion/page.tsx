@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 
 export const metadata: Metadata = {
-  title: 'Data Deletion Instructions | Akmez',
+  title: 'Data Deletion Instructions | Made by Moris',
   description:
     'How to request deletion of the messages, comments and contact details held by A AKMEZ GROUP LTD.',
 }

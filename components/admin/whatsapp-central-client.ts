@@ -203,7 +203,7 @@ export function createCentralRecoveryClient(fetcher: Fetcher = fetch, uuid: () =
       if (!setupCode) { clearPairing(id); publish({ notice: 'This setup code is unavailable. Connect again to request a new one.' }); return }
       try {
         await writeText(setupCode)
-        publish({ notice: 'One-time setup code copied. Paste it into the Akmez connection service for this business. Keep it private.' })
+        publish({ notice: 'One-time setup code copied. Paste it into the Made by Moris connection service for this business. Keep it private.' })
       }
       catch { publish({ notice: 'The setup code could not be copied. Allow clipboard access and try again.' }) }
     },

@@ -16,7 +16,7 @@ const LIST_LIMIT = 200
 export const dynamic = 'force-dynamic'
 
 export const metadata = {
-  title: 'AI vs Agents | AKMEZ Business Hub',
+  title: 'AI vs Agents | Made by Moris',
   description: 'Every inbox reply next to the AI draft it came from, and the order fields agents still fill by hand.',
 }
 

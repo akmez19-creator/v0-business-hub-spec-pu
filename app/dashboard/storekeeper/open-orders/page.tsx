@@ -4,7 +4,7 @@ import { loadStaleOpenOrders } from '@/lib/stale-open-orders-actions'
 import { OpenOrdersContent } from '@/components/storekeeper/open-orders-content'
 
 export const dynamic = 'force-dynamic'
-export const metadata = { title: 'Calls & scheduling | AKMEZ Business Hub' }
+export const metadata = { title: 'Calls & scheduling | Made by Moris' }
 
 export default async function OpenOrdersPage() {
   const supabase = await createClient()

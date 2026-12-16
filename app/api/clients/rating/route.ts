@@ -1,3 +1,4 @@
+import { customerReplyUrl } from '@/lib/customer-brand'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { getBadSeverity } from '@/lib/types'
 import { NextRequest, NextResponse } from 'next/server'
@@ -155,9 +156,8 @@ export async function GET(request: NextRequest) {
       .from('deliveries')
       .select('id, reply_token')
       .in('id', receiptIds)
-    const base = (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || new URL(request.url).origin).replace(/\/$/, '')
     for (const row of (tokenRows || []) as { id: string; reply_token: string | null }[]) {
-      if (row.reply_token) receipts.set(row.id, `${base}/reply/${row.reply_token}`)
+      if (row.reply_token) receipts.set(row.id, customerReplyUrl(row.reply_token))
     }
   }
   const withReceipts = (openOrders as { id: string }[]).map((o) => ({ ...o, receiptUrl: receipts.get(o.id) ?? null }))

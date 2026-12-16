@@ -13,7 +13,7 @@ import { loadDashboard } from '@/lib/ad-intelligence/store'
 
 export const dynamic = 'force-dynamic'
 export const metadata: Metadata = {
-  title: 'Mauritius Ad Intelligence | Akmez.tech',
+  title: 'Mauritius Ad Intelligence | Made by Moris',
   description: 'Explore observed public Meta ads for Mauritius across sectors, with immutable history, advertiser activity and explained creative similarity.',
   robots: { index: false, follow: false },
 }

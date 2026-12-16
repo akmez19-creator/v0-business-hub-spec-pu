@@ -1,12 +1,12 @@
-// Akmez Quick Order v4.0 - Draggable Floating Widget with Full Functionality
+// Made by Moris Quick Order v4.0 - Draggable Floating Widget with Full Functionality
 
 const API_BASE = 'https://www.akmez.tech';
 
 // Create floating toggle button
 const toggleBtn = document.createElement('div');
 toggleBtn.id = 'akmez-toggle';
-toggleBtn.innerHTML = '<span>A</span>';
-toggleBtn.title = 'Open Akmez Quick Order';
+toggleBtn.innerHTML = '<span>m.</span>';
+toggleBtn.title = 'Open Made by Moris Quick Order';
 document.body.appendChild(toggleBtn);
 
 // ===== Idle tuck-away: after 4s untouched, slide halfway off the edge =====
@@ -64,10 +64,10 @@ function updateToggleButton() {
     const isLoggedIn = !!stored.authToken;
     if (isLoggedIn) {
       toggleBtn.classList.add('logged-in');
-      toggleBtn.title = 'Open Akmez Quick Order (Signed In)';
+      toggleBtn.title = 'Open Made by Moris Quick Order (Signed In)';
     } else {
       toggleBtn.classList.remove('logged-in');
-      toggleBtn.title = 'Open Akmez Quick Order (Sign In Required)';
+      toggleBtn.title = 'Open Made by Moris Quick Order (Sign In Required)';
     }
   });
 }
@@ -100,10 +100,10 @@ const EXT_VERSION = (() => {
 const widget = document.createElement('div');
 widget.id = 'akmez-widget';
 widget.setAttribute('role', 'dialog');
-widget.setAttribute('aria-label', 'Akmez Quick Order');
+widget.setAttribute('aria-label', 'Made by Moris Quick Order');
 widget.innerHTML = `
   <div class="akmez-header" id="akmez-drag">
-    <div class="akmez-logo">A</div>
+    <div class="akmez-logo">m.</div>
     <div style="flex:1">
       <span>Quick Order${EXT_VERSION ? ' v' + EXT_VERSION : ''}</span>
       <span id="akmez-page-badge" style="display:none"></span>
@@ -690,7 +690,7 @@ function detectSourcePage() {
   const headerLogoEl = document.querySelector('#akmez-widget .akmez-logo');
   const stale = found && (
     (badgeEl && badgeEl.style.display === 'none') ||
-    (headerLogoEl && headerLogoEl.textContent === 'A')
+    (headerLogoEl && headerLogoEl.textContent === 'm.')
   );
   if (key === __akmezLastPageKey && !stale) return;
   __akmezLastPageKey = key;
@@ -727,7 +727,7 @@ function detectSourcePage() {
       headerLogo.textContent = found.code.slice(0, 3);
       headerLogo.title = found.match;
     } else {
-      headerLogo.textContent = 'A';
+      headerLogo.textContent = 'm.';
       headerLogo.title = '';
     }
   }
@@ -736,10 +736,10 @@ function detectSourcePage() {
   if (toggleBtn) {
     if (hasLogo) {
       toggleBtn.innerHTML = '<img src="' + found.logo + '" alt="" class="akmez-toggle-img">';
-      toggleBtn.title = 'Akmez Quick Order — ' + found.match;
+      toggleBtn.title = 'Made by Moris Quick Order — ' + found.match;
     } else {
-      toggleBtn.innerHTML = '<span>A</span>';
-      toggleBtn.title = 'Open Akmez Quick Order';
+      toggleBtn.innerHTML = '<span>m.</span>';
+      toggleBtn.title = 'Open Made by Moris Quick Order';
     }
   }
 }
@@ -2122,7 +2122,7 @@ function renderLogin(error) {
   const body = document.getElementById('akmez-body');
   body.innerHTML = `
     <div class="akmez-login-form">
-      <div class="title">Sign in to Akmez</div>
+      <div class="title">Sign in to Made by Moris</div>
       <div class="akmez-login-error" id="login-error">${error || ''}</div>
       <div class="form-group">
         <input type="email" id="login-email" placeholder="Email" />
@@ -4905,7 +4905,7 @@ function showSelToolbar() {
 // the campaign rows the moment anyone selects a figure to read it.
 function akmezIsOwnDashboard() {
   const h = location.hostname;
-  return h === 'akmez.tech' || h.endsWith('.akmez.tech');
+  return h === 'madebymoris.vercel.app' || h === 'akmez.tech' || h.endsWith('.akmez.tech');
 }
 
 // Trigger on both normal selection (mouseup) and double-click (word select)

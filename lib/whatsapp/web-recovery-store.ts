@@ -109,7 +109,7 @@ export function createRecoveryStore(connect:()=>Promise<RecoveryDb> = connectInb
         if(request.action==='claim') {
           await db.query("update public.whatsapp_web_recovery_jobs set state='failed',reason='connection_lost' where phone_number_id=$1 and wa_id=$2 and state='leased' and lease_expires_at<=clock_timestamp()",scopeValues)
           const job=(await db.query("select * from public.whatsapp_web_recovery_jobs where phone_number_id=$1 and wa_id=$2 and state='queued' order by requested_at,id limit 1 for update",scopeValues)).rows[0]
-          if(!job || Number(job.control_version)!==Number(c.version)) fail(409,'NO_QUEUED_JOB','Request recovery in Akmez before uploading a reviewed copy.')
+          if(!job || Number(job.control_version)!==Number(c.version)) fail(409,'NO_QUEUED_JOB','Request recovery in Made by Moris before uploading a reviewed copy.')
           const claimToken=randomBytes(32).toString('hex')
           const updated=(await db.query(`update public.whatsapp_web_recovery_jobs set state='leased',claimed_by=$2,connection_id=$3,
             claim_hash=$4,claimed_at=clock_timestamp(),lease_expires_at=clock_timestamp()+interval '120 seconds',reason=null where id=$1 returning lease_expires_at`,

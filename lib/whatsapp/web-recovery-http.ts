@@ -15,7 +15,7 @@ export function assertRecoveryOrigin(request:Request,extension=false) {
   if(extension) {
     if(origin && origin!==new URL(request.url).origin && !/^chrome-extension:\/\/[a-p]{32}$/.test(origin))
       throw new RecoveryError(403,'ORIGIN_FORBIDDEN','This recovery request has an unrecognized origin.')
-  } else if(origin!==new URL(request.url).origin) throw new RecoveryError(403,'ORIGIN_FORBIDDEN','Open recovery from the signed-in Akmez page.')
+  } else if(origin!==new URL(request.url).origin) throw new RecoveryError(403,'ORIGIN_FORBIDDEN','Open recovery from the signed-in Made by Moris page.')
 }
 export async function readRecoveryJson(request:Request):Promise<unknown> {
   if(!request.headers.get('content-type')?.toLowerCase().startsWith('application/json'))

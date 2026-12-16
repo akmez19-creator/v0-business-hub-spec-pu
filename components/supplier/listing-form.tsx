@@ -140,7 +140,7 @@ export function ListingForm({ supplierId, listing }: { supplierId: string; listi
       </div>
 
       {listing?.status === 'rejected' && listing.review_note && (
-        <p className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">AKMEZ: {listing.review_note}</p>
+        <p className="rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">Made by Moris: {listing.review_note}</p>
       )}
 
       {/* Photos: the cover fills the width; more photos sit in a strip under it. */}
@@ -206,7 +206,7 @@ export function ListingForm({ supplierId, listing }: { supplierId: string; listi
             <span className="text-sm text-muted-foreground">pcs</span>
             <div className="min-w-0 flex-1"><Money id="cost" value={costPrice} onChange={setCostPrice} invalid={!!err('costPrice')} label="Price per piece" accent /></div>
           </div>
-          <p className="text-xs text-muted-foreground">Price per piece when AKMEZ buys this many or more.</p>
+          <p className="text-xs text-muted-foreground">Price per piece when Made by Moris buys this many or more.</p>
           {(err('moq') || err('costPrice')) && <p role="alert" className="text-xs text-destructive">{err('moq') ?? err('costPrice')}</p>}
         </div>
 
@@ -238,7 +238,7 @@ export function ListingForm({ supplierId, listing }: { supplierId: string; listi
           {message && <p role={message.tone === 'error' ? 'alert' : 'status'} className={cn('rounded-xl px-3 py-2 text-sm', message.tone === 'error' ? 'bg-destructive/10 text-destructive' : 'bg-emerald-500/10 text-emerald-400')}>{message.text}</p>}
           <button type="submit" disabled={busy} className="flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-primary text-base font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform active:scale-[0.98] disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {saving ? <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" /> : <Send className="h-5 w-5" aria-hidden="true" />}
-            {uploading > 0 ? 'Uploading...' : 'Send to AKMEZ'}
+            {uploading > 0 ? 'Uploading...' : 'Send to Made by Moris'}
           </button>
           <button type="button" className="block w-full py-1 text-center text-sm text-muted-foreground underline-offset-2 hover:underline disabled:opacity-50" disabled={busy} onClick={() => save(false)}>Save for later</button>
         </div>

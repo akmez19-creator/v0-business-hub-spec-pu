@@ -122,7 +122,7 @@ export function createCentralRecoveryStore(connect:()=>Promise<CentralDb>=connec
       await admin(db,s.actor_id);await lockScope(db,scopeFor(s));s=await session(db,scopeFor(s))
       if(!s||s.session_id!==r.sessionId)centralFail(401,'WORKER_UNAUTHORIZED','The worker session is unavailable or expired.')
       if(r.action==='pair') {
-        if(!s.connection_enabled||!s.pair_hash||s.pair_hash!==hash(r.pairToken)||time(s.pair_expires_at)<=Date.now()||s.worker_hash)centralFail(401,'PAIR_USED_OR_EXPIRED','Create a new service pairing request in Akmez.')
+        if(!s.connection_enabled||!s.pair_hash||s.pair_hash!==hash(r.pairToken)||time(s.pair_expires_at)<=Date.now()||s.worker_hash)centralFail(401,'PAIR_USED_OR_EXPIRED','Create a new service pairing request in Made by Moris.')
         const token=workerToken(),expiry=new Date(Date.now()+CENTRAL_LIMITS.workerSeconds*1000).toISOString()
         await db.query("update public.whatsapp_web_central_sessions set pair_hash=null,pair_expires_at=null,worker_hash=$2,worker_expires_at=$3,worker_instance_id=$4,last_seen_at=clock_timestamp(),phase='connecting' where session_id=$1",[s.session_id,hash(token),expiry,r.instanceId])
         return {success:true,sessionId:s.session_id,workerToken:token,workerExpiresAt:expiry,generation:Number(s.generation),scope:{...scopeFor(s),...RECOVERY_BINDINGS.find(b=>b.phoneNumberId===s.phone_number_id)!}}

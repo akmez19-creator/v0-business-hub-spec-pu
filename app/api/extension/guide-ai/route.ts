@@ -140,7 +140,7 @@ export async function POST(request: NextRequest) {
       .join('\n')
 
     const system = [
-      'You are an on-page browser co-pilot for a Mauritian retail and import business (Akmez).',
+      'You are an on-page browser co-pilot for a Mauritian retail and import business (Made by Moris).',
       'The user is looking at the web page described below and wants to get something done on it.',
       'Many pages they use are in Chinese (1688.com, Alibaba) - always answer in ENGLISH and explain what the Chinese labels mean.',
       '',

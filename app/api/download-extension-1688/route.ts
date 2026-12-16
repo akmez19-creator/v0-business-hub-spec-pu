@@ -62,7 +62,7 @@ export async function GET() {
     return new NextResponse(new Blob([body], { type: 'application/zip' }), {
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="akmez-guide-v${version}.zip"`,
+        'Content-Disposition': `attachment; filename="made-by-moris-guide-v${version}.zip"`,
         'Cache-Control': 'no-store, no-cache, must-revalidate',
       },
     })

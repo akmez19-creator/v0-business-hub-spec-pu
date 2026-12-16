@@ -1,3 +1,4 @@
+import { customerReplyUrl } from '@/lib/customer-brand'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 
@@ -122,7 +123,6 @@ export async function GET(request: NextRequest) {
     }
 
     // Public base URL for the customer-facing /reply/[token] proforma/invoice page
-    const baseUrl = process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin
 
     // Group into one row per client (keyed by contact, else name). Rows arrive
     // newest-first, so the first row seen per client is their latest order: we
@@ -169,7 +169,7 @@ export async function GET(request: NextRequest) {
     for (const r of searchRows) {
       const key = (r.contact_1 || r.customer_name || '').trim().toLowerCase()
       if (!key) continue
-      const link = r.reply_token ? `${baseUrl}/reply/${r.reply_token}` : null
+      const link = r.reply_token ? customerReplyUrl(r.reply_token) : null
       const line: OrderLine = {
         products: r.products,
         qty: r.qty,

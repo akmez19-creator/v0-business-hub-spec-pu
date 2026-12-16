@@ -35,7 +35,7 @@ export function ShopChrome({
       <footer className="mt-20 border-t border-border bg-card">
         <div className="mx-auto max-w-[1400px] px-6 py-12">
           <p className="font-display text-2xl font-extrabold tracking-tight text-foreground">
-            Destockage By Moris
+            <img src="/brand/logo.svg" alt="Made by Moris" width="182" />
           </p>
           <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
             Delivery all over Mauritius. Order online and pay cash when your parcel arrives &mdash; no

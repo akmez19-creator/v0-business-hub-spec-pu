@@ -7,7 +7,7 @@ export type ListingStatus = (typeof LISTING_STATUS)[number]
 
 export const STATUS_LABEL: Record<ListingStatus, string> = {
   draft: 'Draft',
-  submitted: 'Sent to AKMEZ',
+  submitted: 'Sent to Made by Moris',
   accepted: 'Accepted',
   rejected: 'Not taken',
 }
@@ -70,8 +70,8 @@ export const listingSchema = z
 
 /**
  * THE SUPPLIER'S OWN PRICE LOGIC (owner, 20 Nov: prices that "do not make sense" were accepted - his price Rs 650
- * with a retail of Rs 490, and Rs 100 from 50 pieces). His retail is what HE sells it for in his own shop (AKMEZ
- * sets its own price), so it cannot be below what he asks AKMEZ to pay; and a price for more pieces must be
+ * with a retail of Rs 490, and Rs 100 from 50 pieces). His retail is what HE sells it for in his own shop (Made by Moris
+ * sets its own price), so it cannot be below what he asks Made by Moris to pay; and a price for more pieces must be
  * lower than the price for fewer, starting from his price. Pure: shared by the form (live) and the server.
  */
 export function checkPrices(v: { costPrice: number | null; retailPrice: number | null; tiers: { minQty: number; unitPrice: number }[] }): {
@@ -111,7 +111,7 @@ export type Media = z.output<typeof mediaSchema>
 export type Tier = z.output<typeof tierSchema>
 export type Style = z.output<typeof styleSchema>
 
-/** What a listing needs before it can be sent to AKMEZ (a draft can be saved with less). */
+/** What a listing needs before it can be sent to Made by Moris (a draft can be saved with less). */
 export function missingForSubmit(v: ListingData): string[] {
   const missing: string[] = []
   if (!v.media.some((m) => m.kind === 'image')) missing.push('at least one photo')

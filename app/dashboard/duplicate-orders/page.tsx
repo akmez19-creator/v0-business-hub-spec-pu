@@ -8,7 +8,7 @@ import { AlertTriangle } from 'lucide-react'
 const ALLOWED = ['admin', 'manager']
 
 export const metadata = {
-  title: 'Duplicate orders | AKMEZ Business Hub',
+  title: 'Duplicate orders | Made by Moris',
   description: 'Orders raised twice for the same customer, product and delivery day.',
 }
 

@@ -1,3 +1,4 @@
+import { customerReplyUrl } from '@/lib/customer-brand'
 import { listNamesFor } from '@/lib/list-labels'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
@@ -277,7 +278,7 @@ export async function POST(request: NextRequest) {
     if (!user || !supabase) {
       return NextResponse.json({ 
         success: false, 
-        error: 'Not authenticated. Please login to Akmez first.' 
+        error: 'Not authenticated. Please sign in to Made by Moris first.'
       }, { 
         status: 401, 
         headers: corsHeaders 
@@ -614,13 +615,12 @@ export async function POST(request: NextRequest) {
     // Build the customer-facing proforma link for each created entry. This is
     // the same public /reply/[token] page the rider shares: it shows a Proforma
     // Invoice before delivery and turns into an Invoice/Receipt once delivered.
-    const baseUrl = process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin
     const proformaLinks = (inserted || [])
       .filter((d: { reply_token: string | null }) => !!d.reply_token)
       .map((d: { id: string; reply_token: string; products: string | null }) => ({
         id: d.id,
         products: d.products || '',
-        url: `${baseUrl}/reply/${d.reply_token}`,
+        url: customerReplyUrl(d.reply_token),
       }))
 
     return NextResponse.json({

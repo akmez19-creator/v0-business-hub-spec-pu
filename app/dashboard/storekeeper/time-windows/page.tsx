@@ -4,7 +4,7 @@ import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
 import { IDEAL_DAY_ORDERS, hhmm, runOrder } from '@/lib/time-windows'
 import { TimeWindowsContent, type RouteWindows } from '@/components/storekeeper/time-windows-content'
 
-export const metadata = { title: 'Delivery time windows | AKMEZ Business Hub' }
+export const metadata = { title: 'Delivery time windows | Made by Moris' }
 
 /**
  * Storekeeper > Time windows. Every locality of a route gets a 3-hour window in the rider's run order, sized on

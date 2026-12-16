@@ -68,7 +68,7 @@ export function InstallApp() {
       <div className="flex items-start gap-3">
         <img src="/icons/app-192.png" alt="" className="size-12 shrink-0 rounded-xl" />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <p id="install-app-title" className="text-sm font-semibold">Install the AKMEZ app</p>
+          <p id="install-app-title" className="text-sm font-semibold">Install the Made by Moris app</p>
           {ios ? (
             <p className="text-xs leading-relaxed text-muted-foreground text-pretty">
               Tap <Share className="inline size-3.5 align-text-bottom" aria-label="Share" /> Share at the bottom of Safari, then

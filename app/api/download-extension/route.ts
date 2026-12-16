@@ -59,7 +59,7 @@ export async function GET() {
     return new NextResponse(zipBlob, {
       headers: {
         'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="akmez-quick-order-v${version}.zip"`,
+        'Content-Disposition': `attachment; filename="made-by-moris-quick-order-v${version}.zip"`,
         'Cache-Control': 'no-store, no-cache, must-revalidate',
       },
     })

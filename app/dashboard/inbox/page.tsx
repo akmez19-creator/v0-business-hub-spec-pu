@@ -9,7 +9,7 @@ import Link from 'next/link'
 import { Headset, PhoneCall } from 'lucide-react'
 
 export const metadata = {
-  title: 'Lead Desk | AKMEZ Business Hub',
+  title: 'Lead Desk | Made by Moris',
   description: 'Every Messenger, comment and WhatsApp lead. The AI answers, the team confirms what it holds and calls who went silent.',
 }
 

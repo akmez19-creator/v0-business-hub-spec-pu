@@ -20,7 +20,7 @@ export function whatsappTranscriptKey(value: WhatsAppIdentity): string | null {
 
 export function whatsappReplyUnavailable(value: WhatsAppIdentity & { canSend?: boolean }): string | null {
   if (!whatsappIdentity(value)) return 'Choose a conversation with a confirmed business number before replying. Your draft is kept here.'
-  if (value.canSend === false) return 'This business number is read-only in Akmez. Your draft is kept here.'
+  if (value.canSend === false) return 'This business number is read-only in Made by Moris. Your draft is kept here.'
   if (value.canSend !== true) return 'Sending availability is not confirmed. Refresh this conversation before replying.'
   return null
 }

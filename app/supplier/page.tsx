@@ -34,7 +34,7 @@ export default async function SupplierHome({ searchParams }: { searchParams: Pro
       <main className="mx-auto max-w-3xl space-y-5 px-4 pb-10 pt-5">
         {sent && (
           <p role="status" className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-400">
-            Sent to AKMEZ. They will come back to you.
+            Sent to Made by Moris. They will come back to you.
           </p>
         )}
 
@@ -44,7 +44,7 @@ export default async function SupplierHome({ searchParams }: { searchParams: Pro
           <div className="pointer-events-none absolute -bottom-12 left-10 h-32 w-32 rounded-full bg-black/10 blur-2xl" aria-hidden="true" />
           <div className="relative space-y-4">
             <div>
-              <h1 className="text-2xl font-bold leading-tight text-balance">Show AKMEZ what you have</h1>
+              <h1 className="text-2xl font-bold leading-tight text-balance">Show Made by Moris what you have</h1>
               <p className="mt-1 text-sm text-primary-foreground/85">A photo, a name and your price is enough.</p>
             </div>
             <Link href="/supplier/listings/new" className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-background text-base font-semibold text-foreground shadow-lg transition-transform active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
@@ -58,7 +58,7 @@ export default async function SupplierHome({ searchParams }: { searchParams: Pro
           <dl className="grid grid-cols-3 gap-2">
             {[
               { label: 'Products', value: listings.length, tone: '' },
-              { label: 'With AKMEZ', value: waiting, tone: waiting ? 'text-sky-400' : '' },
+              { label: 'With Made by Moris', value: waiting, tone: waiting ? 'text-sky-400' : '' },
               { label: 'Accepted', value: accepted, tone: accepted ? 'text-emerald-400' : '' },
             ].map((k) => (
               <div key={k.label} className="rounded-2xl border border-white/5 bg-card/60 px-3 py-2.5">

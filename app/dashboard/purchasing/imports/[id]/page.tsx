@@ -6,7 +6,7 @@ import { loadPurchaseEvents, loadReorderCatalogue } from '@/lib/purchase-orders/
 import { ImportCorrectionEditor } from '@/components/purchase-orders/import-correction-editor'
 
 export const metadata = {
-  title: 'Review China Import | Business Hub',
+  title: 'Review China Import | Made by Moris',
   description: 'Review and correct an original China import with a reason and permanent purchasing audit history.',
 }
 export default async function ImportReviewPage({ params }: { params: Promise<{ id: string }> }) {

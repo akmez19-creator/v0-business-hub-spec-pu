@@ -81,7 +81,7 @@ export function ReelTikTokPanel({
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">On TikTok, check the signed-in account, caption, audience, music rights and promotional-content disclosure before posting. Opening TikTok does not upload or publish this video.</p>
-      <p className="text-xs text-muted-foreground">TikTok messages are not connected to the AKMEZ inbox yet.</p>
+      <p className="text-xs text-muted-foreground">TikTok messages are not connected to the Made by Moris inbox yet.</p>
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </section>
   )

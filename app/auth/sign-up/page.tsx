@@ -16,7 +16,7 @@ import { ROLE_LABELS } from '@/lib/types'
 
 // Admin and manager accounts are created by an administrator (lib/admin-actions createUserWithRole).
 // The database trigger public.handle_new_user downgrades any such request from signup metadata.
-// Supplier accounts are created by AKMEZ (Supply > Supplier Listings or User Management), never self-service.
+// Supplier accounts are created by Made by Moris (Supply > Supplier Listings or User Management), never self-service.
 const PRIVILEGED_ROLES = new Set<UserRole>(['admin', 'manager', 'supplier'])
 
 // Role icon mappings for all user types
@@ -192,7 +192,7 @@ export default function SignUpPage() {
               </div>
             </div>
             <h1 className="text-3xl font-bold text-white">
-              Join <span className="bg-gradient-to-r from-orange-400 to-cyan-400 bg-clip-text text-transparent">Business Hub</span>
+              Join <span className="bg-gradient-to-r from-orange-400 to-cyan-400 bg-clip-text text-transparent">Made by Moris</span>
             </h1>
           </div>
 

@@ -1,6 +1,12 @@
 import { ReplyForm } from './reply-form'
 import { getDeliveryByToken } from '@/lib/delivery-actions'
 
+export const metadata = {
+  title: 'Your delivery | Made by Moris',
+  robots: { index: false, follow: false },
+  referrer: 'strict-origin-when-cross-origin' as const,
+}
+
 export default async function ReplyPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params
   const result = await getDeliveryByToken(token)
@@ -14,6 +20,7 @@ export default async function ReplyPage({ params }: { params: Promise<{ token: s
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
+          <p className="font-semibold">Made by Moris</p>
           <h1 className="text-xl font-bold text-foreground">Link Expired</h1>
           <p className="text-sm text-muted-foreground">This delivery reply link is no longer valid. Please contact your delivery agent.</p>
         </div>

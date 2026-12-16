@@ -1,6 +1,7 @@
 'use client'
 // DeliveryMap v2.1 — No weather effects, no neon animations. Clean Mapbox-native route display.
 // Dusk lighting, styled DOM driver marker, GeoJSON pins.
+import { customerReplyUrl, deliveryMessage } from '@/lib/customer-brand'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import {
   Navigation, Phone, X, Locate, Clock, MapPin, Users,
@@ -1432,10 +1433,10 @@ map.on('load', () => {
 
   // ── Messaging ──
   const MAP_TEMPLATES: Record<string, string> = {
-    onway: 'Hi, I am on my way to deliver your order. Please be available. Thank you!',
-    arrived: 'Hi, I have arrived with your delivery. Please come to collect it. Thank you!',
-    unavailable: 'Hi, I tried to deliver your order but no one was available. Please contact us to reschedule. Thank you.',
-    location: 'Hi, could you please share your location so we can deliver your order? Thank you!',
+    onway: 'Hi, your order is on its way. Please be available.',
+    arrived: 'Hi, I am here with your order. Please come to collect it.',
+    unavailable: 'Hi, we missed you. Please contact us to reschedule.',
+    location: 'Hi, please share your location for delivery.',
   }
 
   // ── Track contacted clients (sms/call) per day ──
@@ -1468,17 +1469,16 @@ map.on('load', () => {
       window.location.href = `sms:${phone}?body=${encodeURIComponent(msg)}`
     }
     const rawTemplate = customTemplates?.[templateId] || MAP_TEMPLATES[templateId] || MAP_TEMPLATES.onway
-    const body = rawTemplate.replace(/^Hi,?\s*/i, '')
+    const body = deliveryMessage(rawTemplate, pin.customerName)
     try {
       const ids = pin.itemIds?.length ? pin.itemIds : [pin.id]
       const { tokens } = await generateReplyTokens(ids)
       const replyToken = tokens[ids[0]]
-      const baseUrl = window.location.origin
-      const replyLink = replyToken ? `${baseUrl}/reply/${replyToken}` : ''
-      const linkLabel = templateId === 'location' ? 'Share your location here' : 'Reply here'
-      openMsg(`Hi ${pin.customerName}, ${body}${replyLink ? `\n${linkLabel}: ${replyLink}` : ''}`)
+      const replyLink = replyToken ? customerReplyUrl(replyToken) : ''
+      const linkLabel = templateId === 'location' ? 'Send pin' : 'Reply here'
+      openMsg(`${body}${replyLink ? `\n${linkLabel}: ${replyLink}` : ''}`)
     } catch {
-      openMsg(`Hi ${pin.customerName}, ${body}`)
+      openMsg(`${body}`)
     } finally { setSendingMsg(null) }
   }, [customTemplates, markContacted])
 
@@ -1667,16 +1667,15 @@ map.on('load', () => {
       const result = await generateReplyTokens(deliveryIds)
       tokenMap = result.tokens || result
     } catch {}
-    const baseUrl = window.location.origin
     const rows: { phone: string; message: string }[] = []
     for (const pin of allPins) {
       const phone = formatPhone(pin.contact1!)
       const ids = pin.itemIds?.length ? pin.itemIds : [pin.id]
       const replyToken = tokenMap[ids[0]]
-      const replyUrl = replyToken ? `${baseUrl}/reply/${replyToken}` : ''
+      const replyUrl = replyToken ? customerReplyUrl(replyToken) : ''
       const rawTemplate = customTemplates?.['location'] || MAP_TEMPLATES['location']
-      const body = rawTemplate.replace(/^Hi,?\s*/i, '')
-      const msg = `Hi ${pin.customerName}, ${body}${replyUrl ? `\nShare your location here: ${replyUrl}` : ''}`
+      const body = deliveryMessage(rawTemplate, pin.customerName)
+      const msg = `${body}${replyUrl ? `\nSend pin: ${replyUrl}` : ''}`
       rows.push({ phone, message: msg })
     }
     const dayName = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'][new Date().getDay()]
@@ -2467,7 +2466,7 @@ router.refresh()
       <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 z-20 pointer-events-none">
         <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/5">
           <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_6px_rgba(0,229,255,0.8)]" />
-          <span className="text-[9px] font-bold text-white/50 tracking-[0.2em] uppercase">Business Hub</span>
+          <span className="text-[9px] font-bold text-white/50 tracking-[0.2em] uppercase">Made by Moris</span>
         </div>
       </div>
 

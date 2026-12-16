@@ -5,7 +5,7 @@ import { loadImportReorder, loadPurchaseEvents, loadReorderCatalogue } from '@/l
 import { ReorderEditor } from '@/components/purchase-orders/reorder-editor'
 
 export const metadata = {
-  title: 'Review Import Reorder | Business Hub',
+  title: 'Review Import Reorder | Made by Moris',
   description: 'Buyer-controlled China supplier approval and manual import confirmation.',
 }
 export default async function ReorderPage({ params }: { params: Promise<{ id: string }> }) {
