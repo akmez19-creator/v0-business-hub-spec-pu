@@ -1,4 +1,5 @@
 import { headers } from 'next/headers'
+import { phoneContext } from '@/lib/admin-account-panel/server'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
 
 /**
@@ -33,6 +34,7 @@ export async function getSupplierSession(): Promise<SupplierSession> {
     supplierName = data?.name ?? null
     if (!data) supplierId = null
   }
+  if (!supplierId && await phoneContext()) return { state: 'pending' }
   if (!supplierId) {
     const name = (profile.name as string | null)?.trim() || (profile.email as string).split('@')[0]
     const { data: existing } = await db.from('local_suppliers').select('id, name').ilike('name', name).maybeSingle()

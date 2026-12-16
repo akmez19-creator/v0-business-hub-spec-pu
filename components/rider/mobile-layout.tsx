@@ -234,7 +234,7 @@ export function RiderMobileLayout({
                     <Settings className="w-5 h-5 text-muted-foreground" />
                     <span className="text-sm">Profile Settings</span>
                   </Link>
-                  <form action={signOut} className="w-full">
+                  <form data-account-sign-out action={signOut} className="w-full">
                     <button
                       type="submit"
                       className="flex items-center gap-3 w-full p-3 rounded-xl bg-destructive/10 hover:bg-destructive/20 text-destructive transition-colors"

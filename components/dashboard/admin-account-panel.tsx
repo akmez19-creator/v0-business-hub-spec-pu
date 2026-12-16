@@ -3,9 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check, LockKeyhole, Pencil, Search, ShieldCheck, Smartphone, X } from 'lucide-react'
 import { ROLE_LABELS } from '@/lib/types'
-import type { PanelDirectory, PanelView, PanelWorkspace } from '@/lib/admin-account-panel/types'
-import { ContractorDashboardContent } from '@/components/contractor/dashboard-content'
-import { RiderDashboardContent } from '@/components/rider/dashboard-content'
+import type { PanelDirectory, PanelView } from '@/lib/admin-account-panel/types'
+import { FRAME_PARAM, landingPage } from '@/lib/admin-account-panel/policy'
 import styles from './admin-account-panel.module.css'
 
 async function request<T>(method: string, body?: unknown, query = '', signal?: AbortSignal): Promise<T> {
@@ -27,10 +26,10 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [workspace, setWorkspace] = useState<PanelWorkspace | null>(null)
-  const [workspaceError, setWorkspaceError] = useState('')
+  const frame = useRef<HTMLIFrameElement>(null)
+  const [framePath, setFramePath] = useState('')
+  const [ready, setReady] = useState(false)
   const [section, setSection] = useState<'home' | 'account'>('home')
-  const [workspaceRetry, setWorkspaceRetry] = useState(0)
   const [view, setView] = useState<PanelView | null>(null)
   const [confirm, setConfirm] = useState(false)
   const [name, setName] = useState('')
@@ -40,7 +39,6 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const viewRef = useRef<PanelView | null>(null)
   const mounted = useRef(true)
   const expiryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const hasWorkspace = view && ['rider', 'contractor'].includes(view.person.role)
   const isActions = view?.mode === 'actions'
 
   // No local/session storage: every mount and selection starts a new read-only view.
@@ -68,14 +66,28 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   }, [query, page])
 
   useEffect(() => {
-    setWorkspace(null); setWorkspaceError('')
-    if (!view || !['rider', 'contractor'].includes(view.person.role)) return
-    const abort = new AbortController()
-    void request<PanelWorkspace>('GET', undefined, `?viewId=${encodeURIComponent(view.viewId)}`, abort.signal)
-      .then(data => { if (!abort.signal.aborted) setWorkspace(data) })
-      .catch(err => { if (!abort.signal.aborted) setWorkspaceError(err.message) })
-    return () => abort.abort()
-  }, [view?.viewId, view?.person.role, workspaceRetry])
+    if (!view) return
+    function receive(event: MessageEvent) {
+      if (event.origin !== location.origin || event.source !== frame.current?.contentWindow ||
+          event.data?.viewId !== viewRef.current?.viewId) return
+      if (event.data.type === 'mbm-phone-close') { onClose(); return }
+      if (event.data.type !== 'mbm-phone-denied') return
+      if (event.data.status === 409) {
+        setView(null); setConfirm(false); setNotice('This view ended. Choose a person to start again.')
+      } else setNotice(viewRef.current?.mode === 'read' ? 'Read-only. Enable actions first to make changes.' : 'This operation is unavailable for this account.')
+    }
+    window.addEventListener('message', receive)
+    return () => window.removeEventListener('message', receive)
+  }, [view, onClose])
+
+  function rememberPage() {
+    try {
+      const url = new URL(frame.current?.contentWindow?.location.href || '')
+      if (url.origin !== location.origin || !/^\/(dashboard|supplier)(\/|$)/.test(url.pathname)) return
+      url.searchParams.delete(FRAME_PARAM)
+      setFramePath(url.pathname + url.search)
+    } catch { /* still loading */ }
+  }
 
   function apply(next: PanelView) {
     if (!mounted.current) {
@@ -98,6 +110,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
     setBusy(true); setError(''); setNotice(''); setConfirm(false); setSection('home')
     try {
       const next = await request<PanelView>('POST', { targetId })
+      setFramePath(landingPage(next.person.role)); setReady(false)
       apply(next)
       requestAnimationFrame(() => headingRef.current?.focus())
     } catch (err) { if (mounted.current) setError((err as Error).message) }
@@ -106,11 +119,9 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
 
   async function mode(nextMode: 'read' | 'actions') {
     if (!view || busy) return
-    setBusy(true); setError('')
+    rememberPage(); setReady(false); setNotice(''); setBusy(true); setError('')
     try {
       apply(await request<PanelView>('PATCH', { operation: 'mode', mode: nextMode, targetId: view.person.id, viewId: view.viewId }))
-      if (nextMode === 'actions') setSection('account')
-      setNotice(nextMode === 'actions' ? 'Contact editing enabled for this account.' : 'Read-only mode restored.')
     } catch (err) {
       // Fail closed locally as well: never leave editing enabled after a failed mode transition.
       setView(null); setConfirm(false); setError((err as Error).message)
@@ -143,36 +154,44 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   }
 
   return <aside className={styles.panel} aria-label="Account phone panel" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
-    <header className={styles.heading}><div><Smartphone aria-hidden="true" /><strong>Accounts</strong></div><button type="button" aria-label="Close account panel" onClick={onClose}><X /></button></header>
+    <header className={styles.heading}><div><Smartphone aria-hidden="true" /><strong>{view ? 'Account view' : 'Accounts'}</strong></div><button type="button" aria-label="Close account panel" onClick={onClose}><X /></button></header>
     <div className={styles.phone}>
-      <div className={styles.phoneBar}><span className={styles.brand}>m.</span><span>made by moris</span><ShieldCheck aria-hidden="true" /></div>
+      {!view && <div className={styles.phoneBar}><span className={styles.brand}>m.</span><span>made by moris</span><ShieldCheck aria-hidden="true" /></div>}
       {view ? <>
-        <div className={styles.accountNav}><button onClick={back} disabled={busy}><ArrowLeft aria-hidden="true" />All accounts</button><span className={styles.mode} data-actions={isActions || undefined}>{isActions ? <Pencil aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}{isActions ? 'Actions enabled' : 'Read-only'}</span></div>
-        {hasWorkspace && <nav className={styles.tabs} aria-label="Selected account sections"><button aria-current={section === 'home' ? 'page' : undefined} onClick={() => setSection('home')}>Workspace</button><button aria-current={section === 'account' ? 'page' : undefined} onClick={() => setSection('account')}>Account details</button></nav>}
-        <div className={styles.scroll}>
-          <div className={styles.person}><span className={styles.avatar}>{(view.person.name || view.person.email).charAt(0).toUpperCase()}</span><h2 tabIndex={-1} ref={headingRef}>{view.person.name || 'Unnamed account'}</h2><p>{ROLE_LABELS[view.person.role] || view.person.role}</p><span className={styles.status}>{view.person.approved ? 'Approved' : 'Pending approval'}</span></div>
-          {hasWorkspace && section === 'home' ? <div className={styles.workspace}>
-            {workspaceError ? <div className={styles.empty} role="alert"><p>{workspaceError}</p><button onClick={() => setWorkspaceRetry(value => value + 1)}>Retry</button></div>
-              : !workspace ? <p className={styles.empty} role="status">Loading workspace…</p>
-              : workspace.home ? workspace.kind === 'rider' ? <RiderDashboardContent {...workspace.home} embedded /> : <ContractorDashboardContent {...workspace.home} embedded />
-              : <p className={styles.empty}>This account has no linked role record.</p>}
-            <p className={styles.scope}>This home uses the same calculations as the person’s own dashboard. Delivery actions and other workspace pages are not connected yet.</p>
-          </div> : <section className={styles.card}><h3>Account details</h3><form onSubmit={save}>
+        <div className={styles.identity}>
+          <button type="button" aria-label="All accounts" disabled={busy} onClick={back}><ArrowLeft /></button>
+          <div><h2 ref={headingRef} tabIndex={-1}>{view.person.name || view.person.email}</h2>
+            <span>{ROLE_LABELS[view.person.role] || view.person.role}</span></div>
+          <button type="button" disabled={busy} onClick={() => { rememberPage(); setReady(false); setNotice(''); setSection(section === 'home' ? 'account' : 'home') }}>
+            {section === 'home' ? 'Details' : 'Open app'}</button>
+        </div>
+        {section === 'home' ? <div className={styles.screen} aria-busy={!ready || busy}>
+          {(!ready || busy) && <div className={styles.loading} role="status">Opening mobile app…</div>}
+          {!busy && <iframe ref={frame} key={view.viewId} className={styles.frame}
+            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
+            referrerPolicy="same-origin" title={'Mobile app for ' + (view.person.name || view.person.email)}
+            src={framePath + (framePath.includes('?') ? '&' : '?') + FRAME_PARAM + '=' + view.viewId}
+            onLoad={() => { setReady(true); setNotice('') }} />}
+        </div> : <div className={styles.scroll}><section className={styles.card}><h3>Account details</h3><form onSubmit={save}>
             <label>Name<input value={name} onChange={e => setName(e.target.value)} readOnly={!isActions} disabled={busy} required maxLength={120} autoComplete="off" /></label>
             <label>Phone<input type="tel" value={phone} onChange={e => setPhone(e.target.value)} readOnly={!isActions} disabled={busy} maxLength={40} autoComplete="off" /></label>
             <label>Email<span className={styles.value}>{view.person.email}</span></label>
             {isActions && <button className={styles.primary} disabled={busy} type="submit"><Check aria-hidden="true" />{busy ? 'Please wait…' : 'Save contact details'}</button>}
-          </form></section>}
-          {!hasWorkspace && <p className={styles.scope}>Account details only. This role’s workspace is not connected to this panel yet.</p>}
-        </div>
+          </form></section></div>}
         <footer className={styles.footer}>
-          {confirm ? <div className={styles.confirm}><strong>Enable contact editing for {view.person.name || view.person.email}?</strong><p>Changes are made by your admin account. Switching people resets to read-only.</p><div><button disabled={busy} onClick={() => setConfirm(false)}>Cancel</button><button disabled={busy} className={styles.primary} onClick={() => mode('actions')}>{busy ? 'Enabling…' : 'Enable actions'}</button></div></div>
-            : <button disabled={busy} className={isActions ? styles.returnButton : styles.primary} onClick={() => isActions ? mode('read') : setConfirm(true)}>{isActions ? <LockKeyhole aria-hidden="true" /> : <Pencil aria-hidden="true" />}{isActions ? 'Return to read-only' : 'Enable actions'}</button>}
+          {confirm ? <div className={styles.confirm}><strong>Enable actions for {view.person.name || view.person.email}?</strong>
+            <p>Delivery, payment and other changes will affect live records. Switching people returns to read-only.</p>
+            <div><button disabled={busy} onClick={() => setConfirm(false)}>Cancel</button>
+              <button disabled={busy} className={styles.primary} onClick={() => mode('actions')}>{busy ? 'Enabling…' : 'Enable actions'}</button></div></div>
+            : <div className={styles.modeRow}>
+              <span className={styles.mode} data-actions={isActions || undefined}>{isActions ? <Pencil aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}{isActions ? 'Actions enabled' : 'Read-only'}</span>
+              <button disabled={busy} className={isActions ? styles.returnButton : styles.primary} onClick={() => isActions ? mode('read') : setConfirm(true)}>{isActions ? 'Return to read-only' : 'Enable actions'}</button>
+            </div>}
         </footer>
       </> : <>
         <div className={styles.intro}><h2>Open an account</h2><p>Choose a person. Always starts read-only.</p></div>
         <label className={styles.search}><Search aria-hidden="true" /><input ref={searchRef} aria-label="Search accounts by name or email" placeholder="Search name or email" value={query} onChange={e => { setQuery(e.target.value); setPage(0); setLoading(true) }} /></label>
-        <div className={styles.scroll} aria-busy={loading || busy}>{loading ? <p className={styles.empty}>Loading accounts…</p> : directory.people.length ? <ul className={styles.people}>{directory.people.map(person => <li key={person.id}><button disabled={busy} onClick={() => select(person.id)}><span className={styles.smallAvatar}>{(person.name || person.email).charAt(0).toUpperCase()}</span><span><strong>{person.name || person.email}</strong><small>{ROLE_LABELS[person.role] || person.role}</small><small>{person.email}</small></span><LockKeyhole aria-label="Opens read-only" /></button></li>)}</ul> : <p className={styles.empty}>No matching accounts.</p>}</div>
+        <div className={styles.scroll} aria-busy={loading || busy}>{loading ? <p className={styles.empty}>Loading accounts…</p> : directory.people.length ? <ul className={styles.people}>{directory.people.map(person => <li key={person.id}><button disabled={busy || (!person.approved && person.role !== 'admin')} onClick={() => select(person.id)}><span className={styles.smallAvatar}>{(person.name || person.email).charAt(0).toUpperCase()}</span><span><strong>{person.name || person.email}</strong><small>{ROLE_LABELS[person.role] || person.role}</small><small>{!person.approved && person.role !== 'admin' ? 'Pending approval' : person.email}</small></span><LockKeyhole aria-label="Opens read-only" /></button></li>)}</ul> : <p className={styles.empty}>No matching accounts.</p>}</div>
         <div className={styles.pagination}><button disabled={page === 0 || loading || busy} onClick={() => { setLoading(true); setPage(page - 1) }}>Previous</button><span>Page {page + 1}</span><button disabled={!directory.hasMore || loading || busy} onClick={() => { setLoading(true); setPage(page + 1) }}>Next</button></div>
       </>}
       {(error || notice) && <p className={styles.message} role={error ? 'alert' : 'status'} data-error={Boolean(error) || undefined}>{error || notice}</p>}

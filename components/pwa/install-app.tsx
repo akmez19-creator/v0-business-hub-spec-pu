@@ -30,6 +30,7 @@ export function InstallApp() {
   const [open, setOpen] = useState(false)
 
   useEffect(() => {
+    if (window.self !== window.top) return
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {})
     if (isStandalone()) return
 

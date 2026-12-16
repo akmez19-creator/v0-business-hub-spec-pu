@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
+import { phoneContext } from '@/lib/admin-account-panel/server'
 import { Camera, ChevronRight, ImageIcon, PackageOpen, Play, Plus } from 'lucide-react'
 import { createAdminClient } from '@/lib/supabase/server'
 import { getSupplierSession, supplierRedirect } from '@/lib/supplier-portal/auth'
@@ -17,6 +18,9 @@ const STATUS_TONE: Record<ListingRow['status'], string> = {
 export default async function SupplierHome({ searchParams }: { searchParams: Promise<{ sent?: string }> }) {
   const { sent } = await searchParams
   const session = await getSupplierSession()
+  if (session.state === 'pending' && await phoneContext()) {
+    return <p className="p-6">This supplier has no linked record yet. Opening this view will not create one.</p>
+  }
   if (session.state !== 'ok') redirect(supplierRedirect(session))
   const db = createAdminClient()
   const { data } = await db.from('supplier_listings').select('*').eq('supplier_id', session.supplierId).order('updated_at', { ascending: false })

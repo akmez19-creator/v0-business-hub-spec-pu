@@ -1,3 +1,5 @@
+import { frameId, phoneGate } from '@/lib/admin-account-panel/gate'
+import { INTERNAL_HEADER } from '@/lib/admin-account-panel/policy'
 import { updateSession } from '@/lib/supabase/proxy'
 import { type NextRequest, NextResponse } from 'next/server'
 
@@ -51,6 +53,13 @@ function authUnavailableResponse(request: NextRequest) {
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
+  if (request.headers.has(INTERNAL_HEADER)) return new NextResponse('Invalid request', { status: 403 })
+  const phone = frameId(request)
+  if (phone !== null) {
+    const { response, user, authUnavailable } = await updateSession(request)
+    if (authUnavailable) return withSessionCookies(authUnavailableResponse(request), response)
+    return withSessionCookies(await phoneGate(request, phone, user?.id), response)
+  }
 
   // These pages render without a session. In particular, an expired cookie
   // must not make the login/recovery screen wait on the service it recovers.
@@ -138,6 +147,7 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
+  runtime: 'nodejs',
   matcher: [
     '/((?!_next/static|_next/image|favicon.ico|\\.well-known/workflow/|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],

@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 
-export const PANEL_COOKIE = 'admin-account-panel'
+export const PANEL_COOKIE = 'mbm-account-view-v2'
 export const PANEL_TTL_SECONDS = 10 * 60
 export type PanelCapability = {
   version: 1

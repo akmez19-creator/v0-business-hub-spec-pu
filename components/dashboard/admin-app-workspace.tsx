@@ -125,7 +125,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
       <div className={styles.breadcrumb}><span>{activeModule && !isHome ? activeModule.label : 'Workspace'}</span><ChevronRight aria-hidden="true" /><strong>{currentTitle}</strong></div>
       <button className={styles.searchButton} onClick={event => openMenu('search', event.currentTarget)} aria-label="Search all workspace pages"><Search aria-hidden="true" /><span>Search anything…</span><kbd>⌘ K</kbd></button>
       <div className={styles.accountActions}>
-        <button ref={accountPanelButton} className={styles.accountsButton} aria-expanded={accountPanel} onClick={() => setAccountPanel(value => !value)}><Smartphone aria-hidden="true" /><span>Accounts</span></button>
+        <button ref={accountPanelButton} className={styles.accountsButton} aria-label="Accounts" aria-expanded={accountPanel} onClick={() => setAccountPanel(value => !value)}><Smartphone aria-hidden="true" /><span>Accounts</span></button>
         <DropdownMenu><DropdownMenuTrigger asChild><button className={styles.account} aria-label="Open account menu"><span className={styles.avatar}>{(profile.name || profile.email).charAt(0).toUpperCase()}</span><span><strong>{profile.name || 'My account'}</strong><small>Administrator</small></span><ChevronDown aria-hidden="true" /></button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" className={styles.accountMenu}>
             <DropdownMenuLabel>{profile.name || 'Your account'}</DropdownMenuLabel><DropdownMenuSeparator />

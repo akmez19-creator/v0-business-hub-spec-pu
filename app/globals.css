@@ -1371,3 +1371,14 @@ body:has(.local-order-print) {
     animation: none;
   }
 }
+
+/* Keep the same phone canvas for staff on wider displays. Wall displays
+   and the responsive admin shell have their own independent sizing. */
+@media screen and (min-width: 541px) {
+  [data-mobile-workspace]:not(:has([data-tv-wall])),
+  [data-mobile-workspace] .game-bg > header.fixed,
+  [data-mobile-workspace] .game-bg > nav.fixed {
+    max-width: 480px;
+    margin-inline: auto;
+  }
+}

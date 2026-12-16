@@ -23,8 +23,7 @@ import {
 import { ProgressRing } from '@/components/ui/gamification'
 
 interface ContractorDashboardContentProps {
-  hasNic: boolean
-  embedded?: boolean
+  contractor: any
   stats: {
     todayTotal: number
     todayDelivered: number
@@ -57,8 +56,7 @@ interface ContractorDashboardContentProps {
 }
 
 export function ContractorDashboardContent({
-  hasNic,
-  embedded = false,
+  contractor,
   stats,
   riderBreakdown,
   recentPayouts,
@@ -69,12 +67,12 @@ export function ContractorDashboardContent({
 
   const displayedRiders = showAllRiders ? riderBreakdown : riderBreakdown.slice(0, 4)
 
-  const needsNicVerification = !hasNic && !nicDismissed
+  const needsNicVerification = !contractor.nic_number && !nicDismissed
 
   return (
     <div className="px-4 py-4 space-y-4">
       {/* NIC Nudge -- links to Settings */}
-      {needsNicVerification && !embedded && (
+      {needsNicVerification && (
         <Link
           href="/dashboard/contractors/settings"
           className="relative flex items-center gap-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 hover:bg-amber-500/15 transition-colors"
@@ -284,7 +282,7 @@ export function ContractorDashboardContent({
       </div>
 
       {/* Quick Links */}
-      {!embedded && <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3">
         <Link
           href="/dashboard/contractors/deliveries"
           className="glass-card rounded-xl p-4 flex items-center gap-3 active:scale-[0.98] transition-transform"
@@ -312,7 +310,7 @@ export function ContractorDashboardContent({
           </div>
           <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
         </Link>
-      </div>}
+      </div>
 
       {/* Recent Payouts */}
       {recentPayouts.length > 0 && (

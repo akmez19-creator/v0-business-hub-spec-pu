@@ -8,5 +8,5 @@ export const metadata: Metadata = {
 }
 
 export default function SupplierLayout({ children }: { children: React.ReactNode }) {
-  return <div className="min-h-dvh bg-background text-foreground">{children}</div>
+  return <div data-mobile-workspace className="min-h-dvh bg-background text-foreground">{children}</div>
 }

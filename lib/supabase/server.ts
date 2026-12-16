@@ -1,3 +1,4 @@
+import { guardServiceFetch, phoneClient, phoneContext } from '@/lib/admin-account-panel/server'
 import { createServerClient } from '@supabase/ssr'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
@@ -8,6 +9,8 @@ import { cookies } from 'next/headers'
  * it.
  */
 export async function createClient() {
+  const phone = await phoneContext()
+  if (phone) return phoneClient(phone)
   const cookieStore = await cookies()
 
   return createServerClient(
@@ -45,12 +48,12 @@ export function createAdminClient() {
     return createSupabaseClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-      { auth: { persistSession: false, autoRefreshToken: false } }
+      { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: guardServiceFetch } }
     )
   }
   return createSupabaseClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     serviceKey,
-    { auth: { persistSession: false, autoRefreshToken: false } }
+    { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: guardServiceFetch } }
   )
 }

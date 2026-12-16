@@ -7,4 +7,15 @@
 @media(max-width:900px){.panel{top:65px;bottom:70px;width:min(410px,100%);box-shadow:-15px 0 40px #253e3420;padding:10px 12px}.phone{border-width:3px;border-radius:24px}.card input{font-size:16px}}
 @media print{.panel{display:none}}
 
-.tabs{display:flex;gap:6px;padding:0 14px 10px}.tabs button{flex:1;min-height:36px;border:1px solid #dce5d7;background:white;border-radius:10px;font-size:11px;color:#526b57}.tabs button[aria-current]{background:#e7efdf;color:#2c573c;border-color:#baceb1}.workspace{--background:#f8faf6;--foreground:#263e35;--card:#fff;--card-foreground:#263e35;--muted:#edf2e8;--muted-foreground:#667a69;--border:#dce5d7;--primary:#24583e;--primary-foreground:#fff;color:var(--foreground)}.workspace :global(.glass-card){background:#fff;border:1px solid #dce5d7;box-shadow:none}.workspace :global(.glass-card *){box-sizing:border-box}
+.screen{position:relative;flex:1;min-height:0;isolation:isolate;background:#f7f9fa}
+.frame,.loading{position:absolute;inset:0;width:100%;height:100%;border:0;display:block}
+.loading{display:grid;place-items:center;font-size:13px;color:#415e50;background:white;z-index:1}
+.identity,.modeRow{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.identity{padding:7px 10px;background:#fff;border-bottom:1px solid #dce6de}
+.identity>div{flex:1;min-width:0}.identity h2{font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.identity span{display:block;font-size:11px;color:#54685d}
+.identity button{display:grid;place-items:center;padding:0 9px;min-height:38px;border-radius:11px;background:#edf3ee;color:#365745;font-size:12px}
+.identity svg{width:17px}.modeRow>button{width:auto;min-height:38px;flex-shrink:0}.modeRow .mode{font-size:11px}
+.panel .footer{padding:9px 13px max(9px,env(safe-area-inset-bottom));flex-shrink:0}
+@media(max-width:600px){.panel{inset:0;width:100%;z-index:100;padding:env(safe-area-inset-top) 0 0;gap:0}.heading{padding:3px 14px}.phone{border:0;border-radius:0}.search input{font-size:16px}}
+@media(max-height:620px){.panel{gap:0;padding-block:0}.phone{border-radius:13px}.panel .footer{padding-block:4px}.identity{padding-block:3px}.heading{min-height:28px}}

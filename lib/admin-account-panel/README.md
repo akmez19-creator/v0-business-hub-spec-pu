@@ -1,27 +1,15 @@
-# Admin account panel — work in progress
+# Admin account view
 
-This branch is a foundation, not full account impersonation. Do not release it as a completed mobile workspace.
+The account picker opens the existing dashboard or supplier portal in an independent phone viewport. It uses real pages, permissions and mobile navigation. There is no separate copy of the delivery or payment logic.
 
-Implemented:
-- Admin-only searchable directory and a phone-shaped right panel.
-- Server-signed capability bound to the admin and selected account, expiring after ten minutes.
-- Opening any account starts read-only. Confirmed mode changes rotate the view identifier.
-- The contact update endpoint rejects read-only, expired, forged, stale, non-admin and wrong-target requests.
-- Allowed edits: profile name and phone only. No login/session replacement, role/approval/email/password changes, payment actions or delivery updates.
-- Rider and contractor home summaries now reuse the real dashboard components and shared calculation loaders. Embedded mode removes links that would escape into the admin account.
-- Other roles currently expose account details only; remaining operational pages and mutations are not connected.
-- Local HTML preview uses clearly labeled sample accounts and never calls production services.
+## Access boundary
 
-Validation:
-`npx vitest run --config vitest.account-panel.config.ts`
-21 tests pass, covering capability enforcement, selected-rider scoping, per-delivery/daily pay, contractor team scoping, client-stop deduplication and private identity-field redaction. Targeted TypeScript check for the endpoint, panel and refactored rider/contractor pages passes. The wider navigation type check still reports the existing incomplete role configuration in role-switcher.tsx.
-Browser preview verified: opening read-only, confirmation, enabling actions, switching from rider to contractor resets to read-only.
+- A verified administrator can select an approved account. Selection starts in read-only mode. Changes require confirmation, a matching target and the current signed view. Changing mode rotates the identifier. Only one view is current per browser. It expires after ten minutes.
+- A view identifier alone grants no access. Middleware verifies the admin login, the HTTP-only capability, the actor's current role and the target's approval. It strips parent credentials and sends a signed request context downstream. Unmarked parent requests keep their own identity.
+- Browse requests cannot write, even after enabling actions. Read-only requests reject mutation verbs before Next handlers run. The server also guards service-client traffic and suppresses automatic stock rescheduling, supplier creation and ad cache updates. A read that relies on a POST may require actions mode.
+- Ordinary data requests use the target's authenticated PostgREST role with a short lifetime and admin attribution. The database credential stays server-side. Browser queries use a same-origin endpoint limited to the native app's data resources. Server handlers retain their usual business checks. Login, password changes, linked-account switching and nested account views are outside this interface.
+- The operational path requires the project's existing compatible Supabase JWT signing secret. If support authorization or role checks fail, never fall back to a service identity for ordinary queries.
 
-Still required to fulfill the request:
-- Connect the remaining role homes and operational subpages to an explicit selected-account context without replacing the admin session. Rider and contractor home reads are implemented, not their complete apps.
-- Audit every mutation entry point used by those pages (server actions, HTTP routes and browser Supabase calls), with read-only checks at the server/database boundary and explicit admin actor attribution.
-- Validate non-admin mobile-only layouts independently from the admin's desktop/tablet/mobile layout.
-- Integration tests against a non-production service boundary; production is shared by current previews.
-- Responsive browser verification of the complete workspace and a reviewed release.
+## Checks
 
-The existing role switcher only changes navigation. Existing rider/contractor pages select their data from the authenticated user, so embedding those pages in an iframe would not accomplish this request. Do not remove authorization checks or mint a writable user session to simulate read-only access.
+Run the account panel Vitest configuration. Test mutation paths with isolated data only. Production and Vercel previews can share real business records. Verify native home, menu, orders, payments and return-to-admin navigation without submitting changes.

@@ -127,6 +127,7 @@
 }
 @media print { .app { display:block; height:auto; overflow:visible; } .sidebar,.topbar,.bottomNav,.pageTabs { display:none !important; } .main,.content { overflow:visible; padding:0; max-width:none; } }
 
+:global(html[data-mbm-phone]) .accountsButton{display:none}
 .accountsButton{display:flex;align-items:center;gap:7px;min-height:40px;padding:8px 11px;border:1px solid #dfe7d7;border-radius:10px;color:#45613f;background:#f5f8f0;font-size:11px!important}.accountsButton svg{width:17px;height:17px}.accountsButton[aria-expanded=true]{background:#e4eedb;border-color:#b8cfa9}
 @media(min-width:1200px){.app[data-account-panel] .main{margin-right:410px}}
 @media(max-width:600px){.accountsButton{min-width:39px;padding:8px}.accountsButton span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
