@@ -35,3 +35,10 @@ it('resolves an offer to its own photo and prefers an exact pack name', () => {
   expect(photo('Airfryer Paper - Set of 3', 'paper')).toBe('pack.jpg')
   expect(photo('Hot Air Styler - Pink - B1G1')).toBeNull()
 })
+
+it('uses a matching quantity suffix for a photo only when no exact model exists', () => {
+  const photo = stockPhotoLookup(catalogue)
+  expect(photo('Airfryer Paper x2', null, 2)).toBe('paper.jpg')
+  expect(photo('Airfryer Paper x2', null, 1)).toBeNull()
+  expect(photo('Airfryer Paper X2', null, 2)).toBeNull()
+})

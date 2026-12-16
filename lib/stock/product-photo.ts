@@ -17,8 +17,15 @@ export function stockPhotoLookup(products: readonly ProductPhoto[]) {
     matches.set(row.id, row.image_url || null)
     byName.set(name, matches)
   }
-  return (product?: string | null, id?: string | null): string | null => {
-    for (const candidate of productTextCandidates(product || '')) {
+  return (product?: string | null, id?: string | null, qty?: number | null): string | null => {
+    const text = product?.trim() || ''
+    const count = / x(\d+)$/.exec(text)
+    // Older cart text may include the same quantity as the qty column. Always
+    // prefer a real catalogue name ending in xN, and never strip a model alone.
+    const candidates = count && !/[,;+]/.test(text) && Number(count[1]) === qty
+      ? [text, ...productTextCandidates(text.slice(0, count.index))]
+      : productTextCandidates(text)
+    for (const candidate of candidates) {
       const matches = byName.get(key(candidate))
       if (!matches) continue
       if (id && matches.has(id)) return matches.get(id) ?? null

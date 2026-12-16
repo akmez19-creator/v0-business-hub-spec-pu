@@ -1,3 +1,5 @@
+import Link from 'next/link'
+import { UpcomingProducts } from '@/components/stock/upcoming-products'
 import { Suspense } from 'react'
 import { OpeningProductCheck } from '@/components/stock/opening-product-check'
 import { redirect } from 'next/navigation'
@@ -16,7 +18,7 @@ import { fetchAll } from '@/lib/supabase/fetch-all'
  * Storekeeper › Opening stock: the owner's "STOCK SHEET DAILY" - products down, riders across, units in the
  * cells, named as on the AD list. Built live from the day's orders (the same rows the riders' sheets use).
  */
-export default async function OpeningStockPage({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
+export default async function OpeningStockPage({ searchParams }: { searchParams: Promise<{ date?: string; check?: string }> }) {
   const sp = await searchParams
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -26,6 +28,7 @@ export default async function OpeningStockPage({ searchParams }: { searchParams:
   if (!profile || !['storekeeper', 'admin', 'manager'].includes(profile.role)) redirect('/dashboard')
 
   const today = muToday()
+  if (profile.role === 'admin' && sp.check === 'upcoming') return <UpcomingProducts db={db} today={today} />
   const date = sp.date && /^\d{4}-\d{2}-\d{2}$/.test(sp.date) && new Date(`${sp.date}T00:00:00Z`).toJSON()?.slice(0, 10) === sp.date ? sp.date : (await planningDay(db)).planDay
   if (date >= today) {
     const [due, rolled] = await Promise.all([
@@ -41,6 +44,7 @@ export default async function OpeningStockPage({ searchParams }: { searchParams:
             <OpeningProductCheck rows={rows} date={date} db={db} />
           </Suspense>
         )}
+        {profile.role === 'admin' && <Link prefetch={false} className="text-xs underline" href="/dashboard/storekeeper/opening-stock?check=upcoming">Check all scheduled products</Link>}
         <OpeningStockMatrix date={date} basePath="/dashboard/storekeeper/opening-stock" rows={rows} />
       </div>
     )
