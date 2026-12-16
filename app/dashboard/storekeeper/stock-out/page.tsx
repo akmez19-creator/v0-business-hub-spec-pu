@@ -231,7 +231,7 @@ export default async function StockOutPage({ searchParams }: PageProps) {
       contractor_name: d.contractor_id ? (contractorMap.get(d.contractor_id) || 'Unknown') : 'Unassigned',
       product_id: d.product_id,
       products: labelOf(d.products) || 'Unknown Product',
-      product_image: photoFor(d.products, d.product_id),
+      product_image: photoFor(d.products, d.product_id, d.qty),
       sold_out: soldOutSet.has(d.products || ''),
       // Units the STORE hands out = order qty minus the units already on his van (partial keeps: van_qty < qty).
       qty: Math.max(0, (Number(d.qty) || 1) - Math.min(Number(d.qty) || 1, Number((d as unknown as { van_qty?: number | null }).van_qty ?? 0))),
