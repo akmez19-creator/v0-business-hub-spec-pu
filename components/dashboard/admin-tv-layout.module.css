@@ -17,6 +17,8 @@
  .sales > header { gap:14px; }
  .sales > header > div:first-child { flex-wrap:wrap; gap:4px 12px; }
  .sales > header button,.sales > header a { min-height:44px; }
+ .sales [data-tv-mascot-toggle] { display:none; }
+ .sales [aria-label="Period"] { flex-wrap:wrap; max-width:100%; }
  .sales [data-tv-kpis] { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); overflow:visible; }
  .sales [data-tv-kpis] > div { min-height:76px; padding:12px 10px; border:0; border-bottom:1px solid var(--border); }
  .sales [data-tv-kpis] p { white-space:normal; overflow:visible; }

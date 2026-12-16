@@ -330,6 +330,7 @@
 .dialog[data-admin-menu] .dialogBody { border-color:#d5deeb; }
 .dialog[data-admin-menu] .categories { background:#eaf0f8; border-color:#d5deeb; }
 .dialog[data-admin-menu] .category { color:#435971; }
+.dialog[data-admin-menu] .category:hover { background:#dce8f7; }
 .dialog[data-admin-menu] .category > svg { color:#526e8b; }
 .dialog[data-admin-menu] .category[aria-pressed="true"] { background:#dbe9f9; border-color:#b2c7e0; color:#253f64; }
 .dialog[data-admin-menu] .categoryCount { color:#506887; background:#f5f8fc; border-color:#cbd7e5; }

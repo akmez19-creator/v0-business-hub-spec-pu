@@ -585,6 +585,14 @@ export function TvDashboard({
   // from the header). Its AI briefing reads the wall via a stable snapshot
   // getter so the cat's internal timers survive re-renders.
   const [showRulesCat, setShowRulesCat] = useState(true)
+  const [compactScreen, setCompactScreen] = useState(true)
+  useEffect(() => {
+    const screen = window.matchMedia('(max-width: 1023px)')
+    const update = () => setCompactScreen(screen.matches)
+    update()
+    screen.addEventListener('change', update)
+    return () => screen.removeEventListener('change', update)
+  }, [])
   const snapshotRef = useRef<() => unknown>(() => ({}))
   const getWallSnapshot = useCallback(() => snapshotRef.current(), [])
   // Stable signature of today's edited products so the sync effect only
@@ -1998,6 +2006,7 @@ export function TvDashboard({
             </button>
           </div>
           <button
+            data-tv-mascot-toggle
             onClick={() => setShowRulesCat((v) => !v)}
             className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
               showRulesCat
@@ -2092,7 +2101,7 @@ export function TvDashboard({
       {/* The animated cat mascot - one system with the breaking-news bar:
           it plays when the wall is clean and goes on duty (red, urgent,
           wearing the same count) whenever ACTION NEEDED has items */}
-      {showRulesCat && (
+      {showRulesCat && (!adminLayout || !compactScreen) && (
         <TvRulesCat
           getSnapshot={getWallSnapshot}
           alertCount={tickerItems.length + stalledItems.length}
