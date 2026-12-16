@@ -53,3 +53,47 @@
  .sales [data-tv-ticker] > div:last-of-type { overflow-x:auto; }
  .sales [data-tv-ticker] > div:last-of-type > div { animation:none !important; }
 }
+
+.storeWall {
+  --muted-foreground:#a9bfca;
+  --card:#14262e;
+  --border:#304650;
+  background:#0b171e;
+  padding: max(12px,env(safe-area-inset-top)) clamp(12px,1.2vw,28px) max(12px,env(safe-area-inset-bottom));
+  overflow-y:auto;
+  gap:10px;
+}
+.storeWall > header, .storeWall > section { min-width:0; }
+.storeWall > header > div:last-child { gap:6px; }
+.storeWall [data-operations-main] { min-height:320px; }
+.storeWall [data-operations-main] > section { min-width:0; }
+.storeWall [aria-label="Scheduled orders by preparation status"] { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.storeActions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; flex:none; }
+.storeActions a { border:1px solid #34545e; border-radius:14px; background:#142d36; padding:10px 15px; color:#bdd3da; font-size:13px; }
+.storeActions a:hover, .storeActions a:focus-visible { background:#1d4249; outline:2px solid #98e7cc; }
+.storeActions span { display:flex; align-items:center; justify-content:space-between; font-weight:600; color:#acf0d6; font-size:15px; }
+.storeActions strong { font-size:clamp(22px,1.8vw,34px); font-variant-numeric:tabular-nums; color:white; line-height:1.25; }
+@media(min-width:1024px) {
+ .storeWall [data-operations-main] { grid-template-columns:minmax(0,1fr) clamp(270px,24vw,420px); }
+ .storeWall .riderTable thead { position:sticky; top:-8px; background:#14262e; z-index:1; }
+ .storeWall > section[aria-label="Selected delivery date"] { padding-block:7px; }
+}
+@media(min-width:640px) and (max-width:1023px) {
+ .storeWall .mobileRiders { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media(max-width:1023px) {
+ .storeWall [data-operations-main] { min-height:auto; }
+ .storeWall [data-operations-main] > section { padding:0; background:none; border:0; }
+ .storeWall .riderCard { background:#14262e; }
+ .storeWall > header h1 { font-size:19px; }
+ .storeWall > header > div:first-child > span, .storeWall > header > div:last-child > div:first-child { display:none; }
+ .storeWall > header > div:last-child { flex-wrap:nowrap; }
+ .storeWall > section[aria-label="Selected delivery date"] { padding:10px; gap:8px; }
+ .storeWall h2 { font-size:18px; }
+ .storeWall [aria-label="Scheduled orders by preparation status"] { grid-template-columns:1fr; }
+}
+@media(max-width:700px) {
+ .storeActions { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+ .storeActions a { padding:8px 10px; font-size:12px; }
+ .storeActions span { font-size:13px; }
+}

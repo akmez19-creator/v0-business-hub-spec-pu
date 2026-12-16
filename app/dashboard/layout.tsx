@@ -77,7 +77,7 @@ export default async function DashboardLayout({
   if (isMobileRole) {
     return (
       <RoleSwitcherProvider actualRole={profile.role}>
-        <div data-mobile-workspace className="min-h-screen bg-background">
+        <div data-mobile-workspace={profile.role === 'storekeeper' ? undefined : true} className="min-h-screen bg-background">
           {children}
         </div>
       </RoleSwitcherProvider>
