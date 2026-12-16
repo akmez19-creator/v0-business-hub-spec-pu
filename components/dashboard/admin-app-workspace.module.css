@@ -46,6 +46,17 @@
 .account > svg { width:13px; height:13px; margin-left:3px; color:#8f9b86; }
 .main { grid-column:2; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#c9d3c0 transparent; }
 .content { width:100%; max-width:1660px; margin-inline:auto; padding:28px 34px 36px; min-width:0; }
+.content:not([data-home]):not([data-tv]) {
+ --background:#f6f7f2; --foreground:#263e35;
+ --card:#fff; --card-foreground:#263e35;
+ --popover:#fff; --popover-foreground:#263e35;
+ --primary:#24583e; --primary-foreground:#fff;
+ --secondary:#eaf0e4; --secondary-foreground:#38543c;
+ --muted:#edf1e8; --muted-foreground:#65745f;
+ --accent:#e5eddf; --accent-foreground:#315339;
+ --border:#dce4d6; --input:#dce4d6; --ring:#497a50;
+ color:var(--foreground); color-scheme:light;
+}
 .content[data-home] { max-width:1420px; padding:35px 38px 40px; }
 .pageTabs { display:flex; gap:6px; overflow-x:auto; padding:0 0 12px; margin-bottom:20px; border-bottom:1px solid #dfe7d7; scrollbar-width:thin; }
 .pageTabs a { display:flex; align-items:center; flex-shrink:0; min-height:40px; padding:8px 12px; border-radius:8px; color:#73836c; font-size:12px; }
