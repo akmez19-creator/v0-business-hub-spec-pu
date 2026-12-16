@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { customerReplyUrl, deliveryMessage } from './customer-brand'
 
 test('receipt URLs keep their token on the branded production host', () => {
-  expect(customerReplyUrl('Ab123Zxy')).toBe('https://madebymoris.vercel.app/reply/Ab123Zxy')
+  expect(customerReplyUrl('Ab123Zxy')).toBe('https://www.madebymoris.co/reply/Ab123Zxy')
   expect(customerReplyUrl('a/b')).toMatch(/reply\/a%2Fb$/)
 })
 test('delivery drafts brand only the template and preserve customer names', () => {

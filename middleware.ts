@@ -1,3 +1,4 @@
+import { primaryPageUrl } from '@/lib/primary-domain'
 import { frameId, phoneGate } from '@/lib/admin-account-panel/gate'
 import { INTERNAL_HEADER } from '@/lib/admin-account-panel/policy'
 import { updateSession } from '@/lib/supabase/proxy'
@@ -60,6 +61,9 @@ export async function middleware(request: NextRequest) {
     if (authUnavailable) return withSessionCookies(authUnavailableResponse(request), response)
     return withSessionCookies(await phoneGate(request, phone, user?.id), response)
   }
+
+  const primary = primaryPageUrl(request)
+  if (primary) return NextResponse.redirect(primary, { status: 307, headers: { 'Cache-Control': 'private, no-store' } })
 
   // These pages render without a session. In particular, an expired cookie
   // must not make the login/recovery screen wait on the service it recovers.
@@ -133,6 +137,9 @@ export async function middleware(request: NextRequest) {
 
   // Redirect to login if not authenticated and trying to access protected routes
   if (!user && (pathname.startsWith('/dashboard') || pathname === '/supplier' || pathname.startsWith('/supplier/'))) {
+    // Let existing signed-in staff finish their rounds on the original host.
+    const target = primaryPageUrl(request, true)
+    if (target) return withSessionCookies(NextResponse.redirect(target, { status: 307, headers: { 'Cache-Control': 'private, no-store' } }), response)
     return withSessionCookies(redirectToLogin(request), response)
   }
 
