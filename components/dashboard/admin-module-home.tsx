@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { ArrowLeft, ArrowUpRight, ChevronRight, Search, Star, Truck, Tv } from 'lucide-react'
 import { adminModules, getAdminNavigationDestinations } from './admin-navigation-model'
 import styles from './admin-module-home.module.css'
+import { AdminHomeLink } from './admin-home-link'
 
 const destinations = getAdminNavigationDestinations()
 const pages = destinations.filter(page => page.href !== '/dashboard')
@@ -40,10 +41,10 @@ export function AdminModuleBrowser({ moduleId, query = '', pins = [], onTogglePi
 
   return <div className={styles.modules}>{adminModules.map(module => {
     const count = pages.filter(page => page.group === module.id).length
-    return <Link key={module.id} href={`/dashboard?module=${module.id}`} prefetch={false} onClick={onNavigate} className={styles.module}>
+    return <AdminHomeLink key={module.id} moduleId={module.id} onClick={onNavigate} className={styles.module}>
       <span className={styles.moduleTop}><span className={styles.icon}><module.icon aria-hidden="true" /></span><ArrowUpRight aria-hidden="true" /></span>
       <strong>{module.label}</strong><span className={styles.moduleDescription}>{module.description}</span><small>{count} pages</small>
-    </Link>
+    </AdminHomeLink>
   })}</div>
 }
 
@@ -53,7 +54,7 @@ export function AdminModuleHome({ name, moduleId, pins = everydayPages, onToggle
 
   return <div className={styles.home}>
     {active ? <header className={styles.heading}>
-      <Link href="/dashboard" prefetch={false} className={styles.back}><ArrowLeft aria-hidden="true" />All modules</Link>
+      <AdminHomeLink className={styles.back}><ArrowLeft aria-hidden="true" />All modules</AdminHomeLink>
       <h1>{active.label}</h1><p>{active.description}</p>
     </header> : <>
       <header className={styles.heading}><span className={styles.eyebrow}>YOUR BUSINESS, CONNECTED</span><h1>Welcome back, {name.split(' ')[0]}<span>.</span></h1><p>Everything you need. One place to work.</p></header>
