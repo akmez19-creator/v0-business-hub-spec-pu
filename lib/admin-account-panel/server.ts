@@ -37,11 +37,21 @@ function clean(value: unknown): unknown {
     .map(([key, field]) => [key, clean(field)]))
 }
 
+// PostgREST uses POST for these existing SQL reads, including the STABLE
+// agent lookups. Only server code can call them. Browser data paths exclude RPCs.
+const readFunctions = new Set([
+  'search_clients_for_agent', 'get_agent_entries_for_day', 'get_client_orders_for_agent',
+  'get_client_last_delivery', 'get_client_open_orders', 'get_client_order_history',
+  'get_duplicate_open_orders', 'get_stock_count_summary', 'get_stock_shortfalls',
+  'get_product_stock_summary', 'get_product_client_stats', 'get_product_cross_sell_stats',
+  'get_product_page_client_stats', 'get_ad_revenue_stats', 'get_ad_revenue_unattributed',
+])
 export async function phoneFetch(view: PhoneContext, input: RequestInfo | URL, init?: RequestInit, privileged = false) {
   const request = new Request(input, init)
   const url = new URL(request.url)
   const db = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!)
-  const read = isRead(request.method)
+  const rpc = /^\/rest\/v1\/rpc\/([a-z_]+)$/.exec(url.pathname)?.[1]
+  const read = isRead(request.method) || (request.method === 'POST' && !!rpc && readFunctions.has(rpc))
   if (url.origin !== db.origin || !/^\/(rest|storage)\/v1\//.test(url.pathname) ||
       (!read && !view.canWrite) || view.expiresAt <= Date.now()) return forbidden()
   // An existing business handler may intentionally use the server admin client,

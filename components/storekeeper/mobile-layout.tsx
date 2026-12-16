@@ -69,6 +69,8 @@ export function StorekeeperMobileLayout({
   const [generatingAvatar, setGeneratingAvatar] = useState(false)
 
   const startHideTimer = useCallback(() => {
+    // In the admin phone the menu should remain discoverable until Focus is selected.
+    if (window.__mbmPhone) return
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current)
     hideTimerRef.current = setTimeout(() => setBarsVisible(false), 9000)
   }, [])
@@ -326,7 +328,7 @@ export function StorekeeperMobileLayout({
         className={cn("flex-1 overflow-y-auto px-1 transition-[padding] duration-300 scroll-pt-28", barsVisible ? "pt-[calc(7rem+env(safe-area-inset-top))] pb-[calc(5rem+env(safe-area-inset-bottom))]" : "pt-[calc(0.5rem+env(safe-area-inset-top))] pb-[calc(0.5rem+env(safe-area-inset-bottom))]")}
         onClick={(e) => { 
           // Only hide bars if clicking directly on main, not on children
-          if (e.target === e.currentTarget && barsVisible) { 
+          if (!window.__mbmPhone && e.target === e.currentTarget && barsVisible) {
             setBarsVisible(false)
             if (hideTimerRef.current) clearTimeout(hideTimerRef.current) 
           } 

@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic'
 const FIELDS = 'id,name,email,role,approved,phone,created_at,last_login'
 const response = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store, max-age=0' } })
 
-async function authorize(request: NextRequest) {
+async function authorize(request: NextRequest): Promise<{ error: NextResponse } | { actorId: string }> {
   if (request.method !== 'GET' && request.headers.get('origin') !== request.nextUrl.origin) {
     return { error: response({ error: 'Request origin was not accepted.' }, 403) } as const
   }

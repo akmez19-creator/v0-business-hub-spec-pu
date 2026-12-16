@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server'
 import { readCapability, issueCapability, sealCapability, PANEL_COOKIE } from './capability'
 import { frameId, phoneGate } from './gate'
 import { openContext, sealContext, type PhoneContext } from './context'
-import { allowedDataPath, allowedRequest, DATA_ROUTE, FRAME_HEADER, INTERNAL_HEADER, landingPage } from './policy'
+import { allowedDataPath, allowedRequest, DATA_ROUTE, LOOKUP_ROUTE, FRAME_HEADER, INTERNAL_HEADER, landingPage } from './policy'
 import { guardServiceFetch, phoneClient, phoneFetch } from './server'
 import { GET, PATCH } from '@/app/api/admin/account-panel/data/route'
 
@@ -83,6 +83,18 @@ describe('native phone requests', () => {
       }
     }
     expect(mock).not.toHaveBeenCalled()
+  })
+  it('permits only the fixed read handlers and keeps normal POSTs locked', async () => {
+    for (const mode of ['read', 'actions'] as const) {
+      const { req, view } = request(LOOKUP_ROUTE, 'POST', mode)
+      const res = await phoneGate(req, view.viewId, admin)
+      expect(res.status).toBe(200)
+      expect(openContext(res.headers.get('x-middleware-request-' + INTERNAL_HEADER)!, key).canWrite).toBe(false)
+    }
+    const data = context(false)
+    expect((await phoneFetch(data, db + '/rest/v1/rpc/get_agent_entries_for_day', { method: 'POST' })).status).toBe(200)
+    expect((await phoneFetch(data, db + '/rest/v1/rpc/approve_stock_count', { method: 'POST' })).status).toBe(403)
+    expect(allowedDataPath('/rest/v1/rpc/get_agent_entries_for_day','POST')).toBe(false)
   })
   it('allows operational actions after confirmation but browsing still cannot write', async () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {})

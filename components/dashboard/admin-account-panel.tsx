@@ -40,6 +40,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const mounted = useRef(true)
   const expiryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isActions = view?.mode === 'actions'
+  const isDirectory = !view
 
   // No local/session storage: every mount and selection starts a new read-only view.
   useEffect(() => {
@@ -54,6 +55,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   }, [])
 
   useEffect(() => {
+    if (!isDirectory) return
     const abort = new AbortController()
     const timer = setTimeout(() => {
       setLoading(true)
@@ -63,7 +65,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
         .finally(() => { if (!abort.signal.aborted) setLoading(false) })
     }, query ? 250 : 0)
     return () => { clearTimeout(timer); abort.abort() }
-  }, [query, page])
+  }, [query, page, isDirectory])
 
   useEffect(() => {
     if (!view) return
@@ -73,7 +75,8 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
       if (event.data.type === 'mbm-phone-close') { onClose(); return }
       if (event.data.type !== 'mbm-phone-denied') return
       if (event.data.status === 409) {
-        setView(null); setConfirm(false); setNotice('This view ended. Choose a person to start again.')
+        if (expiryRef.current) clearTimeout(expiryRef.current)
+        viewRef.current = null; setView(null); setConfirm(false); setNotice('This view ended. Choose a person to start again.')
       } else setNotice(viewRef.current?.mode === 'read' ? 'Read-only. Enable actions first to make changes.' : 'This operation is unavailable for this account.')
     }
     window.addEventListener('message', receive)
@@ -142,7 +145,8 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   async function back() {
     if (busy) return
     const active = viewRef.current
-    setView(null); setConfirm(false); setNotice(''); setError('')
+    if (expiryRef.current) clearTimeout(expiryRef.current)
+    setView(null); setConfirm(false); setNotice(''); setError(''); setLoading(true)
     // Keep the revocation attempt on the server; failed network requests expire after ten minutes.
     if (active) {
       setBusy(true)
@@ -171,7 +175,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
             sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
             referrerPolicy="same-origin" title={'Mobile app for ' + (view.person.name || view.person.email)}
             src={framePath + (framePath.includes('?') ? '&' : '?') + FRAME_PARAM + '=' + view.viewId}
-            onLoad={() => { setReady(true); setNotice('') }} />}
+            onLoad={() => { setReady(true) }} />}
         </div> : <div className={styles.scroll}><section className={styles.card}><h3>Account details</h3><form onSubmit={save}>
             <label>Name<input value={name} onChange={e => setName(e.target.value)} readOnly={!isActions} disabled={busy} required maxLength={120} autoComplete="off" /></label>
             <label>Phone<input type="tel" value={phone} onChange={e => setPhone(e.target.value)} readOnly={!isActions} disabled={busy} maxLength={40} autoComplete="off" /></label>

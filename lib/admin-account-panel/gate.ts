@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { PANEL_COOKIE, readCapability, isId } from './capability'
 import { panelSecret, sealContext } from './context'
-import { allowedRequest, FRAME_HEADER, FRAME_PARAM, INTERNAL_HEADER, isRead } from './policy'
+import { allowedRequest, FRAME_HEADER, FRAME_PARAM, INTERNAL_HEADER, LOOKUP_ROUTE, isRead } from './policy'
 
 export function frameId(request: NextRequest) {
   const direct = request.headers.get(FRAME_HEADER) ?? request.nextUrl.searchParams.get(FRAME_PARAM)
@@ -52,7 +52,7 @@ export async function phoneGate(request: NextRequest, id: string, actor: string 
   const admin = profiles.find((row: { id: string }) => row.id === view.actorId)
   const target = profiles.find((row: { id: string }) => row.id === view.targetId)
   if (admin?.role !== 'admin' || !target || (!target.approved && target.role !== 'admin')) return reject('Account access is unavailable.')
-  const canWrite = view.mode === 'actions' && !isRead(request.method)
+  const canWrite = path !== LOOKUP_ROUTE && view.mode === 'actions' && !isRead(request.method)
   const headers = new Headers(request.headers)
   headers.set(INTERNAL_HEADER, sealContext({ ...view, role: target.role, email: target.email, canWrite }, secret))
   // A native code path cannot accidentally open the parent login from cookies.

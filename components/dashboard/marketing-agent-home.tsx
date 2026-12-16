@@ -1,5 +1,7 @@
 'use client'
 
+import { phoneLookup } from '@/lib/admin-account-panel/browser'
+
 import { useState, useEffect, useRef } from 'react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -51,7 +53,7 @@ export function MarketingAgentHome({
 
   async function refreshOrders(phone: string) {
     setLoadingOrders(true)
-    setOrders(await getClientOrders(phone))
+    setOrders(await phoneLookup('orders', phone, () => getClientOrders(phone)).catch(() => []))
     setLoadingOrders(false)
   }
 
@@ -78,7 +80,7 @@ export function MarketingAgentHome({
     setSearching(true)
     const id = ++requestId.current
     const timer = setTimeout(async () => {
-      const found = await searchClientsForAgent(q)
+      const found = await phoneLookup('clients', q, () => searchClientsForAgent(q)).catch(() => [])
       if (id !== requestId.current) return
       setResults(found)
       setSearched(true)

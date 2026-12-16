@@ -1,5 +1,5 @@
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
-import { DATA_ROUTE, FRAME_HEADER, FRAME_PARAM } from './policy'
+import { DATA_ROUTE, FRAME_HEADER, FRAME_PARAM, LOOKUP_ROUTE } from './policy'
 
 declare global {
   interface Window { readonly __mbmPhone?: string }
@@ -42,4 +42,18 @@ export function browserPhoneClient(id: string) {
   return new Proxy(client, { get(target, property, receiver) {
     return property === 'auth' ? auth : Reflect.get(target, property, receiver)
   } })
+}
+
+export async function phoneLookup<T>(
+  kind: 'clients' | 'orders' | 'catalogue', query: string, fallback: () => Promise<T>, category?: string | null,
+): Promise<T> {
+  const id = activePhone()
+  if (!id) return fallback()
+  const response = await fetch(LOOKUP_ROUTE, {
+    method: 'POST', cache: 'no-store', credentials: 'same-origin',
+    headers: { 'content-type': 'application/json', [FRAME_HEADER]: id },
+    body: JSON.stringify({ kind, query, category }),
+  })
+  if (!response.ok) throw new Error('Account lookup unavailable')
+  return response.json()
 }

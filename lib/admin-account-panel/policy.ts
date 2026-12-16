@@ -4,7 +4,7 @@ export const FRAME_HEADER = 'x-moris-phone'
 export const INTERNAL_HEADER = 'x-moris-verified-view'
 export const FRAME_PARAM = '__phone'
 export const DATA_ROUTE = '/api/admin/account-panel/data'
-export const ACCOUNT_ROUTE = '/api/admin/account-panel'
+export const LOOKUP_ROUTE = '/api/admin/account-panel/lookup'
 export function landingPage(role: UserRole) {
   switch (role) {
     case 'rider': return '/dashboard/riders'
@@ -22,6 +22,7 @@ export function isRead(method: string) {
 // The phone can use the application's pages and business endpoints only.
 // Never enter login, linked-account switching, public integrations or account management.
 export function allowedRequest(path: string, method: string, actions: boolean) {
+  if (path === LOOKUP_ROUTE) return method === 'POST'
   if (!actions && !isRead(method)) return false
   if (/^\/(dashboard|supplier)(\/|$)/.test(path)) return isRead(method) || method === 'POST'
   if (path === '/api/account/linked') return method === 'GET'
