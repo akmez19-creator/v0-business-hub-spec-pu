@@ -587,7 +587,7 @@ export function TvDashboard({
   const [showRulesCat, setShowRulesCat] = useState(true)
   const [compactScreen, setCompactScreen] = useState(true)
   useEffect(() => {
-    const screen = window.matchMedia('(max-width: 1023px)')
+    const screen = window.matchMedia('(max-width: 1399px)')
     const update = () => setCompactScreen(screen.matches)
     update()
     screen.addEventListener('change', update)

@@ -13,6 +13,8 @@
  .riderMetrics dt { font-size:11px; color:var(--muted-foreground); }
  .riderMetrics dd { font-size:20px; font-weight:700; font-variant-numeric:tabular-nums; }
  .operations button { min-height:44px; }
+}
+@media(max-width:1399px) {
  .sales { overflow-y:auto; overflow-x:hidden; padding:14px 12px max(16px,env(safe-area-inset-bottom)); }
  .sales > header { gap:14px; }
  .sales > header > div:first-child { flex-wrap:wrap; gap:4px 12px; }
@@ -26,7 +28,7 @@
  .sales [data-tv-strips] > div { flex-wrap:wrap; max-width:100%; overflow:visible; }
  .sales [data-tv-main],.sales [data-tv-columns],.sales [data-tv-rail] { height:auto; flex:none; overflow:visible; }
  .sales [data-tv-main] { flex-shrink:0; }
- .sales [data-tv-columns] { gap:12px; }
+ .sales [data-tv-columns] { gap:12px; grid-template-columns:1fr; }
  .sales [data-tv-column] { overflow:visible; }
  .sales [data-tv-column] > div:first-child { display:none; }
  .sales [data-tv-column] > div:last-child { overflow:visible; }
