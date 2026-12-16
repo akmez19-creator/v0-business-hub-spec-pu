@@ -53,7 +53,7 @@ describe('account panel authorization', () => {
   })
   it('allows directory reads with an explicit safe field list', async () => {
     expect((await GET(req('GET'))).status).toBe(200)
-    expect(state.selected).not.toContain('*')
+    expect(state.selected).toBe('id,name,email,role,approved')
     expect(state.selected).not.toContain('password')
     expect(state.writes).not.toHaveBeenCalled()
   })
