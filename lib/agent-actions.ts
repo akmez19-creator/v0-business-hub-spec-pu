@@ -43,7 +43,7 @@ export interface AgentEntry {
 export async function searchClientsForAgent(query: string): Promise<AgentClientResult[]> {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return []
+  if (!user) throw new Error('Please sign in again')
 
   const q = (query || '').trim()
   // Two characters is the point where results stop being the whole table.
@@ -60,7 +60,7 @@ export async function searchClientsForAgent(query: string): Promise<AgentClientR
 
   if (error) {
     console.log('[v0] searchClientsForAgent failed:', error.message)
-    return []
+    throw new Error('Lookup unavailable')
   }
   return (data || []) as AgentClientResult[]
 }
@@ -118,7 +118,7 @@ export interface OrderEdit {
 export async function getClientOrders(phone: string): Promise<ClientOrder[]> {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return []
+  if (!user) throw new Error('Please sign in again')
 
   const { data, error } = await supabase.rpc('get_client_orders_for_agent', {
     p_phone: phone,
@@ -127,7 +127,7 @@ export async function getClientOrders(phone: string): Promise<ClientOrder[]> {
 
   if (error) {
     console.log('[v0] getClientOrders failed:', error.message)
-    return []
+    throw new Error('Lookup unavailable')
   }
   const orders = (data || []) as ClientOrder[]
   if (!orders.length) return orders

@@ -393,3 +393,41 @@
   .shell:not([data-admin-experience]):not([data-marketing]) { max-width: 480px; margin-inline: auto; }
   .dialog:not([data-marketing]) { max-width: min(100vw, 480px) !important; }
 }
+
+/* One persistent set of destinations for the agent's four tools. */
+@media screen {
+  .shell[data-agent] { background:#0c161c; }
+  .shell[data-agent] .ambient { display:none; }
+  .shell[data-agent] .canopy { width:100%; max-width:none; margin:0; border:0; border-bottom:1px solid #283c42; border-radius:0; background:#112229; box-shadow:none; }
+  .shell[data-agent] .topbar { max-width:1560px; margin:auto; padding:9px 24px; min-height:64px; gap:20px; }
+  .shell[data-agent] .brand { min-width:0; min-height:44px; gap:9px; }
+  .shell[data-agent] .brandText strong { letter-spacing:-.025em; font-size:16px; }
+  .shell[data-agent] .brandText span { display:block; color:#9bc4b6; font-size:11px; }
+  .shell[data-agent] .accountText { max-width:155px; }
+  .shell[data-agent] .topActions { margin-left:auto; }
+  .shell[data-agent] .contentInner { padding:clamp(14px,2.4vw,36px); }
+  .shell[data-agent][data-compact] .contentInner { padding:10px 12px; }
+  .agentNav, .agentNav a, .mobileLaunch > button { display:flex; align-items:center; gap:6px; }
+  .agentNav a, .mobileLaunch > button { justify-content:center; color:#c7d9dd; padding:0 14px; min-height:44px; font-size:14px; font-weight:550; border-radius:12px; white-space:nowrap; }
+  .agentNav svg, .mobileLaunch svg { width:18px; height:18px; }
+  .agentNav a:hover, .mobileLaunch > button:hover { background:#203a41; color:white; }
+  .agentNav a[aria-current] { color:#12382f; background:#a7edd1; }
+  .mobileLaunch { position:relative; }
+  .mobileLaunch > button { border:1px solid #446167; }
+  .mobileLaunch [role=alert] { position:absolute; top:100%; right:0; width:240px; background:#203a41; padding:12px; display:flex; align-items:center; gap:10px; border-radius:12px; font-size:14px; }
+  .mobileLaunch [role=alert] button { padding:8px; }
+  @container workspace (max-width:1120px) {
+    .shell[data-agent] .accountText, .shell[data-agent] .accountButton > svg, .shell[data-agent] .brandText { display:none; }
+    .shell[data-agent] .topbar { gap:10px; padding-inline:12px; }
+    .agentNav a { padding-inline:9px; }
+  }
+  @container workspace (max-width:759px) {
+    .shell[data-agent] .brandText { display:flex; }
+    .shell[data-agent] .topbar { flex-wrap:wrap; padding:calc(3px + env(safe-area-inset-top)) 10px 7px; gap:3px; }
+    .shell[data-agent] .brand img { width:32px; }
+    .shell[data-agent] .brandText span, .mobileLaunch { display:none; }
+    .agentNav { width:100%; order:3; gap:3px; }
+    .agentNav a { flex:1; padding:3px 0; flex-direction:column; font-size:11px; gap:2px; border-radius:10px; }
+    .shell[data-agent] .contentInner { padding:14px 12px calc(22px + env(safe-area-inset-bottom)); }
+  }
+}

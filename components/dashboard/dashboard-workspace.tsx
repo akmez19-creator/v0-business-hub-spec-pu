@@ -14,6 +14,7 @@ import { findCurrentDestination, getDefaultPins, getNavigationDestinations, navi
 import { adminModules, adminNavigationGroups, adminTvDestinations, findAdminDestination, getAdminNavigationDestinations } from './admin-navigation-model'
 import styles from './dashboard-workspace.module.css'
 import { AdminModuleHome } from './admin-module-home'
+import { AgentNavigation, MobileWindow } from './agent-navigation'
 import { AdminAppWorkspace } from './admin-app-workspace'
 
 type Filter = NavigationGroup | 'all' | 'pinned'
@@ -35,6 +36,7 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
   const router = useRouter()
   const searchParams = useSearchParams()
   const effectiveRole = useEffectiveRole()
+  const agent = effectiveRole === 'marketing_agent'
   const marketing = ['marketing_agent', 'marketing_front_office', 'marketing_back_office'].includes(effectiveRole)
   const adminExperience = profile.role === 'admin' && effectiveRole === 'admin'
   const destinations = useMemo(() => adminExperience ? getAdminNavigationDestinations() : getNavigationDestinations(effectiveRole), [effectiveRole, adminExperience])
@@ -139,21 +141,24 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
   }
 
   return (
-    <div data-admin-home={adminExperience && pathname === '/dashboard' || undefined} data-admin-experience={adminExperience || undefined} data-dashboard-shell data-marketing={marketing || undefined} data-width={saved.wide ? 'wide' : 'focus'} data-compact={compact ? 'true' : undefined} className={styles.shell}>
+    <div data-admin-home={adminExperience && pathname === '/dashboard' || undefined} data-admin-experience={adminExperience || undefined} data-dashboard-shell data-agent={agent || undefined} data-marketing={marketing || undefined} data-width={saved.wide ? 'wide' : 'focus'} data-compact={compact ? 'true' : undefined} className={styles.shell}>
       <div className={styles.ambient} aria-hidden="true" />
       <a className={styles.skipLink} href="#akmez-workspace-content">Skip to page content</a>
       <header className={styles.canopy}>
         <div className={styles.topbar}>
           <button type="button" className={styles.brand} onClick={event => showMenu('all', event.currentTarget)} aria-label="Open Made by Moris workspace menu">
             <img src="/brand/mark.svg" alt="" width="36" height="36" />
-            <span className={styles.brandText}><strong>Made by Moris</strong><span>{adminExperience ? 'ADMIN WORKSPACE' : 'YOUR CONNECTED WORKSPACE'}</span></span>
+            <span className={styles.brandText}><strong>Made by Moris</strong><span>{agent ? 'Marketing' : adminExperience ? 'ADMIN WORKSPACE' : 'YOUR CONNECTED WORKSPACE'}</span></span>
           </button>
+          {agent ? <AgentNavigation pathname={pathname} /> : <>
           <div className={styles.context}><span>{group?.label ?? 'Account'} /</span><strong>{currentTitle}</strong></div>
           <button type="button" className={styles.searchTrigger} onClick={event => showMenu('all', event.currentTarget)} aria-label="Search all workspace pages">
             <Search aria-hidden="true" /><span>Where would you like to go?</span><kbd className={styles.shortcutKey}>Ctrl K</kbd>
           </button>
+          </>}
           <div className={styles.topActions}>
-            {!adminExperience && compactRoute && <button type="button" className={styles.chromeToggle} onClick={() => updatePreferences({ ...saved, compactInbox: !saved.compactInbox })} aria-pressed={!saved.compactInbox} aria-label={saved.compactInbox ? 'Show navigation bars' : 'Hide navigation bars'} title={saved.compactInbox ? 'Show the navigation and shortcut bars' : 'Hide them to give the inbox the full screen'}>
+            {agent && <MobileWindow />}
+            {!agent && !adminExperience && compactRoute && <button type="button" className={styles.chromeToggle} onClick={() => updatePreferences({ ...saved, compactInbox: !saved.compactInbox })} aria-pressed={!saved.compactInbox} aria-label={saved.compactInbox ? 'Show navigation bars' : 'Hide navigation bars'} title={saved.compactInbox ? 'Show the navigation and shortcut bars' : 'Hide them to give the inbox the full screen'}>
               {saved.compactInbox ? <PanelTopOpen aria-hidden="true" /> : <PanelTopClose aria-hidden="true" />}<span>{saved.compactInbox ? 'Menu' : 'Hide menu'}</span>
             </button>}
             <DropdownMenu>
@@ -176,6 +181,7 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
             </DropdownMenu>
           </div>
         </div>
+        {!agent && <>
         <nav className={styles.groupbar} aria-label="Workspace navigation">
           <button ref={menuRef} type="button" className={styles.menuButton} onClick={event => showMenu('all', event.currentTarget)} aria-haspopup="dialog"><Menu aria-hidden="true" /><span>{adminExperience ? 'Modules' : 'All pages'}</span></button>
           {adminExperience && <Link href="/dashboard" prefetch={false} className={styles.groupButton} aria-current={pathname === "/dashboard" ? "page" : undefined}><Layers3 aria-hidden="true" /><span>Dashboard</span></Link>}
@@ -191,6 +197,7 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
           {pins.map(item => <Link key={item.href} href={item.href} prefetch={false} className={styles.quickLink} data-active={current?.href === item.href} aria-current={current?.href === item.href ? 'page' : undefined}><item.icon aria-hidden="true" /><span>{item.label}</span></Link>)}
           <button type="button" className={styles.pinEditor} onClick={event => showMenu('pinned', event.currentTarget)} title="Personalize shortcuts"><SlidersHorizontal aria-hidden="true" /><span>Edit</span></button>
         </nav>}
+        </>}
       </header>
 
       <main id="akmez-workspace-content" ref={mainRef} tabIndex={-1} data-dashboard-content className={styles.content}>
@@ -204,7 +211,7 @@ function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; chi
       <span className={styles.srOnly} role="status">{open ? '' : notice}</span>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent ref={navigatorRef} className={styles.dialog} data-marketing={marketing || undefined} data-admin-menu={adminExperience || undefined} data-menu-overview={adminExperience && filter === 'all' && !normalizedQuery || undefined} showCloseButton={false} onOpenAutoFocus={event => { event.preventDefault(); searchRef.current?.focus() }} onCloseAutoFocus={event => { event.preventDefault(); const target = launcherRef.current; (target?.isConnected ? target : menuRef.current)?.focus() }}>
+        <DialogContent ref={navigatorRef} className={styles.dialog} data-marketing={marketing || undefined} data-admin-menu={adminExperience || undefined} data-menu-overview={adminExperience && filter === 'all' && !normalizedQuery || undefined} showCloseButton={false} onOpenAutoFocus={event => { event.preventDefault(); if (agent && window.innerWidth < 760) navigatorRef.current?.focus(); else searchRef.current?.focus() }} onCloseAutoFocus={event => { event.preventDefault(); const target = launcherRef.current; (target?.isConnected ? target : menuRef.current)?.focus() }}>
           <div className={styles.dialogHeader}>
             <div><div className={styles.dialogEyebrow}><Compass aria-hidden="true" /> Made by Moris / NAVIGATOR</div><DialogTitle className={styles.dialogTitle}>{adminExperience ? 'Workspace menu' : 'Your next move, one step away.'}</DialogTitle><DialogDescription className={styles.dialogDescription}>Find a page, explore a workspace, or pin your everyday tools.</DialogDescription></div>
             <button type="button" className={styles.iconButton} onClick={() => setOpen(false)} aria-label="Close workspace menu"><X aria-hidden="true" /></button>

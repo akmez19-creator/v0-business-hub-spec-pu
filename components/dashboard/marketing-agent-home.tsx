@@ -1,5 +1,7 @@
 'use client'
 
+import Link from 'next/link'
+import { ArrowUpRight, MessageSquare, ClipboardList, X } from 'lucide-react'
 import { phoneLookup } from '@/lib/admin-account-panel/browser'
 
 import { useState, useEffect, useRef } from 'react'
@@ -51,84 +53,110 @@ export function MarketingAgentHome({
   const [orders, setOrders] = useState<ClientOrder[]>([])
   const [loadingOrders, setLoadingOrders] = useState(false)
 
+  const orderId = useRef(0)
+  const selected = useRef<string | null>(null)
+  const [orderError, setOrderError] = useState(false)
+  const [searchError, setSearchError] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const searchInput = useRef<HTMLInputElement>(null)
+
   async function refreshOrders(phone: string) {
+    if (selected.current !== phone) return
+    const id = ++orderId.current
     setLoadingOrders(true)
-    setOrders(await phoneLookup('orders', phone, () => getClientOrders(phone)).catch(() => []))
-    setLoadingOrders(false)
+    setOrderError(false)
+    try {
+      const next = await phoneLookup('orders', phone, () => getClientOrders(phone))
+      if (id === orderId.current) setOrders(next)
+    } catch {
+      if (id === orderId.current) setOrderError(true)
+    } finally {
+      if (id === orderId.current) setLoadingOrders(false)
+    }
   }
 
-  function toggleClient(phone: string) {
-    if (openPhone === phone) {
-      setOpenPhone(null)
-      setOrders([])
-      return
-    }
+  function selectClient(phone: string | null) {
+    orderId.current++
+    selected.current = phone
     setOpenPhone(phone)
     setOrders([])
-    void refreshOrders(phone)
+    if (phone) void refreshOrders(phone)
+  }
+
+  function changeQuery(value: string) {
+    requestId.current++
+    selectClient(null)
+    setResults([])
+    setSearched(false)
+    setSearchError(false)
+    setSearching(value.trim().length >= 2)
+    setQuery(value)
   }
 
   useEffect(() => {
     const q = query.trim()
-    if (q.length < 2) {
-      setResults([])
-      setSearched(false)
-      setSearching(false)
-      return
-    }
-
-    setSearching(true)
+    if (q.length < 2) return
     const id = ++requestId.current
+    setSearching(true)
+    setSearchError(false)
     const timer = setTimeout(async () => {
-      const found = await phoneLookup('clients', q, () => searchClientsForAgent(q)).catch(() => [])
-      if (id !== requestId.current) return
-      setResults(found)
-      setSearched(true)
-      setSearching(false)
+      try {
+        const found = await phoneLookup('clients', q, () => searchClientsForAgent(q))
+        if (id !== requestId.current) return
+        setResults(found)
+        setSearched(true)
+      } catch {
+        if (id === requestId.current) setSearchError(true)
+      } finally {
+        if (id === requestId.current) setSearching(false)
+      }
     }, 300)
-
-    return () => clearTimeout(timer)
-  }, [query])
+    return () => { clearTimeout(timer); requestId.current++ }
+  }, [query, retry])
 
   return (
-    <div className="flex flex-col gap-6">
-      <div>
-        <h2 className="text-2xl font-bold text-foreground">Hi {agentName}</h2>
-        <p className="text-muted-foreground">
-          Find a customer&apos;s order to check or change it. Every change is recorded with your name and reason.
-        </p>
+    <div className="mx-auto max-w-[1280px] [overflow-wrap:anywhere]">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 sm:mb-7">
+        <div>
+          <p className="text-sm font-medium text-[#a5c5c9]">Hi, {agentName}</p>
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Order desk</h1>
+        </div>
+        <Link href="/dashboard/inbox" prefetch={false} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#a7edd1] px-4 text-sm font-semibold text-[#12382f] hover:bg-[#c5f8e5]">
+          <MessageSquare size={17} aria-hidden="true" />Open inbox<ArrowUpRight size={16} aria-hidden="true" />
+        </Link>
       </div>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">Find an order</CardTitle>
-          <CardDescription>Search by the customer&apos;s phone number or name.</CardDescription>
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] lg:gap-6">
+      <Card className="min-w-0 gap-4 rounded-2xl border-[#30464f] bg-[#14262e] py-5">
+        <CardHeader className="gap-2 px-4 sm:px-6">
+          <CardTitle className="flex items-center gap-2 text-lg"><Search size={19} className="text-[#a7edd1]" aria-hidden="true" />Find an order</CardTitle>
+          <CardDescription className="text-[#b0c7cf]">Search by customer name or phone number.</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="px-4 sm:px-6">
           <div className="relative">
-            <Search className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Search className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-[#9cb5be]" aria-hidden="true" />
             <Input
-              autoFocus
+              ref={searchInput}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => changeQuery(e.target.value)}
               placeholder="5xxx xxxx or customer name"
-              className="h-12 pl-11 text-base"
+              className="h-13 border-[#49616a] bg-[#0d1c23] pl-11 pr-16 text-base placeholder:text-[#9db5be] focus-visible:ring-[#a7edd1]/40"
               aria-label="Search orders by phone number or customer name"
             />
             {searching && (
-              <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" aria-hidden="true" />
+              <Loader2 className="absolute right-11 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[#abc2cc]" aria-hidden="true" />
             )}
+          {query && <button type="button" aria-label="Clear search" className="absolute right-0 top-0 grid h-full w-11 place-items-center" onClick={() => { changeQuery(''); searchInput.current?.focus() }}><X size={18} /></button>}
           </div>
-
+          {searchError && <p role="alert" className="mt-3 text-sm">Customer search failed. <button className="underline" onClick={() => setRetry(n => n + 1)}>Try again</button></p>}
           {query.trim().length > 0 && query.trim().length < 2 && (
-            <p className="mt-3 text-sm text-muted-foreground">Keep typing to search.</p>
+            <p className="mt-3 text-sm text-[#abc2cc]">Keep typing to search.</p>
           )}
 
           {searched && results.length === 0 && !searching && (
             <div className="mt-4 rounded-lg border border-border p-4">
               <p className="text-sm font-medium">{`No customer found for "${query.trim()}"`}</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                They are probably new. Create the order from the inbox as usual.
+              <p className="mt-1 text-sm text-[#abc2cc]">
+                Check the spelling or <Link href="/dashboard/inbox" className="underline">open the inbox</Link> to create an order.
               </p>
             </div>
           )}
@@ -138,16 +166,16 @@ export function MarketingAgentHome({
               {results.map((c) => {
                 const open = openPhone === c.phone
                 return (
-                  <li key={c.id} className="rounded-lg border border-border p-3">
+                  <li key={c.id} className="rounded-lg border border-[#334953] bg-[#0e1c24] p-3">
                     <button
                       type="button"
-                      onClick={() => toggleClient(c.phone)}
+                      onClick={() => selectClient(open ? null : c.phone)}
                       aria-expanded={open}
                       className="flex w-full flex-wrap items-start justify-between gap-2 text-left"
                     >
                       <div className="min-w-0">
                         <span className="font-medium">{c.name || 'Unnamed customer'}</span>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[#abc2cc]">
                           <span className="flex items-center gap-1">
                             <Phone className="h-3 w-3" aria-hidden="true" />
                             {c.phone}
@@ -171,7 +199,7 @@ export function MarketingAgentHome({
                           </span>
                         )}
                         <ChevronDown
-                          className={`h-4 w-4 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`}
+                          className={`h-4 w-4 text-[#abc2cc] transition-transform ${open ? 'rotate-180' : ''}`}
                           aria-hidden="true"
                         />
                       </div>
@@ -180,11 +208,13 @@ export function MarketingAgentHome({
                     {open && (
                       <div className="mt-3 flex flex-col gap-2 border-t border-border pt-3">
                         {loadingOrders ? (
-                          <p className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
+                          <p className="flex items-center gap-2 py-2 text-sm text-[#abc2cc]">
                             <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> Loading orders...
                           </p>
+                        ) : orderError ? (
+                          <p role="alert">Orders could not load. <button className="underline" onClick={() => void refreshOrders(c.phone)}>Try again</button></p>
                         ) : orders.length === 0 ? (
-                          <p className="py-2 text-sm text-muted-foreground">No orders on record for this customer.</p>
+                          <p className="py-2 text-sm text-[#abc2cc]">No orders on record for this customer.</p>
                         ) : (
                           orders.map((o) => (
                             <AgentOrderEditor key={o.id} order={o} onDone={() => refreshOrders(c.phone)} />
@@ -197,34 +227,35 @@ export function MarketingAgentHome({
               })}
             </ul>
           )}
+          <p className="mt-4 text-xs leading-relaxed text-[#a3bdc5]">Changes are recorded with your name and reason.</p>
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Your entries today</CardTitle>
-          <CardDescription>Orders you have created today.</CardDescription>
+      <Card className="min-w-0 gap-4 rounded-2xl border-[#30464f] bg-[#112129] py-5">
+        <CardHeader className="gap-2 px-4 sm:px-6">
+          <CardTitle className="flex items-center gap-2 text-lg"><ClipboardList size={19} className="text-sky-300" aria-hidden="true" />My orders today<span className="rounded-full bg-sky-300/10 px-2.5 py-1 text-sm text-sky-200">{initialEntries.length}</span></CardTitle>
+          <Link href="/dashboard/activity" prefetch={false} className="inline-flex w-fit items-center gap-1 text-sm text-sky-200 hover:underline">View activity <ArrowUpRight size={15} aria-hidden="true" /></Link>
         </CardHeader>
-        <CardContent>
+        <CardContent className="px-4 sm:px-6">
           {initialEntries.length === 0 ? (
-            <p className="py-8 text-center text-muted-foreground">Nothing entered yet today.</p>
+            <p className="rounded-xl border border-dashed border-[#39515a] px-3 py-6 text-center text-sm text-[#b0c7cf]">Orders you create today will appear here.</p>
           ) : (
             <ul className="flex flex-col gap-2">
               {initialEntries.map((e) => (
                 <li
                   key={e.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#334953] bg-[#0e1c24] p-3"
                 >
                   <div className="min-w-0">
                     <p className="font-medium">{e.customer_name || 'No name'}</p>
-                    <p className="text-sm text-muted-foreground">
+                    <p className="text-sm text-[#abc2cc]">
                       {e.products || 'No products'}
                       {e.locality ? ` - ${e.locality}` : ''}
                     </p>
                   </div>
                   <div className="text-right">
                     <p className="text-sm font-medium">Rs {Number(e.amount || 0).toLocaleString()}</p>
-                    <p className="text-xs capitalize text-muted-foreground">
+                    <p className="text-xs capitalize text-[#abc2cc]">
                       {e.status} - {formatTime(e.created_at)}
                     </p>
                   </div>
@@ -234,6 +265,7 @@ export function MarketingAgentHome({
           )}
         </CardContent>
       </Card>
+      </div>
     </div>
   )
 }
