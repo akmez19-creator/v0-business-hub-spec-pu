@@ -288,3 +288,55 @@
 }
 
 @media(max-width:640px) { .shell[data-admin-home] .contentInner { padding: 4px 0 16px; } }
+
+.adminTvLinks { display:flex; gap:8px; margin-left:auto; }
+.adminTvLink { display:flex; align-items:center; justify-content:center; gap:9px; min-height:44px; padding:9px 14px; border:1px solid #37645d; border-radius:11px; background:#173d36; color:#c3f4de; font-size:13px; font-weight:650; white-space:nowrap; }
+.adminTvLink[data-mode="intelligence"] { border-color:#514978; background:#302c4c; color:#e3daff; }
+.adminTvLink:hover { filter:brightness(1.15); }
+.adminTvLink svg { width:18px; height:18px; flex-shrink:0; }
+.adminTvLink svg:last-child { width:14px; }
+.currentModule { overflow:hidden; }
+.currentModule span { overflow:hidden; text-overflow:ellipsis; }
+.pageGuide { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:12px 16px; margin-bottom:18px; border:1px solid #354a5b; border-radius:13px; background:#152432; color:#e5edf6; }
+.pageGuide > div { display:flex; align-items:center; flex-wrap:wrap; column-gap:14px; row-gap:4px; }
+.pageGuide > div > span { color:#9bb3c7; font-size:12px; }
+.pageGuide strong { font-size:15px; }
+.pageGuide label { display:flex; align-items:center; gap:10px; font-size:12px; color:#a9bdcf; }
+.pageGuide select { min-height:44px; max-width:240px; border:1px solid #486177; border-radius:8px; background:#0e1d29; color:#e5edf6; padding:8px 30px 8px 12px; font-size:14px; }
+.moduleMenu { display:grid; gap:16px; }
+.moduleHomeLink { display:flex; align-items:center; gap:10px; min-height:44px; font-weight:650; color:#cde6f4; }
+.moduleHomeLink svg { width:19px; }
+.moduleMenuGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.moduleMenuGrid button { display:grid; grid-template-columns:30px 1fr; align-items:center; gap:8px 12px; min-height:112px; padding:16px; border:1px solid #3b5469; border-radius:13px; background:#203547; text-align:left; color:#edf5ff; cursor:pointer; }
+.moduleMenuGrid button > svg { width:24px; height:24px; color:#a8dbef; }
+.moduleMenuGrid button[data-tone="green"] > svg { color:#a6e7ca; }
+.moduleMenuGrid button[data-tone="purple"] > svg { color:#d2c2f5; }
+.moduleMenuGrid button[data-tone="orange"] > svg { color:#f0ce9a; }
+.moduleMenuGrid button strong { font-size:14px; }
+.moduleMenuGrid button > span { display:none; }
+.moduleMenuGrid small { grid-column:2; display:flex; align-items:center; justify-content:space-between; color:#a8bed0; font-size:12px; }
+.moduleMenuGrid small svg { width:15px; }
+.moduleMenuGrid button:hover { background:#2a455a; }
+.moduleMenu .adminTvLinks { margin:0; }
+.moduleMenu .adminTvLink { flex:1; }
+@media(max-width:960px) {
+ .shell[data-admin-experience] .groupbar { flex-wrap:wrap; overflow:visible; }
+ .shell[data-admin-experience] .currentModule { max-width:calc(100% - 240px); }
+ .shell[data-admin-experience] .adminTvLinks { flex-basis:100%; margin:0; }
+ .shell[data-admin-experience] .adminTvLink { flex:1; min-width:0; }
+}
+@media(max-width:640px) {
+ .shell[data-admin-experience] .groupbar { gap:4px; padding:5px 8px 8px; }
+ .shell[data-admin-experience] .currentModule { display:none; }
+ .shell[data-admin-experience] .groupButton,.shell[data-admin-experience] .menuButton { font-size:13px; }
+ .adminTvLink { gap:6px; padding:8px; font-size:12px; }
+ .pageGuide { padding:10px 12px; margin-bottom:14px; }
+ .pageGuide > div { display:none; }
+ .pageGuide label { width:100%; }
+ .pageGuide label > span { max-width:70px; }
+ .pageGuide select { flex:1; min-width:0; max-width:none; font-size:16px; }
+ .moduleMenuGrid button { min-height:92px; padding:12px; gap:8px; grid-template-columns:24px 1fr; }
+ .moduleMenuGrid button strong { font-size:13px; }
+ .dialog[data-admin-menu] .dialogDescription { display:none; }
+ .dialog[data-admin-menu] .dialogTitle { font-size:21px !important; }
+}

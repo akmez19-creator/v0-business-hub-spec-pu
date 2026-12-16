@@ -1,0 +1,54 @@
+import { Boxes, LayoutDashboard, Megaphone, Settings2, ShoppingBag, Truck, Tv, Users, Wallet } from 'lucide-react'
+import { findCurrentDestination, getNavigationDestinations, type NavigationDestination, type NavigationGroup } from './navigation-model'
+
+/** Shared by the admin home, navigator and page switcher. Permissions still come from navigation-config. */
+export const adminModules = [
+  { id: 'customers', label: 'Sales & customers', description: 'Conversations, customers and order follow-up.', icon: ShoppingBag, color: 'blue', action: 'Open sales tools' },
+  { id: 'intelligence', label: 'Marketing & AI', description: 'Campaigns, advertising insights and AI conversations.', icon: Megaphone, color: 'teal', action: 'Open marketing tools' },
+  { id: 'operations', label: 'Delivery operations', description: 'Plan the rounds, manage riders and review exceptions.', icon: Truck, color: 'green', action: 'Manage deliveries' },
+  { id: 'supply', label: 'Stock & purchasing', description: 'Products, suppliers, imports and stock movements.', icon: Boxes, color: 'orange', action: 'Explore stock & purchases' },
+  { id: 'finance', label: 'Finance', description: 'Collections, payments, payroll and deductions.', icon: Wallet, color: 'purple', action: 'Open finance tools' },
+  { id: 'people', label: 'Team', description: 'People, access and the working day.', icon: Users, color: 'pink', action: 'Manage your team' },
+  { id: 'system', label: 'Settings & tools', description: 'Business settings, system guides and utilities.', icon: Settings2, color: 'slate', action: 'Open settings & tools' },
+] satisfies { id: NavigationGroup; label: string; description: string; icon: typeof Boxes; color: string; action: string }[]
+
+export const adminNavigationGroups = [
+  { id: 'home' as const, label: 'Overview', description: 'Choose a business module.', icon: LayoutDashboard },
+  ...adminModules,
+]
+
+export const adminTvDestinations: NavigationDestination[] = [
+  { href: '/dashboard/deliveries/tv', label: 'Operations TV', icon: Truck, section: 'Live displays', group: 'operations', purpose: 'Live delivery rounds, confirmations, rider progress and dues.' },
+  { href: '/dashboard/ads?view=tv', label: 'Sales TV', icon: Tv, section: 'Live displays', group: 'intelligence', purpose: 'Campaign performance, clients, spend and advertising actions.' },
+]
+
+const groupOverrides: Record<string, NavigationGroup> = {
+  '/dashboard/activity': 'customers',
+  '/dashboard/order-changes': 'customers',
+  '/dashboard/duplicate-orders': 'customers',
+  '/dashboard/ads': 'intelligence',
+  '/dashboard/ai-agent': 'intelligence',
+  '/dashboard/reply-audit': 'intelligence',
+}
+const labelOverrides: Record<string, string> = {
+  '/dashboard/deliveries': 'Delivery overview',
+  '/dashboard/deliveries/inventory': 'Stock on hand',
+}
+
+export function getAdminNavigationDestinations(): NavigationDestination[] {
+  return [
+    ...getNavigationDestinations('admin').map(page => {
+      const group = groupOverrides[page.href] ?? page.group
+      return { ...page, group, label: labelOverrides[page.href] ?? page.label, section: adminNavigationGroups.find(module => module.id === group)?.label ?? page.section }
+    }),
+    ...adminTvDestinations,
+  ]
+}
+
+export function findAdminDestination(pathname: string, query: string) {
+  const destinations = getAdminNavigationDestinations()
+  if (pathname === '/dashboard/ads' && new URLSearchParams(query).get('view') === 'tv') {
+    return destinations.find(page => page.href === '/dashboard/ads?view=tv')
+  }
+  return findCurrentDestination(destinations, pathname)
+}
