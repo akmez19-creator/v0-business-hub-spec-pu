@@ -1,6 +1,7 @@
 import { cache } from 'react'
 import { unstable_cache } from 'next/cache'
-import { createAdminClient } from '@/lib/supabase/server'
+import 'server-only'
+import { createClient } from '@supabase/supabase-js'
 import {
   offerLabel,
   priceFor,
@@ -134,7 +135,23 @@ const SELECT =
  * hundreds of cards, so N+1 here would be hundreds of round trips.
  */
 const getCachedProducts = unstable_cache(async function getAllProducts(): Promise<ShopProduct[]> {
-  const db = createAdminClient()
+  // This public catalogue is shared across visitors. The dashboard client
+  // reads request headers for account views, which Next forbids inside
+  // unstable_cache. Keep this server-only client local to these three reads.
+  const db = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      global: {
+        fetch: (input, init) => {
+          const request = new Request(input, init)
+          if (request.method !== 'GET') throw new Error('The public catalogue is read-only')
+          return fetch(request, { cache: 'no-store', redirect: 'error' })
+        },
+      },
+    },
+  )
 
   const [{ data: products, error }, { data: images }, { data: clips }] = await Promise.all([
     db.from('products').select(SELECT).eq('is_active', true).order('name'),
