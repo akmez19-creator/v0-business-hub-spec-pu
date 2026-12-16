@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check, LockKeyhole, Pencil, Search, ShieldCheck, Smartphone, X } from 'lucide-react'
 import { ROLE_LABELS } from '@/lib/types'
 import type { PanelDirectory, PanelView } from '@/lib/admin-account-panel/types'
 import { FRAME_PARAM, landingPage } from '@/lib/admin-account-panel/policy'
+import { PHONE_WIDTH, PHONE_HEIGHT, phoneScale } from '@/lib/admin-account-panel/viewport'
 import styles from './admin-account-panel.module.css'
 
 async function request<T>(method: string, body?: unknown, query = '', signal?: AbortSignal): Promise<T> {
@@ -27,6 +28,9 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const frame = useRef<HTMLIFrameElement>(null)
+  const screen = useRef<HTMLDivElement>(null)
+  const [bounds, setBounds] = useState({ width: 0, height: 0 })
+  const [fullWidth, setFullWidth] = useState(false)
   const [framePath, setFramePath] = useState('')
   const [ready, setReady] = useState(false)
   const [section, setSection] = useState<'home' | 'account'>('home')
@@ -41,6 +45,22 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   const expiryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isActions = view?.mode === 'actions'
   const isDirectory = !view
+  const showPhone = !isDirectory && section === 'home'
+  const fitScale = phoneScale(bounds.width, bounds.height, false)
+  const widthScale = phoneScale(bounds.width, bounds.height, true)
+  const scale = fullWidth ? widthScale : fitScale
+
+  // Scale only the outside of the phone. Native layouts, fixed bars and media
+  // queries always see the same viewport, even when admin controls expand.
+  useLayoutEffect(() => {
+    const area = screen.current
+    if (!area || !showPhone) return
+    const measure = () => setBounds({ width: area.clientWidth, height: area.clientHeight })
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(area)
+    return () => observer.disconnect()
+  }, [showPhone])
 
   // No local/session storage: every mount and selection starts a new read-only view.
   useEffect(() => {
@@ -113,7 +133,7 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
     setBusy(true); setError(''); setNotice(''); setConfirm(false); setSection('home')
     try {
       const next = await request<PanelView>('POST', { targetId })
-      setFramePath(landingPage(next.person.role)); setReady(false)
+      setFramePath(landingPage(next.person.role)); setReady(false); setFullWidth(false)
       apply(next)
       requestAnimationFrame(() => headingRef.current?.focus())
     } catch (err) { if (mounted.current) setError((err as Error).message) }
@@ -158,24 +178,36 @@ export function AdminAccountPanel({ onClose }: { onClose: () => void }) {
   }
 
   return <aside className={styles.panel} aria-label="Account phone panel" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
-    <header className={styles.heading}><div><Smartphone aria-hidden="true" /><strong>{view ? 'Account view' : 'Accounts'}</strong></div><button type="button" aria-label="Close account panel" onClick={onClose}><X /></button></header>
-    <div className={styles.phone}>
+    <header className={styles.heading}>
+      {view ? <>
+        <button type="button" aria-label="All accounts" disabled={busy} onClick={back}><ArrowLeft /></button>
+        <div className={styles.identity}>
+          <h2 ref={headingRef} tabIndex={-1}>{view.person.name || view.person.email}</h2>
+          <span>{ROLE_LABELS[view.person.role] || view.person.role} · Pro Max</span>
+        </div>
+        {showPhone && widthScale > fitScale && <button type="button" className={styles.tool}
+          title={fullWidth ? 'Fit the whole screen' : 'Use the available width'}
+          onClick={() => setFullWidth(value => !value)}>{fullWidth ? 'Fit' : 'Full width'}</button>}
+        <button type="button" className={styles.tool} disabled={busy} onClick={() => { rememberPage(); setReady(false); setNotice(''); setSection(section === 'home' ? 'account' : 'home') }}>
+          {section === 'home' ? 'Details' : 'Open app'}</button>
+      </> : <div className={styles.title}><Smartphone aria-hidden="true" /><strong>Accounts</strong></div>}
+      <button type="button" aria-label="Close account panel" onClick={onClose}><X /></button>
+    </header>
+    <div className={styles.phone} data-selected={view ? true : undefined}>
       {!view && <div className={styles.phoneBar}><span className={styles.brand}>m.</span><span>made by moris</span><ShieldCheck aria-hidden="true" /></div>}
       {view ? <>
-        <div className={styles.identity}>
-          <button type="button" aria-label="All accounts" disabled={busy} onClick={back}><ArrowLeft /></button>
-          <div><h2 ref={headingRef} tabIndex={-1}>{view.person.name || view.person.email}</h2>
-            <span>{ROLE_LABELS[view.person.role] || view.person.role}</span></div>
-          <button type="button" disabled={busy} onClick={() => { rememberPage(); setReady(false); setNotice(''); setSection(section === 'home' ? 'account' : 'home') }}>
-            {section === 'home' ? 'Details' : 'Open app'}</button>
-        </div>
-        {section === 'home' ? <div className={styles.screen} aria-busy={!ready || busy}>
-          {(!ready || busy) && <div className={styles.loading} role="status">Opening mobile app…</div>}
-          {!busy && <iframe ref={frame} key={view.viewId} className={styles.frame}
-            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
-            referrerPolicy="same-origin" title={'Mobile app for ' + (view.person.name || view.person.email)}
-            src={framePath + (framePath.includes('?') ? '&' : '?') + FRAME_PARAM + '=' + view.viewId}
-            onLoad={() => { setReady(true) }} />}
+        {section === 'home' ? <div className={styles.stage}>
+          <div ref={screen} className={styles.screen} aria-busy={!ready || busy}>
+            <div className={styles.device} style={{ width: PHONE_WIDTH * scale, height: PHONE_HEIGHT * scale }}>
+              {(!ready || busy) && <div className={styles.loading} role="status">Opening mobile app…</div>}
+              {!busy && <iframe ref={frame} key={view.viewId} className={styles.frame}
+                width={PHONE_WIDTH} height={PHONE_HEIGHT} style={{ transform: 'scale(' + scale + ')' }}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
+                referrerPolicy="same-origin" title={'Mobile app for ' + (view.person.name || view.person.email)}
+                src={framePath + (framePath.includes('?') ? '&' : '?') + FRAME_PARAM + '=' + view.viewId}
+                onLoad={() => { setReady(true) }} />}
+            </div>
+          </div>
         </div> : <div className={styles.scroll}><section className={styles.card}><h3>Account details</h3><form onSubmit={save}>
             <label>Name<input value={name} onChange={e => setName(e.target.value)} readOnly={!isActions} disabled={busy} required maxLength={120} autoComplete="off" /></label>
             <label>Phone<input type="tel" value={phone} onChange={e => setPhone(e.target.value)} readOnly={!isActions} disabled={busy} maxLength={40} autoComplete="off" /></label>
