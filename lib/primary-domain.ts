@@ -4,7 +4,7 @@ const previousHosts = new Set(['www.akmez.tech', 'akmez.tech', 'madebymoris.verc
 
 // Redirect page visits only. Old extensions, webhooks, form submissions and
 // in-flight app navigations must keep their original authentication context.
-export function primaryPageUrl(request: Request, signedOut = false): URL | null {
+export function primaryPageUrl(request: Request): URL | null {
   if (request.method !== 'GET' && request.method !== 'HEAD') return null
   const url = new URL(request.url)
   if (!previousHosts.has(url.hostname)) return null
@@ -13,7 +13,7 @@ export function primaryPageUrl(request: Request, signedOut = false): URL | null 
   const path = url.pathname
   const entry = path === '/' || path === '/auth/login' || path === '/auth/sign-up'
   const customer = /^\/(shop|reply)(\/|$)/.test(path)
-  const staff = signedOut && /^\/(dashboard|supplier)(\/|$)/.test(path)
+  const staff = /^\/(dashboard|supplier)(\/|$)/.test(path)
   if (!entry && !customer && !staff) return null
   // Assign fields instead of resolving a user-controlled path against the host.
   const target = new URL(PRIMARY_ORIGIN)

@@ -192,7 +192,11 @@
   .destinationIcon { width: 29px; height: 29px; }
   .destinationArrow { display: none; }
 }
+/* Size the menu and toolbar independently: the menu is portalled to body. */
 @media screen {
+  .shell, .dialog { container: workspace / inline-size; }
+}
+@container workspace (max-width: 759px) {
   .canopy { width: calc(100% - 16px); margin-top: 8px; border-radius: 16px; }
   .topbar { min-height: 67px; gap: 8px; padding: 10px 11px; }
   .brand { min-width: 0; gap: 9px; margin-right: auto; }
@@ -220,7 +224,6 @@
   .mobileMenuLabel { display: inline; }
   .quickbar { display: none; }
   .contentInner { padding: 16px 12px 22px; }
-  .dialog { width: calc(100% - 20px) !important; max-height: calc(100dvh - 20px); border-radius: 16px !important; }
   .dialogHeader { gap: 14px !important; padding: 23px 17px 15px 19px; }
   .dialogEyebrow { font-size: 10px; letter-spacing: .11em; }
   .dialogTitle { font-size: 24px !important; }
@@ -243,6 +246,9 @@
   .hint { font-size: 11px; }
   .emptyState { min-height: 170px; }
   .skipLink { left: 16px; }
+}
+@media (max-width: 759px) {
+  .dialog { width: calc(100% - 20px) !important; max-height: calc(100dvh - 20px); border-radius: 16px !important; }
 }
 @media (max-width: 420px) {
   .brandText span { display: none; }
@@ -382,8 +388,8 @@
  .dialog[data-admin-menu] .dialogTitle { font-size:21px !important; }
 }
 
-/* The legacy shell is used only by staff. Admin uses AdminAppWorkspace. */
+/* Marketing uses the screen width. Other staff keep their existing phone layout. */
 @media screen {
-  .shell:not([data-admin-experience]) { max-width: 480px; margin-inline: auto; }
-  .dialog { max-width: min(100vw, 480px) !important; }
+  .shell:not([data-admin-experience]):not([data-marketing]) { max-width: 480px; margin-inline: auto; }
+  .dialog:not([data-marketing]) { max-width: min(100vw, 480px) !important; }
 }
