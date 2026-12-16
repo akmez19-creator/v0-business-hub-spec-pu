@@ -664,7 +664,7 @@ function CountingSheet({
 
       {/* Save Button - matched collects normally; SHORT is collected with the missing amount recorded against the
           rider; OVER is collected with the surplus recorded on the session (a difference is information, not an error). */}
-      <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-background via-background to-transparent">
+      <div className="fixed bottom-[calc(58px+env(safe-area-inset-bottom))] md:bottom-0 left-0 right-0 mx-auto max-w-4xl p-4 bg-gradient-to-t from-background via-background to-transparent">
         <button
           onClick={handleSave}
           disabled={saving || counted === 0}

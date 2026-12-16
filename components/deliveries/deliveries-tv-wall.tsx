@@ -268,7 +268,8 @@ function PreparationFigure({ label, value, attention }: { label: string; value: 
 
 export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { exitHref: string; canSeeDeliveries: boolean; canSeeCalls: boolean }) {
   const { actualRole, viewAsRole } = useRoleSwitcher()
-  const adminLayout = actualRole === 'admin' && (!viewAsRole || viewAsRole === 'admin')
+  const store = actualRole === 'storekeeper'
+  const responsive = store || (actualRole === 'admin' && (!viewAsRole || viewAsRole === 'admin'))
   const [day, setDay] = useState<string | null>(null)
   const [now, setNow] = useState<Date | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
@@ -282,6 +283,7 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
     setNow(new Date())
     const id = window.setInterval(() => setNow(new Date()), 1000)
     const onFs = () => setFullscreen(!!document.fullscreenElement)
+    onFs()
     document.addEventListener('fullscreenchange', onFs)
     return () => { window.clearInterval(id); document.removeEventListener('fullscreenchange', onFs) }
   }, [])
@@ -315,14 +317,22 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
   const results = r ? r.delivered + r.postponed + r.notReached + r.refused : 0
   const iconBtn = 'inline-flex h-11 w-11 items-center justify-center rounded-lg border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30'
 
+  const stockPanel = r && (<Panel title="Vans and stock">
+                <dl>
+                  <Line label="Out, not ticked on a van" value={String(r.notLoaded)} tone={r.notLoaded ? 'text-amber-500' : undefined} />
+                  <Line label="Out, no stock" value={String(r.noStock)} tone={r.noStock ? 'text-red-500' : undefined} />
+                  <Line label="Orders without a rider" value={String(r.unassigned)} tone={r.unassigned ? 'text-red-500' : undefined} />
+                </dl>
+              </Panel>)
+
   return (
-    <main data-tv-wall className={cn('fixed inset-0 z-50 flex flex-col gap-3 overflow-y-auto bg-background p-4 text-foreground lg:px-5', canSeeDeliveries && !coming && 'lg:overflow-hidden', adminLayout && tvStyles.operations)}>
+    <main data-tv-wall data-store-tv={store || undefined} className={cn('fixed inset-0 z-50 flex flex-col gap-3 overflow-y-auto bg-background p-4 text-foreground lg:px-5', canSeeDeliveries && !coming && 'lg:overflow-hidden', responsive && tvStyles.operations, store && tvStyles.storeWall)}>
       <header className="flex shrink-0 flex-wrap items-center gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-500"><Truck className="size-6" aria-hidden="true" /></span>
           <div className="min-w-0">
             <h1 className="text-2xl font-bold leading-tight">Operations TV</h1>
-            <p className="text-xs text-muted-foreground">{canSeeDeliveries && canSeeCalls ? 'Deliveries and confirmation calls' : canSeeDeliveries ? 'Delivery rounds' : 'Confirmation calls by delivery date'}</p>
+            <p className="text-xs text-muted-foreground">{canSeeDeliveries && canSeeCalls ? 'Deliveries and confirmation calls' : store ? data ? `Store · Updated ${timeMU(data.generatedAt)}` : 'Store operations' : canSeeDeliveries ? 'Delivery rounds' : 'Confirmation calls by delivery date'}</p>
           </div>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -332,8 +342,8 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
           </div>
           <button type="button" className={iconBtn} onClick={() => { if (canSeeDeliveries) void mutate(); if (canSeeCalls) void calls.mutate(); if (cancellationDay) void refreshTv(cancellationTvKey(cancellationDay)) }} aria-label="Refresh Operations TV"><RefreshCw className={cn('h-5 w-5', (isValidating || calls.isValidating) && 'animate-spin')} aria-hidden="true" /></button>
           <button type="button" className={iconBtn} onClick={toggleFullscreen} aria-label={fullscreen ? 'Leave full screen' : 'Full screen'}>{fullscreen ? <Minimize2 className="h-5 w-5" aria-hidden="true" /> : <Expand className="h-5 w-5" aria-hidden="true" />}</button>
-          <Link href="/dashboard/ads?view=tv" className={cn(iconBtn, 'w-auto gap-2 px-3 text-sm font-medium')}><Tv className="h-4 w-4" aria-hidden="true" />Sales TV</Link>
-          <Link href={exitHref} className={iconBtn} aria-label="Exit Operations TV"><X className="h-5 w-5" aria-hidden="true" /></Link>
+          {!store && <Link href="/dashboard/ads?view=tv" className={cn(iconBtn, 'w-auto gap-2 px-3 text-sm font-medium')}><Tv className="h-4 w-4" aria-hidden="true" />Sales TV</Link>}
+          <Link href={exitHref} onClick={() => { if (store && document.fullscreenElement) void document.exitFullscreen().catch(() => undefined) }} className={iconBtn} aria-label="Exit Operations TV"><X className="h-5 w-5" aria-hidden="true" /></Link>
         </div>
       </header>
 
@@ -343,7 +353,12 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
           <h2 className="text-2xl font-bold leading-tight sm:text-3xl">{activeDay ? dayLong(activeDay) : 'Finding the delivery round…'}</h2>
         </div>
         {days.length > 1 && <nav aria-label="Delivery date" className="flex flex-wrap items-center gap-1.5">
-          {day && <button type="button" onClick={() => setDay(null)} className={cn(iconBtn, 'w-auto px-3 text-sm font-medium')}>Current focus</button>}
+          {store && deliveryData && [deliveryData.today, deliveryData.upcomingDay].map(target => target && days.includes(target) ? (
+            <button key={target} type="button" aria-pressed={activeDay === target}
+              className={cn(iconBtn, 'w-auto px-3 text-sm font-medium', activeDay === target && 'border-emerald-300/50 bg-emerald-300/15 text-emerald-200')}
+              onClick={() => setDay(target === defaultDay ? null : target)}>{target === deliveryData.today ? 'Today' : 'Next round'}</button>
+          ) : null)}
+          {day && (!store || !days.includes(defaultDay ?? '')) && <button type="button" onClick={() => setDay(null)} className={cn(iconBtn, 'w-auto px-3 text-sm font-medium')}>Current focus</button>}
           <button type="button" className={iconBtn} disabled={!older} onClick={() => older && setDay(older)} aria-label={older ? `Previous round, ${dayShort(older)}` : 'No earlier round'}><ChevronLeft className="size-5" aria-hidden="true" /></button>
           <button type="button" className={iconBtn} disabled={!newer} onClick={() => newer && setDay(newer)} aria-label={newer ? `Next round, ${dayShort(newer)}` : 'No later round'}><ChevronRight className="size-5" aria-hidden="true" /></button>
         </nav>}
@@ -355,6 +370,19 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
         {canSeeCalls && <ConfirmationTvPanel day={activeDay} data={calls.data} delayed={callStale} showCancellationReview={preparation?.cancellationReview == null} />}
         {cancellationDay && <CancellationTvPanel day={cancellationDay} className={cn(preparation && 'lg:col-span-2 xl:col-span-1')} />}
       </div>}
+      {store && data && r && (
+        <section className={tvStyles.storeActions} aria-label="Store tasks for selected date">
+          {[
+            { label: 'Assign riders', value: preparation?.needsRider ?? r.unassigned, detail: 'need a rider', path: 'assign-day' },
+            { label: 'Stock out', value: preparation?.stockCheck ?? r.noStock, detail: preparation ? 'stock checks' : 'out without stock', path: 'stock-out' },
+            { label: 'Opening stock', value: r.units, detail: 'round units', path: 'opening-stock' },
+            { label: 'Round details', value: preparation?.scheduled ?? r.out, detail: preparation ? 'scheduled' : 'still out', path: 'round' },
+          ].map(item => <Link key={item.path} prefetch={false} href={`/dashboard/storekeeper/${item.path}?date=${data.day}`}>
+            <span>{item.label}<ChevronRight size={16} aria-hidden="true" /></span>
+            <strong>{item.value.toLocaleString('en-US')}</strong> {item.detail}
+          </Link>)}
+        </section>
+      )}
       {canSeeDeliveries && !error && (isLoading || !data) && <div role="status" className="flex items-center justify-center py-4 text-sm text-muted-foreground"><Loader2 className="mr-2 size-4 animate-spin" aria-hidden="true" />Loading delivery figures</div>}
 
       {!coming && r && data && (
@@ -395,8 +423,8 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
 
           <div data-operations-main className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[1fr_22rem]">
             <section aria-label="Riders" className="min-h-0 overflow-auto rounded-xl border border-border bg-card/60 px-4 py-2">
-              {adminLayout && <div className={tvStyles.mobileRiders}>{r.riders.map(rider => <RiderCard key={rider.id} r={rider} c={clockOf.get(rider.id)} p={data.payouts?.[rider.id]} live={live} period={pay.period} />)}</div>}
-              <table className={cn("w-full min-w-[43rem] table-fixed", adminLayout && tvStyles.riderTable)}>
+              {responsive && <div className={tvStyles.mobileRiders}>{r.riders.map(rider => <RiderCard key={rider.id} r={rider} c={clockOf.get(rider.id)} p={data.payouts?.[rider.id]} live={live} period={pay.period} />)}</div>}
+              <table className={cn("w-full min-w-[43rem] table-fixed", responsive && tvStyles.riderTable)}>
                 <caption className="sr-only">{`Riders on the round of ${dayLong(data.day)}: progress, delivered, not reached, refused, still out, value delivered and last delivery time`}</caption>
                 <colgroup><col className="w-[14%]" /><col className="w-[10%]" /><col className="w-[26%]" /><col /><col /><col /><col /><col /><col className="w-[19%]" /></colgroup>
                 <thead>
@@ -418,6 +446,7 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
             </section>
 
             <div className="flex min-h-0 flex-col gap-2 overflow-auto">
+              {store && stockPanel}
               <Panel title="Contractor dues">
                 {(() => {
                   const weekLabel = 'This week'
@@ -491,13 +520,7 @@ export function DeliveriesTvWall({ exitHref, canSeeDeliveries, canSeeCalls }: { 
                 </div>
               </Panel>
 
-              <Panel title="Vans and stock">
-                <dl>
-                  <Line label="Out, not ticked on a van" value={String(r.notLoaded)} tone={r.notLoaded ? 'text-amber-500' : undefined} />
-                  <Line label="Out, no stock" value={String(r.noStock)} tone={r.noStock ? 'text-red-500' : undefined} />
-                  <Line label="Orders without a rider" value={String(r.unassigned)} tone={r.unassigned ? 'text-red-500' : undefined} />
-                </dl>
-              </Panel>
+              {!store && stockPanel}
 
               <Panel title={`Next round · ${dayShort(data.nextDay.day)}`}>
                 <dl>

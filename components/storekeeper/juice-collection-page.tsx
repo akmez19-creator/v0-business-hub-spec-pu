@@ -501,7 +501,7 @@ function ContractorJuiceSheet({
       </div>
 
       {/* Save Button - Only enabled when amounts match */}
-      <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-background via-background to-transparent">
+      <div className="fixed bottom-[calc(58px+env(safe-area-inset-bottom))] md:bottom-0 left-0 right-0 mx-auto max-w-4xl p-4 bg-gradient-to-t from-background via-background to-transparent">
         <button
           onClick={handleSave}
           disabled={saving || !hasTransferProof || diff !== 0}
