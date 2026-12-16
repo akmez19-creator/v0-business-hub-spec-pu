@@ -3,17 +3,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { ArrowUpRight, ChevronDown, ChevronRight, Grid2X2, Home, LogOut, Search, Star, Truck, Tv, User, X } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, ChevronRight, Grid2X2, Home, LogOut, Search, Smartphone, Star, Truck, Tv, User, X } from 'lucide-react'
 import type { Profile } from '@/lib/types'
 import { createClient } from '@/lib/supabase/client'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { RoleSwitcher } from './role-switcher'
 import { SwitchAccountMenuItem } from './switch-account'
 import { adminModules, adminTvDestinations, findAdminDestination, getAdminNavigationDestinations } from './admin-navigation-model'
 import { AdminModuleBrowser, AdminModuleHome } from './admin-module-home'
 import styles from './admin-app-workspace.module.css'
 import { AdminHomeLink } from './admin-home-link'
+import { AdminAccountPanel } from './admin-account-panel'
 
 const pages = getAdminNavigationDestinations()
 const defaultPins = ['/dashboard/inbox', '/dashboard/deliveries', '/dashboard/deliveries/inventory', '/dashboard/deliveries/collections']
@@ -30,6 +30,8 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
   const currentTitle = isHome ? activeModule?.label ?? 'Home' : pathname === '/dashboard/profile' ? 'Profile settings' : current?.label ?? 'Workspace'
   const [menu, setMenu] = useState<'modules' | 'search' | 'shortcuts' | null>(null)
   const [query, setQuery] = useState('')
+  const [accountPanel, setAccountPanel] = useState(false)
+  const accountPanelButton = useRef<HTMLButtonElement>(null)
   const [notice, setNotice] = useState('')
   const [signingOut, setSigningOut] = useState(false)
   const [preferences, setPreferences] = useState<{ key: string; pins: string[] } | null>(null)
@@ -102,7 +104,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
     } catch { setSigningOut(false); setNotice('Could not sign out. Please try again.') }
   }
 
-  return <div className={styles.app} data-dashboard-shell data-admin-experience data-admin-home={isHome || undefined}>
+  return <div className={styles.app} data-account-panel={accountPanel || undefined} data-dashboard-shell data-admin-experience data-admin-home={isHome || undefined}>
     <a href="#akmez-workspace-content" className={styles.skip}>Skip to page content</a>
     <aside className={styles.sidebar} aria-label="Admin navigation">
       <AdminHomeLink className={styles.brand} aria-label="Made By Moris home"><span className={styles.mark}>m.</span><span><strong>made by moris</strong><small>BUSINESS WORKSPACE</small></span></AdminHomeLink>
@@ -123,7 +125,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
       <div className={styles.breadcrumb}><span>{activeModule && !isHome ? activeModule.label : 'Workspace'}</span><ChevronRight aria-hidden="true" /><strong>{currentTitle}</strong></div>
       <button className={styles.searchButton} onClick={event => openMenu('search', event.currentTarget)} aria-label="Search all workspace pages"><Search aria-hidden="true" /><span>Search anything…</span><kbd>⌘ K</kbd></button>
       <div className={styles.accountActions}>
-        <div className={styles.roleControl}><RoleSwitcher /></div>
+        <button ref={accountPanelButton} className={styles.accountsButton} aria-expanded={accountPanel} onClick={() => setAccountPanel(value => !value)}><Smartphone aria-hidden="true" /><span>Accounts</span></button>
         <DropdownMenu><DropdownMenuTrigger asChild><button className={styles.account} aria-label="Open account menu"><span className={styles.avatar}>{(profile.name || profile.email).charAt(0).toUpperCase()}</span><span><strong>{profile.name || 'My account'}</strong><small>Administrator</small></span><ChevronDown aria-hidden="true" /></button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" className={styles.accountMenu}>
             <DropdownMenuLabel>{profile.name || 'Your account'}</DropdownMenuLabel><DropdownMenuSeparator />
@@ -149,6 +151,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
       <Link href="/dashboard/deliveries/tv" prefetch={false}><Truck aria-hidden="true" /><span>Operations TV</span></Link>
       <Link href="/dashboard/ads?view=tv" prefetch={false}><Tv aria-hidden="true" /><span>Sales TV</span></Link>
     </nav>
+    {accountPanel && <AdminAccountPanel onClose={() => { setAccountPanel(false); accountPanelButton.current?.focus() }} />}
     <p className={styles.srOnly} role="status">{notice}</p>
 
     <Dialog open={menu !== null} onOpenChange={value => { if (!value) setMenu(null) }}>
