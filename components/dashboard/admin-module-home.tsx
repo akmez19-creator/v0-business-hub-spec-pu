@@ -1,50 +1,72 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ArrowRight, ChevronRight, ArrowLeft, Search, X } from 'lucide-react'
-import { adminModules as modules, getAdminNavigationDestinations } from './admin-navigation-model'
+import { ArrowLeft, ArrowUpRight, ChevronRight, Search, Star, Truck, Tv } from 'lucide-react'
+import { adminModules, getAdminNavigationDestinations } from './admin-navigation-model'
 import styles from './admin-module-home.module.css'
 
-const pages = getAdminNavigationDestinations().filter(page => page.href !== '/dashboard')
+const destinations = getAdminNavigationDestinations()
+const pages = destinations.filter(page => page.href !== '/dashboard')
+const everydayPages = ['/dashboard/inbox', '/dashboard/deliveries', '/dashboard/deliveries/inventory', '/dashboard/deliveries/collections']
 
-export function AdminModuleHome({ name }: { name: string }) {
-  const toolsRef = useRef<HTMLHeadingElement>(null)
-  const launcherRef = useRef<HTMLButtonElement | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [query, setQuery] = useState('')
-  const active = modules.find(module => module.id === selected)
-  useEffect(() => {
-    if (selected) toolsRef.current?.focus()
-  }, [selected])
+type BrowserProps = {
+  moduleId?: string | null
+  query?: string
+  pins?: string[]
+  onTogglePin?: (href: string) => void
+  onNavigate?: () => void
+}
+
+/** The same module cards and page list power both the dashboard and mobile menu. */
+export function AdminModuleBrowser({ moduleId, query = '', pins = [], onTogglePin, onNavigate }: BrowserProps) {
+  const active = adminModules.find(module => module.id === moduleId)
   const search = query.trim().toLocaleLowerCase()
   const results = pages.filter(page => search
     ? `${page.label} ${page.section} ${page.purpose}`.toLocaleLowerCase().includes(search)
-    : active?.id === page.group)
+    : page.group === active?.id)
 
-  function closeTools() {
-    setSelected(null)
-    setQuery('')
-    requestAnimationFrame(() => launcherRef.current?.focus({ preventScroll: true }))
-  }
+  if (active || search) return <div className={styles.browser}>
+    <div className={styles.listHeading}><span>{search ? 'Matching pages' : 'Pages in this module'}</span><span role="status">{results.length}</span></div>
+    <div className={styles.toolGrid}>{results.map(page => <div key={page.href} className={styles.toolRow}>
+      <Link href={page.href} prefetch={false} className={styles.tool} onClick={onNavigate}>
+        <span className={styles.toolIcon}><page.icon aria-hidden="true" /></span>
+        <span><strong>{page.label}</strong><small>{search ? page.section : page.purpose}</small></span>
+        <ChevronRight aria-hidden="true" />
+      </Link>
+      {onTogglePin && <button type="button" className={styles.pin} aria-label={`${pins.includes(page.href) ? 'Unpin' : 'Pin'} ${page.label}`} aria-pressed={pins.includes(page.href)} onClick={() => onTogglePin(page.href)}><Star aria-hidden="true" /></button>}
+    </div>)}</div>
+    {!results.length && <div className={styles.empty}><Search aria-hidden="true" /><strong>No matching pages</strong><span>Try “riders”, “stock” or “payments”.</span></div>}
+  </div>
 
-  return <div className={styles.home} data-detail={Boolean(active || search) || undefined}>
-    <div className={styles.sectionHeading}><div><h1 id="admin-welcome">Your workspace</h1><p>{name.split(' ')[0]} · Admin</p></div><label className={styles.search}><Search aria-hidden="true" /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Find a page…" aria-label="Search admin tools" />{query && <button onClick={() => setQuery('')} aria-label="Clear search"><X /></button>}</label></div>
+  return <div className={styles.modules}>{adminModules.map(module => {
+    const count = pages.filter(page => page.group === module.id).length
+    return <Link key={module.id} href={`/dashboard?module=${module.id}`} prefetch={false} onClick={onNavigate} className={styles.module}>
+      <span className={styles.moduleTop}><span className={styles.icon}><module.icon aria-hidden="true" /></span><ArrowUpRight aria-hidden="true" /></span>
+      <strong>{module.label}</strong><span className={styles.moduleDescription}>{module.description}</span><small>{count} pages</small>
+    </Link>
+  })}</div>
+}
 
-    {!search && <div className={styles.modules}>{modules.map(module => {
-      const count = pages.filter(page => module.id === page.group).length
-      return <button key={module.id} type="button" className={styles.module} data-tone={module.color} aria-pressed={selected === module.id} aria-controls="admin-module-tools" onClick={event => { launcherRef.current = event.currentTarget; setSelected(module.id) }}>
-        <span className={styles.moduleTop}><span className={styles.icon}><module.icon aria-hidden="true" /></span><span className={styles.count}>{count} tools</span></span>
-        <h3>{module.label}</h3><ArrowRight className={styles.moduleArrow} aria-hidden="true" />
-      </button>
-    })}</div>}
+export function AdminModuleHome({ name, moduleId, pins = everydayPages, onTogglePin }: BrowserProps & { name: string }) {
+  const active = adminModules.find(module => module.id === moduleId)
+  const shortcuts = pins.map(href => pages.find(page => page.href === href)).filter(page => page !== undefined).slice(0, 8)
 
-    <section id="admin-module-tools" className={styles.tools} aria-label="Module tools" hidden={!active && !search}>
-      <div className={styles.toolsHeader}><button onClick={closeTools} aria-label="Back to modules"><ArrowLeft /></button><h2 ref={toolsRef} tabIndex={-1}>{search ? 'Search results' : active?.label}</h2><span role="status">{results.length} tools</span></div>
-      <div className={styles.toolGrid}>{results.map(page => <Link key={page.href} href={page.href} prefetch={false} className={styles.tool}><page.icon aria-hidden="true" /><span><strong>{page.label}</strong><small>{page.purpose}</small></span><ChevronRight aria-hidden="true" /></Link>)}</div>
-      {!results.length && <p className={styles.empty}>No matching tools. Try “stock”, “payments” or “customers”.</p>}
-    </section>
-
-
+  return <div className={styles.home}>
+    {active ? <header className={styles.heading}>
+      <Link href="/dashboard" prefetch={false} className={styles.back}><ArrowLeft aria-hidden="true" />All modules</Link>
+      <h1>{active.label}</h1><p>{active.description}</p>
+    </header> : <>
+      <header className={styles.heading}><span className={styles.eyebrow}>YOUR BUSINESS, CONNECTED</span><h1>Welcome back, {name.split(' ')[0]}<span>.</span></h1><p>Everything you need. One place to work.</p></header>
+      {shortcuts.length > 0 && <section className={styles.shortcuts} aria-label="Your shortcuts">
+        <div className={styles.sectionHeading}><h2>Quick access</h2><span>Your everyday pages</span></div>
+        <div className={styles.quickGrid}>{shortcuts.map(page => <Link key={page.href} href={page.href} prefetch={false}><page.icon aria-hidden="true" /><span>{page.label}</span><ChevronRight aria-hidden="true" /></Link>)}</div>
+      </section>}
+      <div className={styles.sectionHeading}><h2>Business modules</h2><span>Explore your workspace</span></div>
+    </>}
+    <AdminModuleBrowser moduleId={moduleId} pins={pins} onTogglePin={onTogglePin} />
+    {!active && <section className={styles.displays} aria-label="TV displays">
+      <div><span className={styles.displaySymbol}><Tv aria-hidden="true" /></span><div><h2>The bigger picture</h2><p>Open your sales or delivery display.</p></div></div>
+      <div className={styles.displayActions}><Link href="/dashboard/deliveries/tv" prefetch={false}><Truck aria-hidden="true" />Operations TV<ArrowUpRight aria-hidden="true" /></Link><Link href="/dashboard/ads?view=tv" prefetch={false}><Tv aria-hidden="true" />Sales TV<ArrowUpRight aria-hidden="true" /></Link></div>
+    </section>}
   </div>
 }

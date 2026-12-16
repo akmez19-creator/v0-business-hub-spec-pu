@@ -15,6 +15,7 @@ import { findCurrentDestination, getDefaultPins, getNavigationDestinations, navi
 import { adminModules, adminNavigationGroups, adminTvDestinations, findAdminDestination, getAdminNavigationDestinations } from './admin-navigation-model'
 import styles from './dashboard-workspace.module.css'
 import { AdminModuleHome } from './admin-module-home'
+import { AdminAppWorkspace } from './admin-app-workspace'
 
 type Filter = NavigationGroup | 'all' | 'pinned'
 type Preferences = { key: string; pins: string[]; wide: boolean; compactInbox: boolean }
@@ -23,6 +24,14 @@ type Preferences = { key: string; pins: string[]; wide: boolean; compactInbox: b
 const COMPACT_ROUTES = ['/dashboard/inbox']
 
 export function DashboardWorkspace({ profile, children }: { profile: Profile; children: React.ReactNode }) {
+  const effectiveRole = useEffectiveRole()
+  if (profile.role === 'admin' && effectiveRole === 'admin') {
+    return <AdminAppWorkspace profile={profile}>{children}</AdminAppWorkspace>
+  }
+  return <LegacyDashboardWorkspace profile={profile}>{children}</LegacyDashboardWorkspace>
+}
+
+function LegacyDashboardWorkspace({ profile, children }: { profile: Profile; children: React.ReactNode }) {
   const pathname = usePathname()
   const router = useRouter()
   const searchParams = useSearchParams()
