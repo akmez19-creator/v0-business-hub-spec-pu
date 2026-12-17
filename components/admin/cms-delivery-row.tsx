@@ -1,3 +1,5 @@
+import { cmsStage } from '@/lib/cms-review'
+import { MAURITIUS_TZ } from '@/lib/business-date'
 import { Badge } from '@/components/ui/badge'
 import { Phone, MapPin, Package, Bike, Calendar, Check } from 'lucide-react'
 import { CmsEditActions } from '@/components/admin/cms-edit-actions'
@@ -19,6 +21,7 @@ import { CmsValidateActions } from '@/components/admin/cms-validate-actions'
 
 export interface CmsRowDelivery {
   id: string
+  cmsActivityAt?: number
   /** AK-1000042. Optional: only rows that have been issued a code carry one. */
   order_code?: string | null
   customer_name: string
@@ -29,6 +32,8 @@ export interface CmsRowDelivery {
   qty?: number | null
   amount?: number | null
   status: string
+  status_updated_at?: string | null
+  reschedule_at?: string | null
   delivery_notes?: string | null
   delivery_date: string
   rescheduled_to?: string | null
@@ -49,35 +54,6 @@ function fmtDate(dateStr?: string | null) {
   })
 }
 
-/**
- * Which stage of the flow an order is at. Derived in ONE place so the stat
- * cards, the section a row lands in, and the row's own badge can never
- * disagree - they all call this.
- */
-export function cmsStage(d: CmsRowDelivery) {
-  const notes = d.delivery_notes || ''
-  const isReviewed = notes.startsWith('[REVIEWED]')
-
-  // A postponement exists if EITHER shape is present. The note text alone was
-  // the old test, and it misses rows whose date lives only in the columns.
-  const proposal = d.reschedule_requested_to || null
-  const liveMove = d.rescheduled_to && d.rescheduled_to !== d.delivery_date
-    ? d.rescheduled_to
-    : null
-  const postponedTo = proposal || liveMove || null
-
-  // AWAITING VALIDATION - somebody asked for a new day and nobody confirmed it.
-  // Note this is true even when the date is already live: `active_date` is
-  // generated from `rescheduled_to`, so day-closure put 28 orders into the flow
-  // with nothing recorded. An unvalidated date is steering the round already.
-  const needsValidation = !!postponedTo && !d.reschedule_validated_at
-
-  if (needsValidation) return { kind: 'validate' as const, postponedTo, isProposal: !!proposal, isReviewed }
-  if (postponedTo) return { kind: 'scheduled' as const, postponedTo, isProposal: false, isReviewed }
-  if (isReviewed) return { kind: 'reviewed' as const, postponedTo: null, isProposal: false, isReviewed }
-  return { kind: 'pending' as const, postponedTo: null, isProposal: false, isReviewed }
-}
-
 const TONE = {
   validate: 'border-amber-500/40 bg-amber-500/[0.07]',
   scheduled: 'border-violet-500/30 bg-violet-500/5',
@@ -91,14 +67,12 @@ export function CmsDeliveryRow({
   riders,
   regions,
   products,
-  today,
 }: {
   delivery: CmsRowDelivery
   riderMap: Record<string, string>
   riders: { id: string; name: string; email: string; role: 'rider' }[]
   regions: string[]
   products: string[]
-  today: string
 }) {
   const stage = cmsStage(delivery)
 
@@ -106,14 +80,15 @@ export function CmsDeliveryRow({
   let reason = delivery.delivery_notes || 'No reason given'
   if (stage.isReviewed) reason = reason.replace('[REVIEWED] ', '')
 
-  const isToday = delivery.delivery_date === today
+  const activity = delivery.cmsActivityAt
+  const activityLabel = stage.kind === 'reviewed' ? 'Reviewed' : stage.kind === 'scheduled' ? 'Treated' : 'Reported'
 
   return (
     <div className={`rounded-lg border p-4 transition-colors hover:bg-muted/40 ${TONE[stage.kind]}`}>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         {/* WHO and WHY */}
         <div className="min-w-0 flex-1">
-          <div className="mb-2 flex flex-wrap items-center gap-2">
+          <div className="mb-2 flex flex-wrap items-center gap-2 [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:whitespace-normal">
             {stage.kind === 'reviewed' && (
               <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/20">
                 <Check className="h-3 w-3 text-emerald-600" />
@@ -156,10 +131,12 @@ export function CmsDeliveryRow({
               </Badge>
             )}
 
-            {isToday && stage.kind === 'pending' && (
-              <Badge variant="outline" className="shrink-0 border-blue-500/20 bg-blue-500/10 text-[10px] text-blue-500">
-                Today
-              </Badge>
+            {activity !== undefined && (
+              <time className="text-xs text-muted-foreground" dateTime={new Date(activity).toISOString()}>
+                {activityLabel} {new Date(activity).toLocaleString('en-GB', {
+                  timeZone: MAURITIUS_TZ, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+                })}
+              </time>
             )}
             {delivery.reschedule_declined_at && (
               <Badge variant="outline" className="shrink-0 border-destructive/25 bg-destructive/10 text-[10px] text-destructive">
@@ -195,7 +172,7 @@ export function CmsDeliveryRow({
         </div>
 
         {/* MONEY, DATES and CONTROLS */}
-        <div className="flex shrink-0 items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
           <div className="text-right">
             <span className="font-mono text-sm font-medium">Rs {delivery.amount || 0}</span>
             {/* The day it went out. Still shown once moved, because this day

@@ -1,6 +1,7 @@
 'use server'
 
 import { createClient } from '@/lib/supabase/server'
+import { fetchAll } from '@/lib/supabase/fetch-all'
 import { ensureContractorForUser } from '@/lib/contractors/ensure-contractor'
 import { revalidatePath } from 'next/cache'
 import type { UserRole } from './types'
@@ -1127,15 +1128,15 @@ export async function reviewCmsModification(params: {
 }
 
 // ── Get CMS modifications for review ──
-export async function getPendingCmsModifications() {
+export async function getPendingCmsModifications(window?: { cutoff: string; midnight: string; now: string }) {
   const { error: authError, authorized } = await checkAdminOrManagerAccess()
   if (!authorized) return { error: authError, modifications: [] }
 
   const { createAdminClient } = await import('@/lib/supabase/server')
   const admin = createAdminClient()
 
-  // Get all CMS modifications with delivery details
-  const { data: modifications, error } = await admin
+  // Filter at the database before pagination. An older request can be decided today.
+  const query = () => admin
     .from('order_modifications')
     .select(`
       id,
@@ -1151,43 +1152,62 @@ export async function getPendingCmsModifications() {
       original_price,
       original_qty,
       created_at,
+      reviewed_at,
       rider_id,
       contractor_id
     `)
     .eq('reason', 'product_cms')
-    .order('created_at', { ascending: false })
 
-  if (error) {
-    return { error: error.message, modifications: [] }
+  const load = async () => {
+    if (!window) return fetchAll((from, to) => query()
+      .order('created_at', { ascending: false }).order('id').range(from, to))
+    const [pending, decided] = await Promise.all([
+      fetchAll((from, to) => query().eq('status', 'pending')
+        .gte('created_at', window.cutoff).lte('created_at', window.now)
+        .order('created_at', { ascending: false }).order('id').range(from, to)),
+      fetchAll((from, to) => query().in('status', ['approved', 'rejected'])
+        .gte('reviewed_at', window.midnight).lte('reviewed_at', window.now).lte('created_at', window.now)
+        .order('reviewed_at', { ascending: false }).order('id').range(from, to)),
+    ])
+    return [...pending, ...decided]
+  }
+  let modifications: Awaited<ReturnType<typeof load>>
+  try {
+    modifications = await load()
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : 'Could not load CMS price reviews.', modifications: [] }
   }
 
-  // Get delivery details
-  const deliveryIds = [...new Set((modifications || []).map(m => m.target_delivery_id))]
-  const riderIds = [...new Set((modifications || []).map(m => m.rider_id).filter(Boolean))]
-  const contractorIds = [...new Set((modifications || []).map(m => m.contractor_id).filter(Boolean))]
-
+  // Avoid an invalid placeholder UUID for empty lists and oversized URLs in history.
+  const batches = (values: (string | null)[]) => {
+    const ids = [...new Set(values.filter((id): id is string => !!id))]
+    return Array.from({ length: Math.ceil(ids.length / 100) }, (_, i) => ids.slice(i * 100, i * 100 + 100))
+  }
+  const profiles = (ids: (string | null)[]) => Promise.all(batches(ids).map(batch =>
+    admin.from('profiles').select('id, name, email').in('id', batch)))
   const [deliveriesResult, ridersResult, contractorsResult] = await Promise.all([
-    admin.from('deliveries').select('id, customer_name, locality, products, order_code').in('id', deliveryIds.length > 0 ? deliveryIds : ['none']),
-    admin.from('profiles').select('id, name, email').in('id', riderIds.length > 0 ? riderIds : ['none']),
-    admin.from('profiles').select('id, name, email').in('id', contractorIds.length > 0 ? contractorIds : ['none']),
+    Promise.all(batches(modifications.map(m => m.target_delivery_id)).map(batch =>
+      admin.from('deliveries').select('id, customer_name, locality, products, order_code').in('id', batch))),
+    profiles(modifications.map(m => m.rider_id)),
+    profiles(modifications.map(m => m.contractor_id)),
   ])
 
   const deliveryMap: Record<string, { customer_name: string; locality: string; products: string; order_code: string | null }> = {}
   const riderMap: Record<string, string> = {}
   const contractorMap: Record<string, string> = {}
 
-  for (const d of (deliveriesResult.data || [])) {
+  for (const d of deliveriesResult.flatMap(batch => batch.data ?? [])) {
     deliveryMap[d.id] = { customer_name: d.customer_name, locality: d.locality, products: d.products, order_code: d.order_code }
   }
-  for (const r of (ridersResult.data || [])) {
+  for (const r of ridersResult.flatMap(batch => batch.data ?? [])) {
     riderMap[r.id] = r.name || r.email
   }
-  for (const c of (contractorsResult.data || [])) {
+  for (const c of contractorsResult.flatMap(batch => batch.data ?? [])) {
     contractorMap[c.id] = c.name || c.email
   }
 
   // Enrich modifications with delivery/rider/contractor info
-  const enrichedModifications = (modifications || []).map(m => ({
+  const enrichedModifications = modifications.map(m => ({
     ...m,
     customer_name: deliveryMap[m.target_delivery_id]?.customer_name || 'Unknown',
     locality: deliveryMap[m.target_delivery_id]?.locality || 'Unknown',
