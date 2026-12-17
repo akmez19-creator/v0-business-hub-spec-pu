@@ -1,6 +1,7 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Bike, Building2, Check, DollarSign, MapPin, X } from 'lucide-react'
+import { MAURITIUS_TZ } from '@/lib/business-date'
 import { CmsReviewActions } from '@/components/admin/cms-review-actions'
 
 /**
@@ -29,6 +30,7 @@ export type CmsPriceModification = {
   original_price: number | null
   original_qty: number | null
   created_at: string
+  reviewed_at: string | null
   rider_name?: string
   contractor_name?: string
   customer_name?: string
@@ -36,9 +38,11 @@ export type CmsPriceModification = {
   order_code?: string | null
 }
 
-function raisedOn(value: string | null) {
-  if (!value) return null
-  return new Date(value).toLocaleDateString('en-GB', {
+function localTime(value: string) {
+  return new Date(value).toLocaleString('en-GB', {
+    timeZone: MAURITIUS_TZ,
+    hour: '2-digit',
+    minute: '2-digit',
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -89,6 +93,7 @@ export function CmsPriceReview({
                         </Badge>
                       </div>
 
+                      <p className="mb-2 text-xs text-muted-foreground">Raised {localTime(mod.created_at)}</p>
                       <div className="mb-3 p-2 rounded-md bg-muted/50">
                         <p className="text-sm font-medium">{mod.qty}x {mod.product_name}</p>
                         <p className="text-xs text-muted-foreground mt-1">
@@ -198,12 +203,8 @@ export function CmsPriceReview({
                         {mod.status}
                       </Badge>
 
-                      {/* "Raised", NOT "decided". `created_at` is when the rider
-                          submitted the adjustment; there is no reviewed_at
-                          column, so labelling this as the decision date would
-                          assert a time nothing in the data records. */}
                       <span className="ml-auto text-[11px] text-muted-foreground/70 shrink-0">
-                        raised {raisedOn(mod.created_at)}
+                        {mod.reviewed_at ? `Decided ${localTime(mod.reviewed_at)}` : `Raised ${localTime(mod.created_at)}`}
                         {mod.rider_name ? ` · ${mod.rider_name}` : ''}
                       </span>
                     </div>
