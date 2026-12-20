@@ -1,4 +1,5 @@
 import { customerReplyUrl } from '@/lib/customer-brand'
+import { mayReuseLastAddress } from '@/lib/inbox/address-history'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { getBadSeverity } from '@/lib/types'
 import { NextRequest, NextResponse } from 'next/server'
@@ -90,9 +91,7 @@ export async function GET(request: NextRequest) {
   // "no open orders" for precisely the clients most at risk of a duplicate.
   const [{ data: openRows }, { data: lastRows }] = await Promise.all([
     adminDb.rpc('get_client_open_orders', { p_phone: phone }),
-    // The most recent order on this number regardless of status: name, alt phone,
-    // locality and delivery notes as actually recorded, so a returning client's
-    // form is prefilled instead of retyped. Same normalised match as above.
+    // Preserve the actual last drop for history. Reuse is checked separately.
     adminDb.rpc('get_client_last_delivery', { p_phone: phone }),
   ])
 
@@ -105,6 +104,7 @@ export async function GET(request: NextRequest) {
     customerName: last.customer_name,
     contact2: last.contact_2,
     locality: last.locality,
+    addressReusable: await mayReuseLastAddress(adminDb, last),
     notes: last.delivery_notes,
     products: last.products,
     status: last.status,

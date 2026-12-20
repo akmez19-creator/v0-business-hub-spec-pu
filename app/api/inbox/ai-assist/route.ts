@@ -19,7 +19,8 @@ import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { AI_AGENT_EMAIL } from '@/lib/inbox-ai-agent/contract'
 import { exactSalesProducts, namedSalesProducts, resolveSalesAdProduct, resolveSalesRequest, salesOfferLabels, standalonePriceProduct, type SalesScope } from '@/lib/inbox-ai-agent/sales-policy'
 import { ambiguousLocalityIn, broadTownAsk, matchAddress, matchLocality, normaliseLocality, workingHoursLocality } from '@/lib/inbox/locality-match'
-import { hasAddressSignal, resolveLocality, type LocalityHint } from '@/lib/inbox/locality-resolve'
+import { addressConversation, areaQuestion, explicitDestination, includeDeliveryArea, reviewAddress, type AddressReview } from '@/lib/inbox/address-review'
+import { hasAddressSignal, resolveLocality, resolveLocalityWithModel, type LocalityHint } from '@/lib/inbox/locality-resolve'
 import { customerOnFile } from '@/lib/inbox/customer-on-file'
 import { customerLanguage } from '@/lib/inbox/customer-language'
 import { hasReadableCustomerWords, UNREADABLE_OPENER } from '@/lib/inbox/opener'
@@ -641,19 +642,26 @@ export async function POST(request: Request) {
     // to the model then.
     const customerTextsSince = currentCustomerTurns.map((t) => t.text)
     const localityRows = (localities ?? []) as { name: string }[]
+    const { texts: addressTexts, alreadyAsked: askedAddress } = addressConversation(enquiry.turns, localityRows)
+    const addressText = addressTexts.join('\n')
     // "Working hours - Forest Side / after work - Eau Coulee": the rider comes
     // in the day, so the working-hours place is the address (S@b, 22 Oct).
-    const hoursPlace = openOrders.some((o) => o.locality) ? null : workingHoursLocality(customerTextsSince.join('\n'), localityRows.map((l) => l.name))
+    const openLocality = openOrders.find(o => o.locality)?.locality ?? null
+    const currentAddress = openLocality ? addressConversation([{ from: 'customer', text: customerNow }], localityRows).texts.join(' ') : addressText
+    const directedArea = explicitDestination(openLocality ? [currentAddress] : addressTexts, localityRows)
+    const hoursPlace = workingHoursLocality(currentAddress
+      .replace(/\s+\/\s+(?=(?:after|working|office|business|evening|weekend|apres|apre)\b)/gi, '\n'), localityRows.map((l) => l.name))
     const namedLocality = pinCheck
       ? (pinCheck.state === 'ready' ? localityRows.find((row) => row.name === pinCheck.locality) ?? null : null)
       : openOrders.some((o) => o.locality)
         ? null
         : (hoursPlace ? matchLocality(hoursPlace, localityRows, (l) => l.name, { allowAmbiguous: true })?.row ?? null : null)
-          ?? matchAddress(customerTextsSince.join('\n'), localityRows, (l) => l.name, { fuzzy: false })?.row ?? null
+          ?? (directedArea ? localityRows.find(row => row.name === directedArea) : null)
+          ?? matchAddress(addressText, localityRows, (l) => l.name, { fuzzy: false })?.row ?? null
     if (hoursPlace) console.info('[ai-assist] working-hours place read from the customer text', { to: hoursPlace })
     // "Reunion" / "Riverside" alone name several places (riders got Petit
     // Raffray parcels on the Vacoas route): ask which one, never confirm on it.
-    const ambiguousPlace = openOrders.some((o) => o.locality) || namedLocality ? null : ambiguousLocalityIn(customerTextsSince.join('\n'), localityRows, (l) => l.name)
+    const ambiguousPlace = openOrders.some((o) => o.locality) || namedLocality ? null : ambiguousLocalityIn(addressText, localityRows, (l) => l.name)
     const ambiguityNote = ambiguousPlace
       ? `\n\nAMBIGUOUS LOCALITY: the customer wrote "${ambiguousPlace.name}", which is the name of several places we deliver to: ${ambiguousPlace.options.join(' / ')}. The locality is NOT known yet. Do NOT send the ORDER CONFIRMATION TEMPLATE and do not pick one yourself. Ask in one short line, in their language, which one they mean, naming the options (e.g. "${ambiguousPlace.options.join(' or ')}?"). Answer anything else they asked first. When they choose, return locality exactly as the option they chose, without the brackets (e.g. "${ambiguousPlace.options[0].replace(/\s*\(.*\)$/, '')}").`
       : ''
@@ -662,14 +670,13 @@ export async function POST(request: Request) {
     // predefined region from the street / landmark / neighbouring village
     // (hints and rider corrections first, then the grounded model). Only a
     // confident answer books; anything else becomes a question to the customer.
-    const addressText = customerTextsSince.join('\n')
     const resolved =
-      pinCheck || openOrders.some((o) => o.locality) || namedLocality || !hasAddressSignal(addressText)
+      pinCheck || openOrders.some((o) => o.locality) || namedLocality || ambiguousPlace?.name === 'Bois Cheri' || !hasAddressSignal(addressText)
         ? null
         : await resolveLocality(addressText, localityRows, (hintRows ?? []) as LocalityHint[])
     const resolvedLocality = resolved?.locality && resolved.confidence === 'high' ? matchLocality(resolved.locality, localityRows, (l) => l.name, { allowAmbiguous: true })?.row ?? null : null
     const unsureOptions = resolved && !resolvedLocality ? Array.from(new Set([...(resolved.locality ? [resolved.locality] : []), ...resolved.alternatives])).slice(0, 3) : []
-    if (resolved) console.info('[ai-assist] locality resolved', { ...resolved, booked: resolvedLocality?.name ?? null })
+    if (resolved) console.info('[ai-assist] locality resolved', { source: resolved.source, confidence: resolved.confidence, candidate: resolvedLocality?.name ?? null })
     if (resolved?.hintId) {
       const used = ((hintRows ?? []) as LocalityHint[]).find((h) => h.id === resolved.hintId)
       void supabase
@@ -697,7 +704,7 @@ export async function POST(request: Request) {
     // areas of its own). An area in the answer is the locality - the container
     // rule in matchAddress already prefers it; anything else keeps the town
     // and goes to notes, never a second question. Open orders keep their address.
-    const areaAsk = namedLocality && !ambiguousPlace ? broadTownAsk({ named: namedLocality, nameOf: (l) => l.name, businessTexts: businessTextsSince }) : null
+    const areaAsk = namedLocality && !ambiguousPlace && !pinCheck ? broadTownAsk({ named: namedLocality, nameOf: (l) => l.name, businessTexts: businessTextsSince }) : null
     const askingArea = Boolean(areaAsk && !areaAsk.asked)
     const areaAnswerRaw = customerNow.trim().replace(/\s+/g, ' ')
     const areaAnswer = areaAsk?.asked && areaAnswerRaw && normaliseLocality(areaAnswerRaw) !== normaliseLocality(areaAsk.name) && !/^(ok|oui|yes|wi|d'accord|okay)\b/i.test(areaAnswerRaw) ? areaAnswerRaw.slice(0, 80) : null
@@ -713,6 +720,7 @@ export async function POST(request: Request) {
       ordered: Boolean(h.product) && [...orders.past, ...openOrders].some((o) => matchName(o.products, [{ name: h.product as string }], (x) => x.name)),
     }))
     const system = buildAssistSystemPrompt({ pageName: body.pageName, productHint, sharedProductName, adName, adPost, adConverted, adClickedAt: adClicks.currentClickedAt, freshAdClick: freshAdClick, wrongPitch, adHistory: adHistoryForPrompt, pitchedProduct: pitchedOne?.name ?? null, catalogue: promptCatalogue, businessContext, deliveryFacts, nextDelivery, knownName, knownPhone, knownPhoneSource, knownLocality: onFile?.locality ?? null, namedLocality: namedLocality?.name ?? null, customerLanguage: language, openOrders, pastOrders: orders.past, afterSales, hold }) + attachmentNote + factsNote + ambiguityNote + resolutionNote + areaNote
+      + '\nA delivery destination must be supported by the customer. BBassin, B. Bassin and Bbasssin mean Beau Bassin. Bassin is a different locality. A street or a workplace mention alone does not change a delivery address. Never invent a missing area or choose between two unresolved destinations.'
 
     // nullable(), not optional() - OpenAI strict mode requires every key present.
     const schema = z.object({
@@ -773,9 +781,6 @@ export async function POST(request: Request) {
       servedBy = second.tier
       logUsage(second.tier, second.value.usage, 2)
     }
-
-    // A draft from an older conversation must not replace current agent work.
-    if (whatsappContext) await assertWhatsAppDraftContextCurrent(whatsappContext)
 
     // Re-ground the model's guesses against the real catalogue. On a FRESH LEAD
     // the ad the customer clicked outranks the model when their own words never
@@ -842,34 +847,33 @@ export async function POST(request: Request) {
     // does not re-route the parcel. Hold the order's address unless they
     // actually ask for delivery somewhere else. A fresh lead has no open order,
     // so the place they mention is still the one we deliver to.
-    const openLocality = openOrders.find((o) => o.locality)?.locality ?? null
-    const holdLocality = Boolean(openLocality && !asksDeliveryAt(customerNow, out.locality))
-    // The model's extraction first (it tells "I work in Port Louis, deliver to
-    // Quatre Bornes" apart); the place the code found in their text when the
-    // model returned nothing - the same fact the panel shows.
-    let locality = pinCheck
-      ? namedLocality
-      : holdLocality
-        ? matchLocality(openLocality, localityRows, (l) => l.name, { allowAmbiguous: true })?.row ?? modelLocality
-        : modelLocality ?? namedLocality ?? resolvedLocality
-    if (!modelLocality && !holdLocality && (namedLocality || resolvedLocality)) console.info('[ai-assist] locality from the customer text', { to: (namedLocality ?? resolvedLocality)!.name, modelSaid: out.locality ?? null })
-    // The resolver asked the customer which region: the model must not have
-    // settled on one of the candidates by itself in the same breath.
-    const askingRegion = Boolean(resolved && !resolvedLocality && !holdLocality)
-    if (askingRegion && locality && !namedLocality) {
-      console.info('[ai-assist] locality withheld, asking the customer', { modelSaid: locality.name })
-      locality = null
+    const holdLocality = Boolean(openLocality && !hoursPlace && !directedArea && !asksDeliveryAt(currentAddress, out.locality))
+    const recordLocality = onFile?.locality ? matchLocality(onFile.locality, localityRows, l => l.name)?.row ?? null : null
+    let addressReview: AddressReview | null = null
+    if (pinCheck?.state === 'ready' && namedLocality) {
+      addressReview = { status: 'verified', source: 'pin', locality: namedLocality.name, reason: 'WhatsApp location and delivery area checked' }
+    } else if (holdLocality && openLocality) {
+      const kept = matchLocality(openLocality, localityRows, l => l.name, { allowAmbiguous: true })?.row
+      if (kept) addressReview = { status: 'verified', source: 'open', locality: kept.name, reason: 'Existing order destination' }
+    } else if (!afterSales && !pinCheck && !askingArea) {
+      const texts = openLocality ? [currentAddress] : addressTexts
+      const named = openLocality ? matchAddress(currentAddress, localityRows, l => l.name, { fuzzy: false })?.row : namedLocality
+      addressReview = await reviewAddress({
+        texts, rows: localityRows, proposed: modelLocality?.name ?? null, named: named?.name ?? null,
+        resolved, ambiguous: ambiguousPlace, workingHours: hoursPlace,
+        record: openLocality ? null : recordLocality?.name, temporary: !openLocality && onFile?.addressNeedsReview,
+      }, async () => {
+        if (!product || hold || (!named && !hasAddressSignal(texts.join('\n')) && !out.readyToOrder)) {
+          return { locality: null, confidence: 'low', alternatives: [], source: 'none', why: 'No delivery decision needed.' }
+        }
+        return resolveLocalityWithModel(texts.join('\n'), localityRows, { timeoutMs: 6000 })
+      })
     }
-    // The town is broad and we have not asked where yet: hold the locality
-    // back so this turn is the question, not the confirmation.
-    if (askingArea && locality && !holdLocality) {
-      console.info('[ai-assist] locality withheld, asking where in the town', { town: locality.name })
-      locality = null
-    }
-    // Nothing named in this chat: the address on their last order stands, and
-    // the confirmation says so, so the customer corrects it if they have moved.
-    const recordLocality = onFile?.locality ? matchLocality(onFile.locality, localityRows, (l) => l.name)?.row ?? null : null
-    if (!pinCheck && !locality && recordLocality && !ambiguousPlace && !askingRegion && !askingArea) locality = recordLocality
+    // Include the independent read in the stale-message guard.
+    if (whatsappContext) await assertWhatsAppDraftContextCurrent(whatsappContext)
+    const locality = afterSales
+      ? (holdLocality ? localityRows.find(l => l.name === addressReview?.locality) : null) ?? modelLocality ?? namedLocality ?? resolvedLocality ?? recordLocality
+      : localityRows.find(l => l.name === addressReview?.locality) ?? null
     // Asked, and the answer is not one of our areas: the town stays and the
     // answer rides on the row, whether or not the model wrote it into notes.
     if (areaAsk && areaAnswer && locality && normaliseLocality(locality.name) === normaliseLocality(areaAsk.name)) {
@@ -924,8 +928,8 @@ export async function POST(request: Request) {
       // A street, landmark, building or number - not just "deliver" ("you can deliver on late
       // afternoon" is a time note, already kept in notes by the model).
       const ADDRESS_DETAIL = /\b(?:road|rd|street|str|lane|ln|ave|avenue|morcellement|morc|cite|camp|near|pres|kot|lakaz|residence|res|apt|appartement|appt|batiment|bloc|block|route|rte|royal|coastal|lot|impasse|allee|ruelle|chemin|village|quartier|hospital|school|ecole|church|eglise|mosque|temple|shop|boutique|station|mall|pharmacy|clinic)\b|\bno\.?\s?\d|\d+\s*[a-z]?\s+(?:rue|route|avenue|road|lane|street)/i
-      const addressLine = customerTextsSince
-        .filter((text) => hasAddressSignal(text) && ADDRESS_DETAIL.test(text))
+      const addressLine = addressTexts
+        .filter((text) => (hasAddressSignal(text) && ADDRESS_DETAIL.test(text)) || /\bch[aâ]teaux?\s+neuf\b/i.test(text))
         .map((text) => text.replace(/\+?\d[\d\s.-]{6,}\d/g, ' ').replace(/\s+/g, ' ').trim())
         .filter((text) => normaliseLocality(removeLocalityMentions(text, localityNames)).replace(/[^a-z0-9]/g, '').length >= 4)
         .join(' | ')
@@ -960,17 +964,7 @@ export async function POST(request: Request) {
       console.info('[ai-assist] delivery date follows the reply text', { from: delivery.date, to: statedDate })
       delivery.date = statedDate
     }
-    // Likewise a locality the reply promises to deliver to fills an EMPTY panel
-    // ("we deliver to Rose Hill on Friday" when the extraction returned nothing
-    // matchable). An address the order already has is never overwritten here.
-    if (!pinCheck && !locality && !holdLocality && !askingArea) {
-      const stated = regionStatedIn(reply, localityRows.map((l) => l.name))
-      const row = stated ? matchLocality(stated, localityRows, (l) => l.name)?.row ?? null : null
-      if (row) {
-        console.info('[ai-assist] locality follows the reply text', { to: row.name })
-        locality = row
-      }
-    }
+    // The generated reply is never evidence for a missing customer address.
 
     // An after-sales message (fault / exchange / return) is never a sale: the code
     // decides, not the model's intent field, so an ORDER confirmation can never
@@ -1060,15 +1054,18 @@ export async function POST(request: Request) {
       // file - whether the code filled it or the model echoed it from KNOWN
       // FACTS (Marie-Ange's draft said "5253 8118" but not Sodnac). A place
       // the customer named in this chat is theirs, not "the same as last time".
-      const toRecordAddress = Boolean(locality && recordLocality && locality.name === recordLocality.name)
+      const toRecordAddress = addressReview?.source === 'history' && !!recordLocality
       const fromRecord = onFile && phone === onFile.phone ? { phone, locality: toRecordAddress ? recordLocality!.name : null } : null
-      const enforced = enforceConfirmationReply({ reply: pinCheck?.state === 'ready' ? '' : reply, productName: product.name, qty, amount: priceFor(product, qty), deliveryDate: delivery.date, openOrders, isAddition, askOption, setSize: setSize(product), onFile: fromRecord })
+      const statedRegion = regionStatedIn(reply, localityNames)
+      const rebuild = !openOrders.length && (pinCheck?.state === 'ready' ||
+        (modelLocality && locality?.name !== modelLocality.name) || (statedRegion && statedRegion !== locality?.name))
+      const enforced = enforceConfirmationReply({ reply: rebuild ? '' : reply, productName: product.name, qty, amount: priceFor(product, qty), deliveryDate: delivery.date, openOrders, isAddition, askOption, setSize: setSize(product), onFile: fromRecord })
       if (enforced) {
         console.info('[ai-assist] replaced model reply with confirmation', { askedForPhone: asksForPhoneNumber(reply), addition: openOrders.length > 0 && isAddition, askedOption: Boolean(askOption) })
         reply = enforced
       }
-      if (pinCheck?.state === 'ready' && containsConfirmationTemplate(reply)) {
-        reply = `${reply}\n\n${prefersFrench(customerNow, threadLanguage) ? 'Lieu de livraison' : 'Delivery area'}: ${pinCheck.locality}.`
+      if (!openOrders.length && locality && containsConfirmationTemplate(reply)) {
+        reply = includeDeliveryArea(reply, locality.name, threadLanguage)
       }
       // Booked on a fixed line: the order stands on it, and the rider is
       // offered a mobile in one line under the first confirmation - never on
@@ -1121,7 +1118,7 @@ export async function POST(request: Request) {
       readyToOrder = false
       missing = lacking
       const reason = unpriced ? 'the product has no selling price in the catalogue' : turnHold ? `the customer's latest message is ${describeHold(turnHold)}` : lacking.length ? `${lacking.join(' and ')} still missing` : 'nothing is being ordered'
-      if (!reply && !askingArea) notice = `The AI only produced an order confirmation, but ${reason} - write the answer yourself.`
+      if (!reply && !askingArea && addressReview?.status !== 'unresolved') notice = `The AI only produced an order confirmation, but ${reason} - write the answer yourself.`
       console.info('[ai-assist] confirmation withheld', { reason, hold: turnHold, lacking, unpriced, kept: rest.length > 0 })
     }
     // The area question leaves in THIS turn, whatever the model wrote around
@@ -1180,6 +1177,18 @@ export async function POST(request: Request) {
       missing = ['locality']
     }
 
+    // A genuine ambiguity gets one short question. A non-answer cannot
+    // confirm a guess, trigger a loop, or overwrite support / consent replies.
+    const reviewNeeded = addressReview?.status === 'unresolved' && !afterSales && !protectedTurn &&
+      !turnHold && !colourHold && !askingArea && !pinCheck && !!product && !unpriced && !specGap
+    const clarifyingAddress = reviewNeeded && !askedAddress && !openOrders.length
+    if (reviewNeeded) {
+      readyToOrder = false
+      if (!missing.includes('locality')) missing = [...missing, 'locality']
+      if (clarifyingAddress) reply = areaQuestion(addressReview?.options ?? [], threadLanguage)
+      else reply = ''
+    }
+
     let salesScope: SalesScope | undefined
     if (automated) {
       const support = supportOnly || afterBookingSupport || (clarifyOpenOrder && turnHold === 'no_intent') || ((openOrders.length > 0 || hasConfirmation) && !isAddition && !readyToOrder
@@ -1226,7 +1235,8 @@ export async function POST(request: Request) {
       addition: readyToOrder && isAddition && openOrders.length > 0,
       missing,
       afterSales,
-      deliveryPinCheck: pinCheck ? { state: pinCheck.state } : undefined,
+      addressReview: addressReview ?? undefined,
+      deliveryPinCheck: pinCheck ? { state: pinCheck.state, since: enquiry.turns[0]?.at } : undefined,
       order: protectedTurn || colourHold ? null : afterSales
         ? {
             // Exchange prefill: the delivered order's product and locality, no charge,
@@ -1272,7 +1282,8 @@ export async function POST(request: Request) {
         // please?", 21 Oct) is a normal "where to deliver?" question, not a hold.
         // A broad town being asked about ("Curepipe" -> which area?) is a known
         // row, not an unmatched one: the AI asks, the gate must not hold.
-        locality: waitingForConsent || colourHold || pinCheck || locality || askingArea ? null : out.locality || ambiguousPlace?.name || (askingRegion && unsureOptions.length ? addressText.slice(0, 80) : null) || null,
+        locality: waitingForConsent || colourHold || pinCheck || locality || askingArea || clarifyingAddress || turnHold ? null
+          : reviewNeeded ? addressReview?.reason : out.locality || ambiguousPlace?.name || null,
       },
     })
   } catch (error) {

@@ -1,4 +1,5 @@
 import 'server-only'
+import { reviewMatches } from '@/lib/inbox/address-review'
 import { findCachedCustomerConversations, listCachedMessages } from '@/lib/messenger/cache'
 import { markMessengerRead } from '@/lib/messenger/store'
 import { listContactsForScopes, listMessages, markRead } from '@/lib/whatsapp/store'
@@ -295,7 +296,7 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
       const target = primaryOpenOrder(open, today, c.business.code)
       const productName = assist.order.productName.trim().toLowerCase()
       addOn = target
-        ? { id: target.id, deliveryDate: target.deliveryDate, sameProduct: Boolean(productName) && live.some((o) => (o.products ?? '').trim().toLowerCase() === productName) }
+        ? { id: target.id, deliveryDate: target.deliveryDate, locality: target.locality, sameProduct: Boolean(productName) && live.some((o) => (o.products ?? '').trim().toLowerCase() === productName) }
         : null
     }
   }
@@ -337,6 +338,19 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
     ? await openOrderPlan(http, assist.order, verdict.reply, c.business.code, today, regions, transcript.messages)
     : null
 
+  // The prose of a draft cannot authorize a different delivery destination.
+  const move = amendPlan?.apply.find(change => change.field === 'region')
+  if (move && (assist.addressReview?.status !== 'verified' || assist.addressReview.source !== 'customer' ||
+      !reviewMatches(assist.addressReview, String(move.value)))) {
+    await settleAction(actionId, { decision: 'held', reason: 'open_order_change', reasonDetail: 'Check the requested new destination against the customer’s message.', replyText: verdict.reply, assist: snapshot })
+    tally.held++
+    return
+  }
+  if (verdict.order && !verdict.order.parentDeliveryId && !reviewMatches(assist.addressReview, verdict.order.region)) {
+    await settleAction(actionId, { decision: 'held', reason: 'locality_unmatched', reasonDetail: 'A matching address check is required before booking.', replyText: verdict.reply, assist: snapshot })
+    tally.held++
+    return
+  }
   const addsStock = (amendPlan?.apply ?? []).some((change) => change.field === 'product' || (change.field === 'qty' && Number(change.value) > Number(change.from)))
   const salesIssue = await checkSalesAction(assist.salesScope, verdict.order, addsStock, (scope) => verifySalesOffer(c.business.pageId, scope))
     .catch(() => 'The offer could not be verified. An agent must review this turn.')
@@ -369,13 +383,19 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
 
   let deliveryId: string | null = null
   if (verdict.order) {
-    let scope: { waId: string; phoneNumberId: string; contextVersion: number } | undefined
+    let scope: Parameters<typeof extensionBody>[2]
     if (thread.channel === 'whatsapp' && assist.deliveryPinCheck?.state === 'ready' && !verdict.order.parentDeliveryId) {
       const identity = whatsappIdentity({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId })
       if (!identity || contextVersion === undefined) { await releaseClaim(actionId); skip('context_changed'); return }
-      scope = { ...identity, contextVersion }
+      const since = assist.deliveryPinCheck.since
+      if (typeof since !== 'number' || !Number.isSafeInteger(since) || since <= 0) {
+        await settleAction(actionId, { decision: 'held', reason: 'locality_unmatched', reasonDetail: 'Verify that the WhatsApp pin belongs to this order.', assist: snapshot })
+        tally.held++
+        return
+      }
+      scope = { ...identity, contextVersion, since }
     }
-    const created = await createOrder(http, extensionBody(verdict.order, thread, scope))
+    const created = await createOrder(http, { ...extensionBody(verdict.order, thread, scope), addressReview: assist.addressReview })
     if (created.body?.code === 'CONTEXT_CHANGED') { await releaseClaim(actionId); skip('context_changed'); return }
     if (!created.ok || !created.body?.success) {
       await settleAction(actionId, { decision: 'held', reason: 'order_create_failed', reasonDetail: created.body?.error ?? `HTTP ${created.status}`, replyText: verdict.reply, assist: snapshot, order: verdict.order })
@@ -489,6 +509,7 @@ async function openOrderPlan(http: AgentHttp, order: AssistOrder, reply: string,
 
 function snapshotOf(assist: AssistResponse): AssistSnapshot {
   return {
+    addressReview: assist.addressReview,
     intent: assist.intent ?? null,
     readyToOrder: assist.readyToOrder === true,
     missing: Array.isArray(assist.missing) ? assist.missing.map(String) : [],

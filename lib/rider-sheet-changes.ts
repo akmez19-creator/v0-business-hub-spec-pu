@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { dayLabels } from '@/lib/list-labels'
+import { checkedDispatchRows } from '@/lib/dispatch-address'
 import { verifiedAddress, type DeliveryAddressFields } from '@/lib/delivery-address'
 import { muToday } from '@/lib/business-date'
 import { ROUND_CALL_FIELDS } from '@/lib/confirmation-calls'
@@ -88,9 +89,10 @@ export async function loadSheetChanges(db: SupabaseClient, date: string, contrac
   if (dayError) throw new Error('Could not check orders against the rider sheets.')
   const printed = new Map([...latest].map(([riderId, sheet]) => [riderId, new Set(sheet.orders.map((o) => o.id))]))
   const live = date >= muToday()
-  const current = (dayRows ?? []).filter((row) => !live || row.sales_type === 'refund' ||
+  const eligible = (dayRows ?? []).filter((row) => !live || row.sales_type === 'refund' ||
     printed.get(row.rider_id)?.has(row.id) || canIncludeInLiveLoad(row, date),
-  ) as unknown as (OpenRow & { status: string })[]
+  )
+  const current = (live ? await checkedDispatchRows(db, eligible, date) : eligible) as unknown as (OpenRow & { status: string })[]
   const label = dayLabels(current)
   const nowBy = new Map<string, (IssuedOrder & { open: boolean })[]>()
   for (const r of current) {

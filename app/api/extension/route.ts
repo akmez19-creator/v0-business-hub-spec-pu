@@ -7,11 +7,13 @@ import { v4 as uuidv4 } from 'uuid'
 import { canRideWith } from '@/lib/inbox/ride-with'
 import { todayInMauritius } from '@/lib/business-date'
 import { extractLandlines, extractPhones, firstDeliveryDate, localContactDigits } from '@/lib/orders/quick-order'
+import { reviewMatches } from '@/lib/inbox/address-review'
 import { AI_AGENT_EMAIL } from '@/lib/inbox-ai-agent/contract'
 import { loadWhatsAppDraftContext } from '@/lib/whatsapp/draft-context'
 import { WhatsAppDraftBlocked } from '@/lib/whatsapp/draft-policy'
 import { WhatsAppScopeError } from '@/lib/whatsapp/number-scope'
 import { checkWhatsAppDeliveryPin } from '@/lib/whatsapp/delivery-pin-check'
+import { isCurrentPinCutoff } from '@/lib/whatsapp/delivery-pin'
 import { resolveRegionAllocation } from '@/lib/allocation/resolve'
 import { settle } from '@/lib/orders/follow-up'
 import { duplicateMessage, findDuplicate, orderPhone, LIVE_ORDER_STATUSES, type ExistingOrder } from '@/lib/orders/duplicate-order'
@@ -362,7 +364,7 @@ export async function POST(request: NextRequest) {
     if (typeof parentDeliveryId === 'string' && /^[0-9a-f-]{36}$/i.test(parentDeliveryId)) {
       const { data: parent } = await supabase
         .from('deliveries')
-        .select('id, contact_1, status, parent_delivery_id, delivery_date, medium')
+        .select('id, contact_1, status, parent_delivery_id, delivery_date, medium, locality')
         .eq('id', parentDeliveryId)
         .maybeSingle()
       const samePhone = parent && String(parent.contact_1 || '').replace(/\D/g, '').replace(/^230(?=\d{8}$)/, '') === String(contact1 || '').replace(/\D/g, '').replace(/^230(?=\d{8}$)/, '')
@@ -378,6 +380,10 @@ export async function POST(request: NextRequest) {
           { success: false, error: 'That open order is dated in the past or belongs to the other business, so a new item cannot ride with it. Create this as a new order.' },
           { status: 409, headers: corsHeaders },
         )
+      }
+      if (user.email?.toLowerCase() === AI_AGENT_EMAIL &&
+          (!parent.locality || !reviewMatches(body.addressReview, parent.locality))) {
+        return NextResponse.json({ success: false, error: 'Check the delivery area of the open order before adding an item.' }, { status: 409, headers: corsHeaders })
       }
       // Always point at the root order so every add-on of one drop shares a parent.
       parentId = parent.parent_delivery_id || parent.id
@@ -407,6 +413,10 @@ export async function POST(request: NextRequest) {
     const replyToken = uuidv4()
     
     const localityName = region.trim().split('/')[0].trim()
+    if (user.email?.toLowerCase() === AI_AGENT_EMAIL && orderSalesType === 'sale' &&
+        !reviewMatches(body.addressReview, localityName)) {
+      return NextResponse.json({ success: false, error: 'The AI booking has no matching delivery area review.' }, { status: 409, headers: corsHeaders })
+    }
     
     // Enforce delivery rules server-side so a stale extension can never slip an
     // order onto a Sunday or an admin-configured non-delivery day (public
@@ -587,14 +597,18 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: 'WhatsApp pin context is only used for a new automatic sale.' }, { status: 403, headers: corsHeaders })
       }
       const context = await loadWhatsAppDraftContext(scope?.waId, scope?.phoneNumberId, scope?.contextVersion)
-      if (!context.deliveryPin) throw new WhatsAppDraftBlocked('CONTEXT_CHANGED', 'The WhatsApp delivery pin is no longer in the current conversation.')
+      if (!isCurrentPinCutoff(context.turns, scope?.since)) {
+        throw new WhatsAppDraftBlocked('CONTEXT_CHANGED', 'Refresh the WhatsApp conversation to verify the delivery pin for this order.')
+      }
+      const deliveryPin = context.deliveryPinSince(scope.since)
+      if (!deliveryPin) throw new WhatsAppDraftBlocked('CONTEXT_CHANGED', 'The WhatsApp delivery pin is no longer in the current conversation.')
       const orderContact = localContactDigits(contact1)
-      const customerText = context.deliveryPin.customerTexts.join('\n')
+      const customerText = deliveryPin.customerTexts.join('\n')
       const threadContacts = [context.waId, ...extractPhones(customerText), ...extractLandlines(customerText)].map(localContactDigits)
       if (!orderContact || !threadContacts.includes(orderContact)) {
         return NextResponse.json({ success: false, error: 'The order contact does not match this WhatsApp conversation. Verify the contact and delivery pin.' }, { status: 409, headers: corsHeaders })
       }
-      const checked = await checkWhatsAppDeliveryPin(supabase, context.deliveryPin)
+      const checked = await checkWhatsAppDeliveryPin(supabase, deliveryPin)
       if (checked.state !== 'ready' || checked.locality !== localityName) {
         const error = checked.state === 'review' ? checked.detail : 'The customer must name the delivery locality for this WhatsApp pin before booking.'
         return NextResponse.json({ success: false, error }, { status: 409, headers: corsHeaders })

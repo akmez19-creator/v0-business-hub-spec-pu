@@ -57,6 +57,8 @@ export function prefillFromOpenOrder(order: OpenOrder, regions: readonly string[
 
 export type LastDelivery = {
   id: string
+  /** History stays visible even if its destination was specific to that drop. */
+  addressReusable?: boolean
   customerName: string | null
   contact2: string | null
   locality: string | null
@@ -129,8 +131,10 @@ export function useCustomerRecord(lookup: string | null, name?: string | null) {
  * itself had none (matched by name): a returning Messenger customer is not asked
  * to retype it - the AI confirmation states it so they can correct it instead.
  */
-export function prefillFromLastDelivery(last: LastDelivery, regions: readonly string[], phoneOnFile?: string | null) {
-  const wanted = last.locality?.trim().toLowerCase()
+export function prefillFromLastDelivery(last: LastDelivery, regions: readonly string[], phoneOnFile?: string | null, hasCurrentDrop = false) {
+  // The live drop may be going to work while the previous order went home.
+  // Leave its locality and rider instructions to prefillFromOpenOrder.
+  const wanted = !hasCurrentDrop && last.addressReusable === true ? last.locality?.trim().toLowerCase() : null
   const region = wanted ? regions.find(r => r.trim().toLowerCase() === wanted) ?? '' : ''
   return {
     fields: {
@@ -138,7 +142,7 @@ export function prefillFromLastDelivery(last: LastDelivery, regions: readonly st
       contact1: localMobile(phoneOnFile) ?? '',
       contact2: localMobile(last.contact2) ?? '',
       region,
-      notes: last.notes?.trim() ?? '',
+      notes: region ? last.notes?.trim() ?? '' : '',
     },
     localityNotInList: Boolean(wanted) && !region,
   }

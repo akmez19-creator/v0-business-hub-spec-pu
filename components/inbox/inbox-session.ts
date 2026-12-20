@@ -2,6 +2,7 @@ import type { OrderDraft } from './quick-order-panel'
 import type { UnifiedThread } from '@/lib/inbox/unified'
 import { whatsappConversationKey } from '@/lib/inbox/whatsapp-identity'
 import type { SpecGap } from '@/lib/inbox/product-facts'
+import type { AddressReview } from '@/lib/inbox/address-review'
 
 export type AssistResult = {
   success: boolean
@@ -14,6 +15,7 @@ export type AssistResult = {
   /** The customer asked for a specification nothing on file answers; the composer offers to put it on file. */
   specGap?: SpecGap | null
   order?: OrderDraft
+  addressReview?: AddressReview | null
   unmatched?: { product: string | null; locality: string | null } | null
 }
 
@@ -42,6 +44,9 @@ export type LeadSession = {
   aiDraft: string | null
   /** The order fields the AI read from the conversation, before seeds and agent edits. */
   aiOrder: Partial<OrderDraft> | null
+  addressReview?: AddressReview | null
+  /** Lets us discard only stale address instructions, never staff-entered notes. */
+  seededAddressNotes?: string
   unmatched: AssistResult['unmatched']
   sending: boolean
   /** The server tried to read the latest customer photo/video and could not (expired link, reader down). */
@@ -108,13 +113,28 @@ export function seedOrderFromRecord(state: LeadSession, fields: RecordSeedFields
   let changed = false
   for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
     const value = fields[key]
+    // A late history fetch must not resolve a question the current conversation left open.
+    if (state.addressReview?.status === 'unresolved' && (key === 'region' || key === 'notes')) continue
+    if (key === 'notes' && state.order.region && fields.region && state.order.region !== fields.region) continue
     if (value && !state.order[key] && !state.orderTouched[key]) { next[key] = value; changed = true }
   }
-  return changed ? { ...state, order: next } : state
+  return changed ? { ...state, order: next, seededAddressNotes: next.notes !== state.order.notes ? next.notes : state.seededAddressNotes } : state
 }
 
 export function beginAnotherOrder(state: OrderOperation): OrderOperation {
   return state.saving || !state.created ? state : { ...state, previousCreated: state.created, created: null }
+}
+
+/** A previous drop's directions don't belong to a different delivery area. */
+export function editOrderField(state: LeadSession, order: OrderDraft, field: keyof OrderDraft): LeadSession {
+  const dropNotes = field === 'region' && order.region !== state.order.region &&
+    !state.orderTouched.notes && Boolean(state.seededAddressNotes) && order.notes === state.seededAddressNotes
+  return {
+    ...state,
+    order: dropNotes ? { ...order, notes: '' } : order,
+    seededAddressNotes: dropNotes || field === 'notes' ? undefined : state.seededAddressNotes,
+    orderTouched: { ...state.orderTouched, [field]: true },
+  }
 }
 
 /** An answer belongs to one request; edits made while it ran always win. */
@@ -136,6 +156,9 @@ export function applyAssistResult(state: LeadSession, request: number, draftVers
   // still measured against what the AI would have said.
   next.aiDraft = result.reply?.trim() ? result.reply : null
   next.unmatched = result.unmatched ?? null
+  // A plain follow-up without new address evidence cannot release an earlier review.
+  if (result.addressReview) next.addressReview = result.addressReview
+  else if (result.order?.region && state.addressReview?.status !== 'unresolved') next.addressReview = null
   if (result.order) {
     next.aiOrder = { ...result.order }
     next.order = { ...state.order }
@@ -146,6 +169,14 @@ export function applyAssistResult(state: LeadSession, request: number, draftVers
       const blank = value === '' || value === null || value === undefined
       if (!state.orderTouched[key] && !(blank && state.order[key])) Object.assign(next.order, { [key]: value })
     }
+  }
+  if (next.addressReview?.status === 'unresolved' && !state.orderTouched.region) {
+    next.order = { ...next.order, region: '' }
+  }
+  if (next.order.region !== state.order.region && state.seededAddressNotes && !state.orderTouched.notes &&
+      next.order.notes === state.seededAddressNotes && !result.order?.notes) {
+    next.order = { ...next.order, notes: '' }
+    next.seededAddressNotes = undefined
   }
   return next
 }

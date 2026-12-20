@@ -39,6 +39,7 @@ export type ConfirmOrder = {
   pinRecheck: boolean
   pinRequested: boolean
   address: VerifiedAddress | null
+  addressReview?: string
   revision: AddressRevision
   withRider: boolean
   enteredBy: string | null
@@ -56,7 +57,7 @@ const rs = (n: number) => `Rs ${n.toLocaleString('en-GB')}`
 
 type CallBookingOptions = { catalogue: QuickOrderProduct[]; today: string; holidays: Holiday[]; deliveryDays: string[] }
 
-export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, ...booking }: { orders: ConfirmOrder[]; agentName: string; loadedAt: number; roundDay?: string | null } & CallBookingOptions) {
+export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, addressCheckUnavailable, ...booking }: { orders: ConfirmOrder[]; addressCheckUnavailable?: boolean; agentName: string; loadedAt: number; roundDay?: string | null } & CallBookingOptions) {
   const [language, setLanguage] = useState<CallLanguage>('mfe')
   const [tab, setTab] = useState<'todo' | 'scheduled' | 'done'>('todo')
   const [openId, setOpenId] = useState<string | null>(null)
@@ -70,7 +71,7 @@ export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, ...bo
   const { today: currentDay } = confirmationQueueScope(now)
   const todo: ConfirmOrder[] = [], scheduled: ConfirmOrder[] = [], done: ConfirmOrder[] = []
   for (const order of orders) {
-    if (stillToCall(order.call, now)) todo.push(order)
+    if (stillToCall(order.call, now) || (order.addressReview && order.call?.outcome === 'confirmed')) todo.push(order)
     else if (scheduledCallRetry(order.call)) scheduled.push(order)
     else done.push(order)
   }
@@ -101,6 +102,7 @@ export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, ...bo
         </div>
       </header>
 
+      {addressCheckUnavailable && <p role="status" className="text-sm text-amber-600 dark:text-amber-400">Some booking history was unavailable. Verify the exact delivery area and a landmark on the call.</p>}
       {feedback && <div className="flex items-start justify-between gap-2 rounded-lg border border-border bg-muted/40 p-3 text-sm">
         <p role="status" className="flex items-start gap-2">
           {feedback.warning ? <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /> : <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" />}
@@ -195,8 +197,8 @@ function OrderCall({ order, agentName, language, booking, now, pastRound, open, 
             <p className="flex items-center gap-2">
               <span className="truncate text-base font-semibold">{order.customer || 'No name'}</span>
               {order.call && (
-                <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold', order.call.outcome === 'confirmed' ? 'bg-emerald-500/15 text-emerald-500' : order.call.outcome === 'cancelled' || order.call.outcome === 'wrong_number' ? 'bg-destructive/15 text-destructive' : 'bg-amber-500/15 text-amber-500')}>
-                  {alreadyCalled ? 'Already called' : CONFIRM_OUTCOME_LABEL[order.call.outcome]}{order.call.outcome === 'no_answer' ? ` ${order.call.attempts}/${MAX_CONFIRM_ATTEMPTS}` : ''}
+                <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold', order.call.outcome === 'confirmed' && !order.addressReview ? 'bg-emerald-500/15 text-emerald-500' : order.call.outcome === 'cancelled' || order.call.outcome === 'wrong_number' ? 'bg-destructive/15 text-destructive' : 'bg-amber-500/15 text-amber-500')}>
+                  {order.addressReview && order.call.outcome === 'confirmed' ? 'Verify address' : alreadyCalled ? 'Already called' : CONFIRM_OUTCOME_LABEL[order.call.outcome]}{order.call.outcome === 'no_answer' ? ` ${order.call.attempts}/${MAX_CONFIRM_ATTEMPTS}` : ''}
                 </span>
               )}
             </p>
@@ -208,6 +210,7 @@ function OrderCall({ order, agentName, language, booking, now, pastRound, open, 
               {order.window ? <><span aria-hidden="true">·</span><span>{order.window}</span></> : <span className="text-amber-500">· no window</span>}
             </p>
             {order.address && <p className="break-words text-xs text-muted-foreground">Address / landmark: {order.address.detail}</p>}
+            {order.addressReview && <p className="text-xs font-medium text-amber-600 dark:text-amber-400">{order.addressReview}</p>}
             {pastRound && <p className="text-xs font-medium text-amber-500">Delivery date passed · check with Dispatch</p>}
             {waiting && retryAt && <p className="text-xs text-muted-foreground">Next call: {confirmationCallTime(retryAt)} (MU)</p>}
             {order.postponedFrom && <p className="text-xs font-medium text-amber-500">Postponed from {dayLabel(order.postponedFrom).split(' ').slice(0, 3).join(' ')}: tell the client the new day</p>}
@@ -230,7 +233,7 @@ function OrderCall({ order, agentName, language, booking, now, pastRound, open, 
             {order.phone2 && telFor(order.phone2) && <a href={telFor(order.phone2)!} className="inline-flex h-10 items-center gap-2 rounded-xl border border-border px-3"><Phone className="size-4" aria-hidden="true" />{order.phone2}</a>}
             {order.call && <span className="text-xs text-muted-foreground">{alreadyCalled ? 'Earlier call logged by' : 'Last call:'} {order.call.calledByName ?? 'someone'}, {confirmationCallTime(order.call.calledAt)} (MU)</span>}
           </div>
-          {!pastRound && !order.earlierRound && canMarkAlreadyCalled(order.call?.outcome) && (
+          {!pastRound && !order.addressReview && !order.earlierRound && canMarkAlreadyCalled(order.call?.outcome) && (
             <div className="flex flex-col gap-2 rounded-xl border border-border bg-muted/20 p-3">
               <Button type="button" variant="outline" className="min-h-11 justify-start" aria-expanded={showAlreadyCalled} disabled={pending} onClick={() => { setShortcutError(null); setShowAlreadyCalled(!showAlreadyCalled) }}>
                 <CheckCircle2 data-icon="inline-start" aria-hidden="true" />Already called

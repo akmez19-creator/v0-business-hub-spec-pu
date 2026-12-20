@@ -230,6 +230,7 @@ export type ActionRow = {
 
 /** The part of the ai-assist answer worth keeping on the row (never the transcript). */
 export type AssistSnapshot = {
+  addressReview?: import('@/lib/inbox/address-review').AddressReview
   intent: string | null
   readyToOrder: boolean
   missing: string[]

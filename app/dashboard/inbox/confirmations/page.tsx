@@ -7,6 +7,7 @@ import { hhmm, windowLabel } from '@/lib/time-windows'
 import { confirmationQueueScope, HOTLINE, isEarlierRoundConfirmation, type ConfirmCallRecord, type ConfirmOutcome } from '@/lib/confirmation-calls'
 import { ConfirmationCalls, type ConfirmOrder } from '@/components/inbox/confirmation-calls'
 import { hasUsableDeliveryPin, verifiedAddress } from '@/lib/delivery-address'
+import { loadAddressReviews } from '@/lib/dispatch-address'
 import { isAiAgent } from '@/lib/inbox-ai-agent/identity'
 
 export const dynamic = 'force-dynamic'
@@ -57,13 +58,14 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
   const localityNames = [...new Set((orders ?? []).map((o) => String(o.locality ?? '').trim()).filter(Boolean))]
   const productIds = [...new Set((orders ?? []).map((o) => o.product_id as string | null).filter(Boolean))] as string[]
   const creatorIds = [...new Set((orders ?? []).map((o) => o.created_by as string | null).filter(Boolean))] as string[]
-  const [callResults, { data: locs }, { data: products }, { data: settings }, { data: creators }, { data: catalogueRows }] = await Promise.all([
+  const [callResults, { data: locs }, { data: products }, { data: settings }, { data: creators }, { data: catalogueRows }, addressReviews] = await Promise.all([
     Promise.all(Array.from({ length: Math.ceil(ids.length / 200) }, (_, i) => db.from('order_confirmation_calls').select('delivery_id, outcome, attempts, retry_at, called_at, called_by_name, receipt_name, pin_requested, note, result_reason, no_answer_history').in('delivery_id', ids.slice(i * 200, (i + 1) * 200)))),
     localityNames.length ? db.from('localities').select('id, name').in('name', localityNames) : Promise.resolve({ data: [] }),
     productIds.length ? db.from('products').select('id, name, price, bundle_prices, is_b1g1, has_variants, product_variants(attribute_value)').in('id', productIds) : Promise.resolve({ data: [] }),
     db.from('extension_settings').select('page_mappings, holidays, cutoff_time, delivery_day_scheme, pinned_delivery_date').eq('id', 1).maybeSingle(),
     creatorIds.length ? db.from('profiles').select('id, name').in('id', creatorIds) : Promise.resolve({ data: [] }),
     db.from('products').select('id, name, price, bundle_prices, is_b1g1, has_variants, sold_out').eq('is_active', true).order('name'),
+    loadAddressReviews(db, orders ?? []),
   ])
   const locIds = (locs ?? []).map((l) => l.id as string)
   const { data: windows } = locIds.length ? await db.from('locality_time_windows').select('locality_id, start_time, end_time').in('locality_id', locIds) : { data: [] }
@@ -118,6 +120,7 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
       pinRecheck: o.address_pin_recheck === true,
       pinRequested: requestedPins.has(o.id),
       address: verifiedAddress(o),
+      addressReview: previousCall?.outcome === 'wrong_number' || previousCall?.outcome === 'cancelled' ? undefined : addressReviews.holds.get(o.id),
       revision: { updatedAt: o.updated_at, riderId: o.rider_id, day: o.active_date },
       withRider: !!o.rider_id,
       enteredBy: o.created_by ? creatorName.get(o.created_by as string) ?? null : null,
@@ -134,5 +137,5 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
 
   const holidays: Holiday[] = Array.isArray(settings?.holidays) ? settings.holidays : []
   const deliveryDays = upcomingDeliveryDates(mauritiusNow(), settings?.cutoff_time ?? '20:00', settings?.delivery_day_scheme ?? {}, holidays, 4, settings?.pinned_delivery_date)
-  return <ConfirmationCalls orders={rows} roundDay={roundDay} agentName={(profile.name as string | null) ?? 'the team'} catalogue={(catalogueRows ?? []) as QuickOrderProduct[]} today={today} loadedAt={loadedAt} holidays={holidays} deliveryDays={deliveryDays} />
+  return <ConfirmationCalls addressCheckUnavailable={addressReviews.unavailable} orders={rows} roundDay={roundDay} agentName={(profile.name as string | null) ?? 'the team'} catalogue={(catalogueRows ?? []) as QuickOrderProduct[]} today={today} loadedAt={loadedAt} holidays={holidays} deliveryDays={deliveryDays} />
 }

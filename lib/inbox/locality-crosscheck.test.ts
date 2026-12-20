@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { crossCheckLocality } from './locality-crosscheck'
+import { crossCheckLocality, writtenInFull } from './locality-crosscheck'
+import { ambiguousLocalityIn, localityConflict, localityEvidence, matchLocality } from './locality-match'
 
 const rows = [
   { name: 'Mahebourg', district: 'Grand Port' },
@@ -17,6 +18,53 @@ const rows = [
 ]
 
 describe('crossCheckLocality', () => {
+  it('checks competing Bassin destinations before district and shared-word shortcuts', () => {
+    const nearby = ['Bassin', 'Beau Bassin', 'Grand Bassin'].map(name => ({ name, district: 'Same district' }))
+    for (const [said, chosen, expected] of [
+      ['Chateaux neuf bbassin', 'Bassin', 'Beau Bassin'],
+      ['B. Bassin', 'Bassin', 'Beau Bassin'],
+      ['Grand Bassin', 'Bassin', 'Grand Bassin'],
+      ['Bassin', 'Beau Bassin', 'Bassin'],
+    ]) {
+      expect(writtenInFull([said], chosen)).toBe(false)
+      expect(crossCheckLocality({ chosen, rows: nearby, customerTexts: [said] })).toMatchObject({ blocking: true, suggestion: expected })
+      expect(crossCheckLocality({ chosen: expected, rows: nearby, customerTexts: [said] })).toBeNull()
+    }
+    expect(crossCheckLocality({ chosen: 'Bassin', rows: nearby, customerTexts: ['Bassin', 'Actually BBassin', 'ok'] }))
+      .toMatchObject({ blocking: true, suggestion: 'Beau Bassin' })
+  })
+
+  it('does not turn a street, product or more precise suburb into conflicting evidence', () => {
+    for (const text of ['Chemin de Beau Bassin', 'Route Bois Chéri Moka', 'Bassin Road, Quatre Bornes', 'bbassin lane', 'BB cream', 'clubBassin']) {
+      expect(localityEvidence(text), text).toBeNull()
+      expect(localityConflict(text, 'Bassin'), text).toBe(false)
+    }
+    expect(writtenInFull(['Route de Beau Bassin'], 'Bassin')).toBe(false)
+    expect(localityConflict('Chebel bbassin', 'Chebel')).toBe(false)
+    expect(localityConflict('Saint Martin Beau Bassin', 'Saint Martin Beau Bassin')).toBe(false)
+  })
+
+  it('requires a branch for Bois Cheri even when a catalogue is partial', () => {
+    const options = ['Bois Cheri Moka', 'Bois Cheri South']
+    for (const chosen of options) {
+      expect(matchLocality('Bois Chéri', [chosen], name => name)).toBeNull()
+      expect(ambiguousLocalityIn('Bois Chéri', options, name => name)).toEqual({ name: 'Bois Cheri', options })
+      expect(localityConflict('bois cheri', chosen)).toBe(true)
+      expect(localityConflict(chosen, chosen)).toBe(false)
+    }
+    expect(localityConflict('Bois Chéri sud', 'Bois Cheri Moka')).toBe(true)
+    expect(localityConflict('Bois Chéri sud', 'Bois Cheri South')).toBe(false)
+    expect(localityEvidence('Bois Chéri\nContact 50000000\nMoka')?.locality).toBe('Bois Cheri Moka')
+    expect(localityEvidence('sud')).toBeNull()
+  })
+
+  it('does not treat the first word of Pointe aux Piments as Pointe aux Sables', () => {
+    const nearby = ['Pointe Aux Piments', 'Pointe Aux Sables'].map(name => ({ name, district: null }))
+    expect(writtenInFull(['Pointe aux piment'], 'Pointe Aux Sables')).toBe(false)
+    expect(crossCheckLocality({ chosen: 'Pointe Aux Sables', rows: nearby, customerTexts: ['At Pointe aux Pimeny'] }))
+      .toMatchObject({ blocking: true, suggestion: 'Pointe Aux Piments' })
+  })
+
   it('Cedric 3 Dec: "Cite la chaux Mahébourg" booked on Mare La Chaux is stopped, Mahebourg offered', () => {
     const c = crossCheckLocality({
       chosen: 'Mare La Chaux', rows,

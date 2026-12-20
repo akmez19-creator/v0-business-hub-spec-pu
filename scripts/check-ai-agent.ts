@@ -84,7 +84,7 @@ const fixtures = JSON.parse(readFileSync('lib/inbox-ai-agent/fixtures/composer-r
   const plan: OrderPlan = { customerName: f.customerName as string, contact1: f.contact1 as string, contact2: f.contact2 as string, region: f.region as string, productId: 'f5b6368a-ba54-4843-a18e-2d491a8c19fc', products: f.products as string, qty: f.qty as number, amount: f.amount as number, deliveryDate: f.deliveryDate as string, notes: f.notes as string, pageCode: f.pageCode as BusinessCode, adId: f.adId as string }
   check('extension (Create order) body', JSON.stringify(extensionBody(plan, { adId: plan.adId })), JSON.stringify(f))
   check('extension: no ad id -> adId left out', 'adId' in JSON.parse(JSON.stringify(extensionBody(plan, { adId: null }))), false)
-  const scope = { waId: '23050000000', phoneNumberId: MBM.phoneNumberId, contextVersion: 7 }
+  const scope = { waId: '23050000000', phoneNumberId: MBM.phoneNumberId, contextVersion: 7, since: 1797577000000 }
   check('extension: new WhatsApp order carries scope, not coordinates', extensionBody(plan, { adId: null }, scope).whatsappOrderContext, scope)
   check('extension: add-ons keep the existing order flow', extensionBody({ ...plan, parentDeliveryId: 'existing' }, { adId: null }, scope).whatsappOrderContext, undefined)
 }

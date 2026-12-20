@@ -19,9 +19,9 @@ const CATALOGUE = [
   'Grand Bas Fond', 'Mont Ida', 'Mahebourg', 'Ville Noire', 'Beau Vallon', 'Plaine Magnien', "L'Escalier", 'Camp Carol', 'New Grove', 'Gros Billot', 'Lower Vale',
   'Surinam', 'St Aubin', 'Pamplemousses', 'Bois Rouge', 'Terre Rouge', 'Le Hochet', 'Riche Terre', 'Goodlands', 'Madame Azor', 'Triolet', 'Petit Raffray',
   'Ripailles', "Poudre D'Or Village", 'Morcellement St Andre', 'Quartier Militaire', 'Providence', 'Vuillemin', 'Saint Pierre', 'Kendra', 'La Laura',
-  'Beau Bois', 'Petit Verger', 'Circonstance', 'Moka', 'Bois Cheri Moka', 'Bambous', 'Geoffroy', 'Flic En Flac', 'Cascavelle', 'Black River', 'Tamarin',
+  'Beau Bois', 'Petit Verger', 'Circonstance', 'Moka', 'Bois Cheri Moka', 'Bois Cheri South', 'Grand Bassin', 'Bambous', 'Geoffroy', 'Flic En Flac', 'Cascavelle', 'Black River', 'Tamarin',
   "Trou D'Eau Douce", 'Trou Aux Biches', 'Vallee Des Pretes', 'Chemin Grenier', 'Allee Brillant', 'Riviere du Rempart', 'Saint Martin Beau Bassin',
-  'Pointe Aux Piments', 'La Caverne No.2', 'S.S.R.N.Hospital', 'Tribecca Mall', 'Bagatelle', 'Bagatelle Mall', 'Dr. A. G. Jeetoo Hospital',
+  'Pointe Aux Piments', 'Pointe Aux Sables', 'Pointe Aux Cannoniers', 'La Caverne No.2', 'S.S.R.N.Hospital', 'Tribecca Mall', 'Bagatelle', 'Bagatelle Mall', 'Dr. A. G. Jeetoo Hospital',
   'Reunion', 'Riverside', 'Trois Bras', 'Belle Vue Maurel', 'Mon Gout', 'GRNW', 'La Brasserie', 'Jin Fei',
 ].map((name) => ({ name }))
 
@@ -178,6 +178,43 @@ function whole(name: string, text: string, expected: string | null) {
   if (ok) passes++
   else failures++
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(text)} -> ${got ? `${got.row.name} (${got.how})` : 'null'}${ok ? '' : `, expected ${expected ?? 'null'}`}`)
+}
+// The extracted string and the pre-model whole-message scan must agree.
+for (const [text, expected] of [
+  ['bbassin', 'Beau Bassin'],
+  ['bbasssin', 'Beau Bassin'],
+  ['B. Bassin', 'Beau Bassin'],
+  ['B-Basssin', 'Beau Bassin'],
+  ['Chateaux neuf bbassin', 'Beau Bassin'],
+  ['Please deliver to Châteaux Neuf, BBasssin.', 'Beau Bassin'],
+  ['Chebel B.Bassin', 'Chebel'],
+  ['Bassin', 'Bassin'],
+  ['Bassin Quatre Bornes', 'Bassin'],
+  ['Grand Bassin', 'Grand Bassin'],
+  ['St Martin Beau Bassin', 'Saint Martin Beau Bassin'],
+  ['B. Bassin Road Quatre Bornes', 'Quatre Bornes'],
+  ['Route de Beau Bassin, Rose Hill', 'Rose Hill'],
+  ['Bassin or Beau Bassin', null],
+  ['Bassin\nNo, Beau Bassin', 'Beau Bassin'],
+  ['Bois Chéri', null],
+  ['Mo reste Bois Chéri', null],
+  ['Bois Chéri, Moka', 'Bois Cheri Moka'],
+  ['Bois Cheri South', 'Bois Cheri South'],
+  ['Bois Chéri du Sud', 'Bois Cheri South'],
+  ['Bois Cheri\nSud', 'Bois Cheri South'],
+  ['Bois Cheri\nContact 50000000\nMoka', 'Bois Cheri Moka'],
+  ['Bois Cheri Moka ou South', null],
+  ['Bois Chéri Road, Vacoas', 'Vacoas'],
+  ['Pointe aux piment', 'Pointe Aux Piments'],
+  ['May i have one please.! I am at Pointe aux Pimeny', 'Pointe Aux Piments'],
+  ['Pointe o piments', 'Pointe Aux Piments'],
+  ['Pointe aux Sables', 'Pointe Aux Sables'],
+  ['Pointe aux canonniers', 'Pointe Aux Cannoniers'],
+  ['Pointe aux unknown', null],
+  ['BB cream please', null],
+] as const) {
+  check('distinct locality, extracted', text, expected)
+  whole('distinct locality, customer message', text, expected)
 }
 // --- one name, several places (riders, 18 Oct): Reunion Maurel parcels went to the Vacoas route ---
 check('Reunion alone is not a locality', 'Reunion', null)

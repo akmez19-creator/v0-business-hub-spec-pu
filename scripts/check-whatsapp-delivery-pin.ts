@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { buildWhatsAppDraftTranscript, type DraftMessage } from '@/lib/whatsapp/draft-policy'
-import { checkDeliveryPin, currentDeliveryPin, nameGivenWithPin, withoutPinMetadata } from '@/lib/whatsapp/delivery-pin'
+import { checkDeliveryPin, currentDeliveryPin, isCurrentPinCutoff, nameGivenWithPin, withoutPinMetadata } from '@/lib/whatsapp/delivery-pin'
 import { locationBody } from '@/lib/whatsapp/message-body'
 
 const nearby = { lat: -20.259, lng: 57.481 }
@@ -32,4 +32,20 @@ assert.equal(currentDeliveryPin([pin(), text('Order Confirmation\nYour order has
 assert.equal(currentDeliveryPin([pin(), text('Hello! Can I get more info on this?')]), null)
 assert.equal(currentDeliveryPin([text(labelled.body as string)]), null, 'plain text does not impersonate a native pin')
 assert.equal(currentDeliveryPin([{ ...labelled, direction: 'out' }]), null, 'outbound pins are not customer pins')
+const start = Date.parse('2026-12-18T08:00:00Z')
+const fresh = start + 49 * 60 * 60_000
+const turns = [
+  { from: 'customer', text: '[delivery map pin shared]', at: start },
+  { from: 'customer', text: 'Vacoas', at: fresh },
+  { from: 'customer', text: '[delivery map pin shared]', at: fresh + 1000 },
+] as const
+for (const invalid of [undefined, null, 0, NaN, String(fresh), start, fresh - 1, fresh + 9000]) {
+  assert.equal(isCurrentPinCutoff(turns, invalid), false, 'missing, stale or unrecognised boundary')
+}
+assert.equal(isCurrentPinCutoff(turns, fresh), true)
+assert.equal(isCurrentPinCutoff(turns, fresh + 1000), true, 'a new ad may start the enquiry later')
+const scoped = [{ ...pin(far), at: start }, { ...text('Vacoas'), at: fresh }]
+assert.equal(currentDeliveryPin(scoped.filter(row => row.at >= fresh)), null, 'a previous enquiry cannot supply the pin')
+const current = currentDeliveryPin([...scoped, { ...pin(), at: fresh + 1000 }].filter(row => row.at >= fresh))!
+assert.deepEqual(current, { pin: nearby, customerTexts: ['Vacoas'] })
 console.log('WhatsApp delivery pin checks passed')

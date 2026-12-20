@@ -5,6 +5,7 @@ import { muToday } from '@/lib/business-date'
 import { revalidatePath } from 'next/cache'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { z } from 'zod'
+import { checkedDispatchRows, loadAddressReviews, ADDRESS_CHECK_REQUIRED } from '@/lib/dispatch-address'
 import { canDispatchOrder, ROUND_ASSIGNABLE_STATUSES, ROUND_DISPATCH_FIELDS } from '@/lib/stock/live-opening-rows'
 import { fetchAll } from '@/lib/supabase/fetch-all'
 
@@ -71,12 +72,12 @@ export async function assignDayRoutes(date: string, choices: RouteRiderChoice[])
 
   const candidates = await fetchAll((from, to) => db
     .from('deliveries')
-    .select(`id, locality, ${ROUND_DISPATCH_FIELDS}`)
+    .select(`id, locality, stock_out, delivery_verified_addresses(detail, locality, verified_at), ${ROUND_DISPATCH_FIELDS}`)
     .eq('active_date', date)
     .is('rider_id', null)
     .in('status', ROUND_ASSIGNABLE_STATUSES)
     .order('id').range(from, to))
-  const open = date < muToday() ? candidates : candidates.filter(canDispatchOrder)
+  const open = date < muToday() ? candidates : await checkedDispatchRows(db, candidates.filter(canDispatchOrder), date)
   const { data: localities } = await db.from('localities').select('id, name, route_id')
   const routeOfLocality = new Map((localities ?? []).map((l) => [l.name.toLowerCase(), { id: l.id as string, routeId: (l.route_id as string | null) ?? 'none' }]))
 
@@ -182,11 +183,13 @@ export async function assignOrdersToRider(orderIds: string[], riderId: string) {
   const now = new Date().toISOString()
   // An order already LOADED on another rider's van: the unit stays with him (hand-back line) and the new rider gets
   // a fresh issue from the store - so moving orders between vans never loses or doubles a unit.
-  const { data: before, error: readError } = await db.from('deliveries').select(`id, order_code, rider_id, products, qty, stock_out, stock_verified, active_date, ${ROUND_DISPATCH_FIELDS}`).in('id', orderIds).in('status', ROUND_ASSIGNABLE_STATUSES)
+  const { data: before, error: readError } = await db.from('deliveries').select(`id, order_code, rider_id, products, qty, stock_out, stock_verified, active_date, locality, delivery_verified_addresses(detail, locality, verified_at), ${ROUND_DISPATCH_FIELDS}`).in('id', orderIds).in('status', ROUND_ASSIGNABLE_STATUSES)
   const todayMU = muToday()
   if (readError || before?.length !== new Set(orderIds).size || before.some((order) => order.active_date >= todayMU && !canDispatchOrder(order))) {
     return { error: 'One or more orders are no longer ready for assignment. Refresh the round and try again.' }
   }
+  const addressReviews = await loadAddressReviews(db, before.filter((order) => order.active_date >= todayMU))
+  if (addressReviews.holds.size) return { error: ADDRESS_CHECK_REQUIRED }
   // Only for rounds that already LEFT (a past day): the unit is physically on the old rider's van. A tick on
   // today's / a future day's order is the storekeeper's preparation pile - moving the order simply moves the
   // prepared unit to the new rider's pile (tick kept, no hand-back). Munsah, 5 Nov 02:38: a sealer ticked for his

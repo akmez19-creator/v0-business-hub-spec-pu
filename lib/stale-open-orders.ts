@@ -1,5 +1,5 @@
-import { shiftYmd } from '@/lib/inbox/ride-with'
-import { SYSTEM_LIVE_FROM } from '@/lib/business-date'
+import { shiftYmd } from './inbox/ride-with'
+import { SYSTEM_LIVE_FROM } from './business-date'
 
 /**
  * OPEN ORDERS FROM EARLIER DAYS (owner, 20 Nov). An order still pending / assigned after its day was neither
@@ -34,7 +34,7 @@ export type StaleOrder = {
   qty: number
   amount: number
   locality: string
-  delivery_verified_addresses?: import('@/lib/delivery-address').DeliveryAddressFields['delivery_verified_addresses']
+  delivery_verified_addresses?: import('./delivery-address').DeliveryAddressFields['delivery_verified_addresses']
   address_pin_recheck?: boolean
   /** The day it was due (active_date): the one it never got a result on. */
   day: string
@@ -47,6 +47,7 @@ export type StaleOrder = {
   postponedBefore: boolean
   callStatus: OpenOrderCallStatus
   callLabel: string
+  addressReview?: string
   retryAt: string | null
   revision: OpenOrderRevision
 }
@@ -54,7 +55,7 @@ export type StaleOrder = {
 export function canScheduleOpenOrder(order: StaleOrder, target: string, mode: OpenOrderBatchMode): boolean {
   if (order.onVan || order.callStatus === 'review' || order.day > target) return false
   if (mode === 'request_call') return order.day < target
-  return order.callStatus !== 'not_required' && (order.day < target || order.callStatus !== 'confirmed')
+  return !order.addressReview && order.callStatus !== 'not_required' && (order.day < target || order.callStatus !== 'confirmed')
 }
 
 export type StaleOpenOrders = {
@@ -67,6 +68,7 @@ export type StaleOpenOrders = {
   todayIsWorking: boolean
   /** Working days from today on, to find "the next working day after X" for any day shown. */
   workingDays: string[]
+  addressCheckUnavailable?: boolean
   orders: StaleOrder[]
   /** Open orders older than the window (not selectable here). */
   olderThanWindow: number

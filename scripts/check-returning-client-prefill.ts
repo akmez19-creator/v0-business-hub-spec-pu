@@ -3,10 +3,10 @@
  *   npx tsx scripts/check-returning-client-prefill.ts
  */
 import assert from 'node:assert/strict'
-import { applyAssistResult, newLeadSession, seedOrderFromRecord } from '../components/inbox/inbox-session'
+import { applyAssistResult, editOrderField, newLeadSession, seedOrderFromRecord } from '../components/inbox/inbox-session'
 import { prefillFromLastDelivery } from '../components/inbox/use-customer-record'
 
-const last = { id: 'd1', customerName: 'Dada Sa Tah', contact2: '230 5711 2233', locality: 'st hilaire', notes: 'Blue gate, call before', products: 'Air Fryer', status: 'delivered', createdAt: '2026-08-12', pastOrders: 3 }
+const last = { id: 'd1', customerName: 'Dada Sa Tah', contact2: '230 5711 2233', locality: 'st hilaire', notes: 'Blue gate, call before', products: 'Air Fryer', status: 'delivered', createdAt: '2026-08-12', pastOrders: 3, addressReusable: true }
 const regions = ['Curepipe', 'St Hilaire', 'Rose Hill']
 
 // 1. Locality matched case-insensitively to the ACTIVE list; alt phone normalised to 8 digits.
@@ -38,4 +38,45 @@ assert.equal(withAi.order.region, 'Curepipe')
 assert.equal(withAi.order.customerName, 'Typed Name')
 assert.equal(withAi.order.contact2, '57112233')
 
-console.log('returning-client prefill: 4 checks passed')
+// 5. A different drop (or a response from before the history check was introduced)
+// can still identify a customer, but its address and instructions stay in history.
+for (const addressReusable of [false, undefined]) {
+  const held = prefillFromLastDelivery({ ...last, addressReusable }, regions, '58207097')
+  assert.deepEqual(held.fields, { customerName: last.customerName, contact1: '58207097', contact2: '57112233', region: '', notes: '' })
+  assert.equal(held.localityNotInList, false)
+}
+const adding = prefillFromLastDelivery(last, regions, '58207097', true)
+assert.equal(adding.fields.region, '')
+assert.equal(adding.fields.notes, '')
+assert.equal(adding.fields.contact1, '58207097')
+
+// 6. Both arrival orders are safe. A pending decision blocks a late prefill and
+// clears only the previous suggestion, preserving staff changes and contact data.
+const uncertain = { status: 'unresolved', locality: null, reason: 'Different delivery areas' } as const
+const known = seedOrderFromRecord(newLeadSession(), p.fields)
+const waiting = applyAssistResult(known, 0, 0, false, { success: true, addressReview: uncertain, order: { ...known.order, region: 'Rose Hill', notes: '' } })
+assert.equal(waiting.order.region, '')
+assert.equal(waiting.order.notes, '')
+assert.equal(waiting.order.customerName, last.customerName)
+assert.equal(seedOrderFromRecord(waiting, p.fields).order.region, '')
+assert.equal(applyAssistResult(waiting, 0, 0, false, { success: true, order: known.order }).order.region, '')
+const late = seedOrderFromRecord(applyAssistResult(newLeadSession(), 0, 0, false, { success: true, addressReview: uncertain }), p.fields)
+assert.equal(late.order.region, '')
+assert.equal(late.order.notes, '')
+assert.equal(late.order.contact2, '57112233')
+const staff = applyAssistResult({ ...known, orderTouched: { region: true, notes: true } }, 0, 0, false, { success: true, addressReview: uncertain })
+assert.equal(staff.order.region, 'St Hilaire')
+assert.equal(staff.order.notes, last.notes)
+
+// 7. Current evidence supersedes the old address without carrying over its landmark.
+const resolved = applyAssistResult(waiting, 0, 0, false, { success: true, order: { ...waiting.order, region: 'Rose Hill' },
+  addressReview: { status: 'verified', locality: 'Rose Hill', reason: 'Customer named the town' } })
+assert.equal(resolved.order.region, 'Rose Hill')
+assert.equal(seedOrderFromRecord(resolved, p.fields).order.notes, '')
+const switched = applyAssistResult(known, 0, 0, false, { success: true, order: { ...known.order, region: 'Rose Hill', notes: '' } })
+assert.equal(switched.order.notes, '')
+assert.equal(switched.order.region, 'Rose Hill')
+assert.equal(editOrderField(known, { ...known.order, region: 'Rose Hill' }, 'region').order.notes, '')
+assert.equal(editOrderField(staff, { ...staff.order, region: 'Rose Hill' }, 'region').order.notes, last.notes)
+
+console.log('returning-client prefill: 7 groups passed')

@@ -10,6 +10,7 @@ import { containsConfirmationTemplate, containsExchangeTemplate, isOrderConfirma
 import { words } from '@/lib/inbox/reply-audit'
 import { localContactDigits } from '@/lib/orders/quick-order'
 import { MAX_REPLY_CHARS, type AgentChannel, type BusinessCode, type HoldReason, type OrderPlan } from './contract'
+import { reviewMatches } from '@/lib/inbox/address-review'
 import type { AssistResponse } from './client'
 
 /**
@@ -18,7 +19,7 @@ import type { AssistResponse } from './client'
  * ahead). `sameProduct` = the item is already on a live open order, so "one
  * more" is a quantity change for the team, not a second row.
  */
-export type AddOnTarget = { id: string; deliveryDate: string | null; sameProduct: boolean }
+export type AddOnTarget = { id: string; deliveryDate: string | null; sameProduct: boolean; locality?: string | null }
 
 export type GateInput = {
   channel: AgentChannel
@@ -71,6 +72,9 @@ export function decide(input: GateInput): GateVerdict {
   }
   const reply = (assist.reply ?? '').trim()
   if (assist.deliveryPinCheck?.state === 'review') return hold('locality_unmatched', assist.deliveryPinCheck.detail, reply || null)
+  if (assist.addressReview?.status === 'unresolved' && (!reply || assist.unmatched?.locality || isOrderConfirmationMessage(reply))) {
+    return hold('locality_unmatched', assist.addressReview.reason, reply || null)
+  }
   if (!reply) return hold('no_draft', assist.notice ?? 'Empty draft.')
   if (assist.notice) {
     if (/no selling price|price not set|unpriced/i.test(assist.notice)) return hold('unpriced', assist.notice, reply)
@@ -108,6 +112,10 @@ export function decide(input: GateInput): GateVerdict {
   if (!(Number.isInteger(order.qty) && order.qty >= 1)) lacking.push('quantity')
   if (lacking.length) return hold('confirmation_incomplete', `${lacking.join(', ')} missing`, reply)
 
+  if (assist.addressReview && !reviewMatches(assist.addressReview, order.region)) {
+    return hold('locality_unmatched', 'The reviewed locality no longer matches this order.', reply)
+  }
+
   const plan: OrderPlan = {
     customerName: order.customerName,
     contact1: order.contact1,
@@ -136,6 +144,9 @@ export function decide(input: GateInput): GateVerdict {
     if (!input.assist.addition) return hold('open_order_change', 'the reply adds an item the customer did not ask for - the team decides', reply)
     const target = input.addOn ?? null
     if (!target) return hold('confirmation_incomplete', 'the reply adds to an order, but none is open on this number to ride with', reply)
+    if (target.locality !== undefined && (!target.locality || !reviewMatches(assist.addressReview, target.locality))) {
+      return hold('open_order_change', 'The added item must travel to the same destination as the original order.', reply)
+    }
     if (target.sameProduct) return hold('open_order_change', `${order.productName} is already on the open order - more of it is a quantity change for the team`, reply)
     return { kind: 'send', reply, order: { ...plan, deliveryDate: target.deliveryDate ?? plan.deliveryDate, parentDeliveryId: target.id } }
   }

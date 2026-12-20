@@ -1,4 +1,4 @@
-import { CONTAINER_TOWNS, LOCALITY_SHORTHAND, matchAddress, normaliseLocality } from './locality-match'
+import { CONTAINER_TOWNS, LOCALITY_SHORTHAND, localityConflict, localityEvidence, matchAddress, normaliseLocality } from './locality-match'
 
 /**
  * A second look at the locality an order is about to be booked on, whoever
@@ -12,8 +12,8 @@ import { CONTAINER_TOWNS, LOCALITY_SHORTHAND, matchAddress, normaliseLocality } 
  * alike - all jumped district on a street / neighbourhood / landmark that
  * shares a word with another village ("Bassin Road Quatre-Bornes" -> Bassin,
  * "College St Joseph / Curepipe" -> St Joseph, "Cite la chaux" -> Mare La
- * Chaux). So only a change of DISTRICT is questioned, and never when the
- * customer wrote the chosen name in full.
+ * Chaux). The general check only questions a district change. Explicitly
+ * competing names are checked first, even inside the same district.
  */
 
 export type CheckRow = { name: string; district: string | null }
@@ -72,6 +72,10 @@ export function writtenInFull(texts: readonly string[], locality: string, { gene
   const shorts = Object.entries(LOCALITY_SHORTHAND).filter(([s, full]) => full === name && (genericShorthand || !GENERIC.has(s))).map(([s]) => s)
   return texts.some((t) => {
     const norm = normaliseLocality(t)
+    // "Bassin" is also the last word of both Beau Bassin and Grand Bassin.
+    // In particular, "route de Beau Bassin" names no destination at all.
+    if (['bassin', 'beau bassin', 'grand bassin'].includes(name)) return normaliseLocality(localityEvidence(t)?.locality ?? '') === name
+    if (localityConflict(t, name)) return false
     if (namesPlace(norm, name) || shorts.some((s) => namesPlace(norm, s))) return true
     if (/^[a-z]{3,5}$/.test(name)) {
       const initials = norm.split(' ').filter((w) => w.length === 1).join('')
@@ -125,9 +129,26 @@ export function crossCheckLocality(input: {
   const byName = new Map(input.rows.map((r) => [normaliseLocality(r.name), r]))
   const chosenRow = byName.get(normaliseLocality(chosen))
   const chosenDistrict = chosenRow?.district ?? null
-  // No district on the chosen row: nothing to compare, never block on missing data.
-  if (!chosenDistrict) return null
+  if (!chosenRow) return null
   const texts = input.customerTexts.map((t) => t?.trim()).filter((t): t is string => Boolean(t))
+  // Check before the shared-word and "written in full" shortcuts. A specific
+  // district is not evidence that two distinct catalogue rows are equivalent.
+  // An unresolved question has no safe one-click answer to recommend.
+  if (localityConflict(texts.join('\n'), chosen)) {
+    for (let i = texts.length - 1; i >= 0; i--) {
+      const evidence = localityEvidence(texts[i])
+      if (!evidence && !matchAddress(texts[i], input.rows, (r) => r.name, { fuzzy: false })) continue
+      if (!evidence?.locality || !localityConflict(texts[i], chosen)) break
+      const target = byName.get(normaliseLocality(evidence.locality))
+      if (!target) break
+      const quote = texts[i].replace(/\s+/g, ' ').slice(0, 120)
+      return {
+        chosen: chosenRow.name, chosenDistrict, blocking: true, suggestion: target.name,
+        conflicts: [{ source: 'customer', locality: target.name, district: target.district, quote }],
+      }
+    }
+  }
+  if (!chosenDistrict) return null
   if (writtenInFull(texts, chosen)) return null
 
   const other = (name: string | null | undefined) => {

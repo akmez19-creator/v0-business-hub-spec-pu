@@ -5,6 +5,7 @@ import { muToday } from '@/lib/business-date'
 import { compareRte } from '@/lib/allocation/rte'
 import { dayLabels } from '@/lib/list-labels'
 import { buildRiderSheetPdf } from '@/lib/rider-sheet-pdf'
+import { checkedDispatchRows } from '@/lib/dispatch-address'
 import { recordSheetIssues } from '@/lib/rider-sheet-changes'
 import { verifiedAddress, type DeliveryAddressFields } from '@/lib/delivery-address'
 import { loadRiderCarryover } from '@/lib/stock-carryover-data'
@@ -44,7 +45,7 @@ export async function GET(request: Request) {
     return query.order('id').range(from, to)
   }).catch(() => null)
   if (!data) return NextResponse.json({ error: 'Could not load rider sheets.' }, { status: 500 })
-  const rows = date < muToday() ? data : data.filter(canDispatchOrder)
+  const rows = date < muToday() ? data : await checkedDispatchRows(db, data.filter(canDispatchOrder), date)
 
   type Row = Omit<NonNullable<typeof rows>[number], 'riders' | 'contractors' | 'delivery_verified_addresses'> & DeliveryAddressFields & { riders?: { name?: string } | null; contractors?: { name?: string } | null }
   // Per rider: client name A-Z (how the sheet is read and ticked), then RTE for the same name - the same order

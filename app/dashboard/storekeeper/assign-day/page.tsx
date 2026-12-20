@@ -5,6 +5,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { muToday } from '@/lib/business-date'
 import { AssignDayContent } from '@/components/storekeeper/assign-day-content'
 import { RoundCallSummary } from '@/components/storekeeper/round-call-summary'
+import { loadAddressReviews } from '@/lib/dispatch-address'
 import { canDispatchOrder, ROUND_ASSIGNABLE_STATUSES, ROUND_DISPATCH_FIELDS } from '@/lib/stock/live-opening-rows'
 import { fetchAll } from '@/lib/supabase/fetch-all'
 
@@ -42,7 +43,9 @@ export default async function AssignDayPage({ searchParams }: { searchParams: Pr
     db.from('region_day_assignments').select('locality_id, contractor_id').eq('place_date', date),
   ])
 
-  const eligible = date >= today ? dayOrders.filter(canDispatchOrder) : dayOrders
+  const ready = date >= today ? dayOrders.filter(canDispatchOrder) : dayOrders
+  const addressReviews = date >= today ? await loadAddressReviews(db, ready, date) : null
+  const eligible = addressReviews?.holds.size ? ready.filter((row) => !addressReviews.holds.has(row.id)) : ready
   const open = eligible.filter((order) => !order.rider_id)
   const assignedRows = eligible.filter((order) => order.rider_id)
   const { data: daysOff } = await db.from('rider_days_off').select('rider_id').eq('off_date', date)
@@ -90,7 +93,13 @@ export default async function AssignDayPage({ searchParams }: { searchParams: Pr
       groups={[...groups.values()].map((g) => ({ ...g, manuallyUnassigned: (g.orders ?? []).filter((o) => o.manual_unassigned_on === date).length, orders: (g.orders ?? []).map((o) => ({ ...o, qty: Number(o.qty ?? 1), amount: Number(o.amount ?? 0) })) })).sort((a, b) => b.orders.length - a.orders.length)}
       riders={(riders ?? []).map((r) => ({ id: r.id, name: r.name, contractor: contractorName.get(r.contractor_id) ?? '', load: loadByRider.get(r.id) ?? 0 })).sort((a, b) => b.load - a.load || a.name.localeCompare(b.name))}
       alreadyAssigned={assignedRows.length}
-      callSummary={date >= today && <RoundCallSummary db={db} date={date} canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />}
+      callSummary={addressReviews && <>
+        <RoundCallSummary db={db} date={date} canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />
+        {addressReviews.holds.size > 0 && <p role="status" className="rounded-xl border border-amber-500/40 p-3 text-sm font-medium text-amber-700 dark:text-amber-400">
+          {addressReviews.holds.size} {addressReviews.holds.size === 1 ? 'confirmed order is' : 'confirmed orders are'} off new rider sheets until Lead Desk verifies the exact locality and landmark in Confirmation calls.
+        </p>}
+        {addressReviews.unavailable && <p role="status" className="text-sm text-amber-700 dark:text-amber-400">Some address checks could not be completed. Check with Lead Desk before printing.</p>}
+      </>}
       offRiderIds={(daysOff ?? []).map((o) => o.rider_id as string)}
       localityInfo={Object.fromEntries((localities ?? []).map((l) => [l.name.toLowerCase(), { route: (routes ?? []).find((r) => r.id === l.route_id)?.name ?? 'No route', routeOrder: (routes ?? []).find((r) => r.id === l.route_id)?.sort_order ?? 999, scenario: contractorName.get(exceptionByLocality.get(l.id) ?? l.contractor_id ?? '') ?? null }]))}
       assigned={(assignedRows ?? []).map((o) => ({ id: o.id, order_code: o.order_code, customer_name: o.customer_name, locality: o.locality, delivery_verified_addresses: o.delivery_verified_addresses, address_pin_recheck: o.address_pin_recheck, products: o.products, qty: Number(o.qty ?? 1), amount: Number(o.amount ?? 0), rte: o.rte, rider_id: o.rider_id as string, loaded: !!o.stock_out }))}
