@@ -68,6 +68,39 @@ export async function printedOnSheet(db: SupabaseClient, orderId: string, date: 
   return (hit?.issued_at as string | undefined) ?? null
 }
 
+/** An amendment can move the whole drop, even when only the root was printed.
+ * A missing or unreadable sheet result cannot establish that a drop is free to move. */
+export async function amendmentCommitment(
+  db: SupabaseClient,
+  rows: readonly { id: string; rider_id: string | null; active_date: string | null; stock_out: boolean | null }[],
+): Promise<'printed sheet' | 'van' | 'uncommitted' | null> {
+  const rounds = new Map<string, { rider: string; date: string; ids: Set<string> }>()
+  for (const row of rows) {
+    if (!row.rider_id) {
+      if (row.stock_out) return null
+      continue
+    }
+    if (!row.active_date) return null
+    const key = `${row.rider_id}/${row.active_date}`
+    const round = rounds.get(key) ?? { rider: row.rider_id, date: row.active_date, ids: new Set<string>() }
+    round.ids.add(row.id)
+    rounds.set(key, round)
+  }
+  let printed = false
+  for (const { date, rider, ids } of rounds.values()) {
+    const { data, error } = await db.from('rider_sheet_issues').select('orders').eq('sheet_date', date).eq('rider_id', rider)
+    if (error || !Array.isArray(data)) return null
+    for (const issue of data) {
+      if (!Array.isArray(issue?.orders)) return null
+      for (const order of issue.orders) {
+        if (!order?.id) return null
+        if (ids.has(order.id)) printed = true
+      }
+    }
+  }
+  return printed ? 'printed sheet' : rows.some(row => row.stock_out) ? 'van' : 'uncommitted'
+}
+
 /** What changed on each rider's sheet since it was last printed. Riders never printed are skipped. */
 export async function loadSheetChanges(db: SupabaseClient, date: string, contractorId?: string | null): Promise<{ changes: RiderChanges[]; snapshotRows: OpenRow[] }> {
   let iq = db.from('rider_sheet_issues').select('rider_id, contractor_id, issue_no, issued_at, orders').eq('sheet_date', date).order('issue_no', { ascending: false })

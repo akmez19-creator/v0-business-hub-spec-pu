@@ -23,7 +23,7 @@ const STRONGEST_MODEL = 'gpt-5.5'
  */
 
 export type LocalityRow = { name: string; district?: string | null }
-export type LocalityHint = { id?: string; phrase: string; locality: string; wrong_locality?: string | null; source: 'manual' | 'correction' | string; hits?: number }
+export type LocalityHint = { id?: string; delivery_id?: string | null; phrase: string; locality: string; wrong_locality?: string | null; source: 'manual' | 'correction' | string; hits?: number }
 export type Confidence = 'high' | 'medium' | 'low'
 export type LocalityResolution = {
   locality: string | null
@@ -306,10 +306,19 @@ async function strongestModel() {
 }
 
 /** Hints first, the model second. Never throws: a provider failure is "unknown", not a crash of the draft. */
-export async function resolveLocality(text: string, rows: readonly LocalityRow[], hints: readonly LocalityHint[], opts: { timeoutMs?: number } = {}): Promise<LocalityResolution> {
+export async function resolveLocality(text: string, rows: readonly LocalityRow[], hints: readonly LocalityHint[], opts: {
+  timeoutMs?: number
+  checkCorrection?: (source: LocalityHint) => Promise<boolean>
+} = {}): Promise<LocalityResolution> {
   const address = addressForResolver(text)
   const hinted = applyLocalityHints(address, hints, rows)
-  if (hinted) return hinted
+  if (hinted) {
+    if (hinted.source !== 'correction' || !opts.checkCorrection) return hinted
+    // Only read the source of a winning automatic correction. Manual rules
+    // and explicit customer names do not depend on past delivery lookups.
+    const source = hinted.hintId ? hints.find(h => h.id === hinted.hintId) : null
+    if (source?.delivery_id && await opts.checkCorrection(source).catch(() => false)) return hinted
+  }
   if (!hasAddressSignal(address)) return { locality: null, confidence: 'low', why: 'no address in the text', alternatives: [], source: 'none' }
   try {
     return await resolveLocalityWithModel(address, rows, opts)

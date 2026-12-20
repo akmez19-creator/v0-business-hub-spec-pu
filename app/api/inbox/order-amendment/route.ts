@@ -27,8 +27,8 @@ import { listNamesFor } from '@/lib/list-labels'
 import { resolveRegionAllocation } from '@/lib/allocation/resolve'
 import { AMEND_WINDOW_DAYS, isAmendable } from '@/lib/inbox/ride-with'
 import { mauritiusNow, todayInMauritius } from '@/lib/business-date'
-import { printedOnSheet } from '@/lib/rider-sheet-changes'
-import { isAiAgent } from '@/lib/inbox-ai-agent/identity'
+import { amendmentCommitment } from '@/lib/rider-sheet-changes'
+import { AI_AGENT_EMAIL } from '@/lib/inbox-ai-agent/contract'
 
 const ORDER_ROLES = ['admin', 'manager', 'marketing_agent', 'marketing_back_office', 'marketing_front_office']
 
@@ -56,10 +56,11 @@ type Body = {
 export async function POST(request: Request) {
   try {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) return NextResponse.json({ success: false, error: 'Not authenticated' }, { status: 401 })
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user?.id) return NextResponse.json({ success: false, error: 'Not authenticated' }, { status: 401 })
 
-    const { data: profile } = await supabase.from('profiles').select('role, approved').eq('id', user.id).single()
+    const { data: profile, error: profileError } = await supabase.from('profiles').select('role, approved').eq('id', user.id).single()
+    if (profileError) return NextResponse.json({ success: false, error: 'Could not verify the editor. Try again.' }, { status: 503 })
     if (!profile || !ORDER_ROLES.includes(profile.role)) {
       return NextResponse.json({ success: false, error: 'Not authorized to change orders' }, { status: 403 })
     }
@@ -99,10 +100,22 @@ export async function POST(request: Request) {
     if (callLocation && (typeof body.region !== 'string' || !body.region.trim() || body.region.length > 160 || body.deliveryDate !== undefined || body.qty !== undefined || body.productId !== undefined || body.appendNote !== undefined)) {
       return NextResponse.json({ success: false, error: 'Choose only the corrected delivery locality.' }, { status: 400 })
     }
-    if (forCall && ((!profile.approved && profile.role !== 'admin') || (await isAiAgent(user.id)))) {
-      return NextResponse.json({ success: false, error: 'Only approved staff can change an order from a confirmation call.' }, { status: 403 })
-    }
     const amendmentDay = forCall ? order.active_date ?? order.delivery_date : order.delivery_date
+    const oldLocality = (order.locality || '').trim()
+    const requestedLocality = typeof body.region === 'string' ? body.region.split('/')[0].trim() : ''
+    const changesRegion = !!requestedLocality && requestedLocality.toLowerCase() !== oldLocality.toLowerCase()
+    const changesDay = typeof body.deliveryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.deliveryDate) && body.deliveryDate !== (amendmentDay || '').slice(0, 10)
+    const changesContact = typeof body.newContact1 === 'string' && !!body.newContact1.trim()
+    // An unreadable AI profile must never turn an automated editor into staff.
+    // Check once, before any postponement, history entry or other write.
+    let byAi = false
+    if (forCall || changesDay || changesRegion || changesContact) {
+      if (!profile.approved && profile.role !== 'admin') return NextResponse.json({ success: false, error: 'Only approved staff can change delivery details.' }, { status: 403 })
+      const { data: agent, error } = await admin.from('profiles').select('id').eq('email', AI_AGENT_EMAIL).maybeSingle()
+      if (error || !agent?.id) return NextResponse.json({ success: false, error: 'Could not verify the editor against the AI account. Try again.' }, { status: 503 })
+      byAi = agent.id === user.id || user.email?.toLowerCase() === AI_AGENT_EMAIL
+      if (forCall && byAi) return NextResponse.json({ success: false, error: 'Only approved staff can change an order from a confirmation call.' }, { status: 403 })
+    }
     if (!isAmendable({ deliveryDate: amendmentDay }, todayInMauritius())) {
       const due = (amendmentDay || '').slice(0, 10) || 'an unknown day'
       return NextResponse.json(
@@ -120,10 +133,25 @@ export async function POST(request: Request) {
     // ON THE RIDER'S PAPER OR VAN = THE RIDER'S ORDER FOR THAT DAY. Checked once, used by the date AND the address.
     const round = String((order as { active_date?: string | null }).active_date ?? '')
     const riderOnRound = (order as { rider_id?: string | null }).rider_id ?? null
-    const printedAt = riderOnRound && round ? await printedOnSheet(admin, id, round, riderOnRound) : null
-    const committed = Boolean(riderOnRound) && (Boolean((order as { stock_out?: boolean }).stock_out) || Boolean(printedAt))
-    const byAi = committed ? await isAiAgent(user.id) : false
-    const where = printedAt ? 'printed sheet' : 'van'
+    // Only update linked rows that passed the same checks as the requested row.
+    let siblings: { id: string; rider_id: string | null; active_date: string | null; stock_out: boolean | null }[] = []
+    if (changesRegion || changesDay || changesContact) {
+      const root = order.parent_delivery_id || order.id
+      const { data, error } = await admin.from('deliveries')
+        .select('id, rider_id, active_date, stock_out')
+        .or(`id.eq.${root},parent_delivery_id.eq.${root}`)
+        .in('status', ['pending', 'assigned']).neq('id', id)
+      if (error || !data) return NextResponse.json({ success: false, error: 'Could not check the linked orders. Try again.' }, { status: 503 })
+      siblings = data
+    }
+    const where = changesRegion || changesDay || (forCall && body.productId)
+      ? await amendmentCommitment(admin, [order, ...siblings])
+      : 'uncommitted'
+    if (!where) return NextResponse.json({ success: false, error: 'Could not verify the rider’s sheet. Please try again before changing the order.' }, { status: 503 })
+    const committed = where !== 'uncommitted'
+    if (committed && siblings.some(row => row.rider_id !== riderOnRound || row.active_date !== round)) {
+      return NextResponse.json({ success: false, error: 'Linked items are on different rounds. Ask dispatch to check them before changing the drop.' }, { status: 409 })
+    }
 
     if (forCall) {
       const { data: call, error: callError } = await admin.from('order_confirmation_calls').select('outcome').eq('delivery_id', id).maybeSingle()
@@ -151,7 +179,7 @@ export async function POST(request: Request) {
 
     // --- Delivery date -----------------------------------------------------
     let deliveryDate = order.delivery_date as string | null
-    if (typeof body.deliveryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.deliveryDate) && body.deliveryDate !== ((forCall ? order.active_date ?? order.delivery_date : order.delivery_date) || '').slice(0, 10)) {
+    if (changesDay && body.deliveryDate) {
       const { data: settings, error: calendarError } = await admin.from('extension_settings').select('holidays, cutoff_time, delivery_day_scheme, pinned_delivery_date').eq('id', 1).single()
       if (forCall && calendarError) return NextResponse.json({ success: false, error: 'Could not verify available delivery days. Try again.' }, { status: 503 })
       const holidays: Array<{ start: string; end: string; label?: string }> = Array.isArray(settings?.holidays) ? settings.holidays : []
@@ -197,7 +225,7 @@ export async function POST(request: Request) {
         const now = new Date().toISOString()
         dropUpdates.rescheduled_to = body.deliveryDate
         dropUpdates.reschedule_requested_to = null
-        dropUpdates.reschedule_reason = `Client asked for ${body.deliveryDate} (changed from the inbox while the order was on the rider's ${printedAt ? 'printed sheet' : 'van'})`
+        dropUpdates.reschedule_reason = `Client asked for ${body.deliveryDate} (changed from the inbox while the order was on the rider's ${where})`
         dropUpdates.reschedule_by = user.id
         dropUpdates.reschedule_at = now
         dropUpdates.reschedule_validated_by = user.id
@@ -226,19 +254,17 @@ export async function POST(request: Request) {
     // re-routing silently moved her to Thierry, who had no parcel). Same rule as the day:
     // 1. The AI never changes it: the reply is held for a person (order_amend_failed).
     // 2. A person may change it, but the order STAYS with the rider who has the parcel, with a note on the order.
-    const oldLocality = (order.locality || '').trim()
     let locality = oldLocality
     let keepRider = false
     let addressNote: string | null = null
-    if (typeof body.region === 'string' && body.region.trim() && body.region.trim().toLowerCase() !== locality.toLowerCase()) {
-      const next = body.region.trim().split('/')[0].trim()
+    if (changesRegion) {
       if (committed && byAi) {
         return NextResponse.json(
           { success: false, error: `This order is on the rider's ${where} for ${round}. The AI does not change its address: a person checks with the rider before moving it.` },
           { status: 409 },
         )
       }
-      locality = next
+      locality = requestedLocality
       dropUpdates.locality = locality
       if (committed) {
         keepRider = true
@@ -344,7 +370,7 @@ export async function POST(request: Request) {
     if (typeof body.newContact1 === 'string' && body.newContact1.trim()) {
       const digits = body.newContact1.replace(/\D/g, '').replace(/^230(?=\d{7,8}$)/, '')
       if (!/^(?:5\d{7}|[2-4]\d{6}|[2-4]\d{7})$/.test(digits)) return NextResponse.json({ success: false, error: 'That is not a Mauritian mobile or fixed line.' }, { status: 400 })
-      if (await isAiAgent(user.id)) return NextResponse.json({ success: false, error: `The customer gave a new number (${digits}). A person must confirm it on the order - the AI does not change contact numbers.` }, { status: 409 })
+      if (byAi) return NextResponse.json({ success: false, error: `The customer gave a new number (${digits}). A person must confirm it on the order - the AI does not change contact numbers.` }, { status: 409 })
       if (digits !== localDigits(order.contact_1)) {
         newContact = digits
         updates.contact_1 = digits
@@ -398,21 +424,12 @@ export async function POST(request: Request) {
 
     // Items added to this drop share its day and address.
     let movedAddOns = 0
-    if (Object.keys(dropUpdates).length) {
-      const root = order.parent_delivery_id || order.id
-      const { data: siblings } = await admin
-        .from('deliveries')
-        .select('id')
-        .or(`id.eq.${root},parent_delivery_id.eq.${root}`)
-        .in('status', ['pending', 'assigned'])
-        .neq('id', id)
-      if (siblings?.length) {
-        const ids = siblings.map((s) => s.id)
-        const { error: sibError } = await admin.from('deliveries').update({ ...dropUpdates, ...stamp }).in('id', ids).in('status', ['pending', 'assigned'])
-        // The order itself is already correct; a failure here is reported, not fatal.
-        if (sibError) console.log('[v0] add-ons not moved with the order:', sibError.message)
-        else movedAddOns = ids.length
-      }
+    if (Object.keys(dropUpdates).length && siblings.length) {
+      const ids = siblings.map((s) => s.id)
+      const { error: sibError } = await admin.from('deliveries').update({ ...dropUpdates, ...stamp }).in('id', ids).in('status', ['pending', 'assigned'])
+      // The order itself is already correct; a failure here is reported, not fatal.
+      if (sibError) console.log('[v0] add-ons not moved with the order:', sibError.message)
+      else movedAddOns = ids.length
     }
 
     return NextResponse.json({ success: true, changed, movedAddOns, amount: Number(updates.amount ?? order.amount ?? 0) })
