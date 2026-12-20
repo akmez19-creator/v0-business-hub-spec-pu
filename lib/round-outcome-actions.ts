@@ -1,6 +1,7 @@
 'use server'
 
 import { muToday } from '@/lib/business-date'
+import { pastAddressIntent } from './inbox/address-history'
 import { revalidatePath } from 'next/cache'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { refreshDailyStockCounts } from '@/lib/daily-stock-refresh'
@@ -119,6 +120,29 @@ async function resyncStoreCount(db: ReturnType<typeof createAdminClient>, input:
   }).eq('id', session.id)
 }
 
+// Results and the map use different wording. Only carry a move *to the
+// current place*, never a superseded destination or a same-town change.
+function regionChangeTo(text: string | null, locality: string | null) {
+  const target = locality?.trim().toLowerCase()
+  if (!target || !text) return null
+  for (const match of text.matchAll(/\bRegion (?:changed |change: )([^|\n]+?)\s*(?:->|→)\s*([^|\n]+?)(?: by [^|\n]+)?(?=\s*(?:[|\n]|$))/gi)) {
+    if (match[2].trim().toLowerCase() === target && match[1].trim().toLowerCase() !== target) return match[0].trim()
+  }
+  return null
+}
+
+// A later result can replace delivery_notes. Keep the move and any explicit
+// address intent, without copying earlier stock or item instructions to a new attempt.
+function keepRegionChange(reason: string, order: { locality: string | null; reschedule_reason: string | null; delivery_notes: string | null }) {
+  const prior = [order.reschedule_reason ?? '', withoutItemChange(order.delivery_notes)]
+  const marker = regionChangeTo(prior[0], order.locality) ?? regionChangeTo(prior[1], order.locality)
+  if (!marker || regionChangeTo(reason, order.locality)) return reason
+  const priorIntent = pastAddressIntent(prior.join(' | '))
+  const intent = priorIntent && !pastAddressIntent(reason) && prior.flatMap(text => text.split(' | '))
+    .find(part => pastAddressIntent(part) === priorIntent)?.replace(marker, '').replace(/^Postponed by .+? after the round: /, '').trim()
+  return [reason, intent, marker].filter(Boolean).join(' | ')
+}
+
 export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutcome, roundDate?: string) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -129,7 +153,7 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
   if (!profile) return { error: 'Profile not found' }
   const { data: d } = await db
     .from('deliveries')
-    .select('id, order_code, customer_name, status, amount, rider_id, contractor_id, delivery_date, rescheduled_to, active_date, stock_out_at, cancel_reason')
+    .select('id, order_code, customer_name, status, amount, rider_id, contractor_id, delivery_date, rescheduled_to, active_date, stock_out_at, cancel_reason, locality, reschedule_reason, delivery_notes')
     .eq('id', deliveryId)
     .single()
   if (!d) return { error: 'Order not found' }
@@ -164,6 +188,9 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
   const now = new Date().toISOString()
   const who = profile.name || user.email || 'contractor'
   let liftedTo: string | null = null
+  // Older pending orders may have the move only in delivery_notes.
+  const preservedReason = keepRegionChange(d.reschedule_reason ?? '', d)
+  const preserveMove = preservedReason && preservedReason !== d.reschedule_reason ? { reschedule_reason: preservedReason } : {}
 
   // Delivered / swapped / CMS on a round = the attempting rider's result. If the order was moved to someone
   // else in the meantime, bring it back to him and drop the hand-back line that move created.
@@ -279,7 +306,7 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
     const { error } = await db.from('deliveries').update({
       status: 'assigned', delivered_at: null, payment_method: null, payment_cash: 0, payment_juice: 0, payment_bank: 0, payment_status: 'unpaid',
       rescheduled_to: restoredReschedule,
-      delivery_notes: overrideNote, updated_at: now,
+      delivery_notes: overrideNote, updated_at: now, ...preserveMove,
       ...productRestore,
       ...itemRestore,
       ...collectionReset,
@@ -307,7 +334,7 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
   // (an order the rider had already pushed to a later date, then delivered after all, was sitting on the future
   // day - Sun, Patrice, 3 Nov delivered but shown under 6 Nov). delivered_at = that day too when it is in the past.
   const today = muToday()
-  const onRound = { rescheduled_to: round === d.delivery_date ? null : round }
+  const onRound = { rescheduled_to: round === d.delivery_date ? null : round, ...preserveMove }
   const deliveredAt = round < today ? `${round}T12:00:00+04:00` : now
 
   if (outcome.kind === 'swapped') {
@@ -408,7 +435,7 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
     const { error } = await db.from('deliveries').update({
       status_updated_at: now, updated_at: now, status: d.rider_id ? 'assigned' : 'pending',
       no_stock: true, no_stock_at: now, no_stock_by: user.id, stock_out: false, stock_out_at: null, stock_out_by: null,
-      rescheduled_to: outcome.date, reschedule_requested_to: null, reschedule_reason: reason, reschedule_by: user.id, reschedule_at: now,
+      rescheduled_to: outcome.date, reschedule_requested_to: null, reschedule_reason: keepRegionChange(reason, d), reschedule_by: user.id, reschedule_at: now,
       reschedule_validated_by: user.id, reschedule_validated_at: now, reschedule_declined_at: null,
       delivery_notes: [overrideNote, reason].filter(Boolean).join(' | '),
     }).eq('id', deliveryId)
@@ -426,7 +453,6 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
     const floor = await earliestPostponeDay(db)
     if (outcome.date < floor) { liftedTo = floor; outcome = { ...outcome, date: floor } }
     const typedNote = withoutItemChange(outcome.note)
-    const reason = `Postponed by ${who} after the round${typedNote ? ': ' + typedNote : ''}`
     // ANOTHER ITEM FOR THE NEW DAY (owner, 12 Nov). Read against the order as it stands on this round.
     let change: { productId: string | null; product: string; listName: string; qty: number; amount: number; was: { product: string; qty: number; amount: number }; stockMoves: boolean } | null = null
     let handedBack = false
@@ -513,9 +539,12 @@ export async function recordRoundOutcome(deliveryId: string, outcome: RoundOutco
         }
       }
     }
-    const noteParts = [typedNote || null, movedRegion ? `Region changed ${movedRegion.from ?? '?'} -> ${movedRegion.to} by ${who}` : null, change ? itemChangeNote({ day: round, by: who, was: change.was, now: { qty: change.qty, product: change.product, amount: change.amount } }) : null].filter(Boolean)
+    const marker = movedRegion && !regionChangeTo(typedNote, movedRegion.to)
+      ? `Region changed ${movedRegion.from ?? '?'} -> ${movedRegion.to} by ${who}` : null
+    const reason = [`Postponed by ${who} after the round${typedNote ? ': ' + typedNote : ''}`, marker].filter(Boolean).join(' | ')
+    const noteParts = [typedNote || null, marker, change ? itemChangeNote({ day: round, by: who, was: change.was, now: { qty: change.qty, product: change.product, amount: change.amount } }) : null].filter(Boolean)
     const { error } = await db.from('deliveries').update({
-      ...base, rescheduled_to: outcome.date, reschedule_requested_to: null, reschedule_reason: reason, reschedule_by: user.id, reschedule_at: now,
+      ...base, rescheduled_to: outcome.date, reschedule_requested_to: null, reschedule_reason: movedRegion ? reason : keepRegionChange(reason, d), reschedule_by: user.id, reschedule_at: now,
       reschedule_validated_by: user.id, reschedule_validated_at: now, reschedule_declined_at: null,
       ...(noteParts.length ? { delivery_notes: noteParts.join(' | ') } : {}),
       ...regionPatch,

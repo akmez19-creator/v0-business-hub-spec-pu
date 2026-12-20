@@ -19,6 +19,7 @@ import { createAdminClient, createClient } from '@/lib/supabase/server'
 import { AI_AGENT_EMAIL } from '@/lib/inbox-ai-agent/contract'
 import { exactSalesProducts, namedSalesProducts, resolveSalesAdProduct, resolveSalesRequest, salesOfferLabels, standalonePriceProduct, type SalesScope } from '@/lib/inbox-ai-agent/sales-policy'
 import { ambiguousLocalityIn, broadTownAsk, matchAddress, matchLocality, normaliseLocality, workingHoursLocality } from '@/lib/inbox/locality-match'
+import { mayReuseDeliveryAddress } from '@/lib/inbox/address-history'
 import { addressConversation, areaQuestion, explicitDestination, includeDeliveryArea, reviewAddress, type AddressReview } from '@/lib/inbox/address-review'
 import { hasAddressSignal, resolveLocality, resolveLocalityWithModel, type LocalityHint } from '@/lib/inbox/locality-resolve'
 import { customerOnFile } from '@/lib/inbox/customer-on-file'
@@ -271,7 +272,7 @@ export async function POST(request: Request) {
       supabase.from('product_aliases').select('alias_name, product_id, source'),
       // What addresses taught us: phrases the team set and every locality a
       // rider corrected on a booked order (see lib/inbox/locality-resolve.ts).
-      supabase.from('locality_hints').select('id, phrase, locality, wrong_locality, source, hits').order('hits', { ascending: false }).limit(2000),
+      supabase.from('locality_hints').select('id, phrase, locality, wrong_locality, source, delivery_id, hits').order('hits', { ascending: false }).limit(2000),
     ])
 
     if (settingsError) {
@@ -673,7 +674,9 @@ export async function POST(request: Request) {
     const resolved =
       pinCheck || openOrders.some((o) => o.locality) || namedLocality || ambiguousPlace?.name === 'Bois Cheri' || !hasAddressSignal(addressText)
         ? null
-        : await resolveLocality(addressText, localityRows, (hintRows ?? []) as LocalityHint[])
+        : await resolveLocality(addressText, localityRows, (hintRows ?? []) as LocalityHint[], {
+            checkCorrection: hint => mayReuseDeliveryAddress(createAdminClient(), hint.delivery_id, hint.locality),
+          })
     const resolvedLocality = resolved?.locality && resolved.confidence === 'high' ? matchLocality(resolved.locality, localityRows, (l) => l.name, { allowAmbiguous: true })?.row ?? null : null
     const unsureOptions = resolved && !resolvedLocality ? Array.from(new Set([...(resolved.locality ? [resolved.locality] : []), ...resolved.alternatives])).slice(0, 3) : []
     if (resolved) console.info('[ai-assist] locality resolved', { source: resolved.source, confidence: resolved.confidence, candidate: resolvedLocality?.name ?? null })

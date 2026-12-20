@@ -1,5 +1,5 @@
 import type { CustomerLanguage } from './customer-language'
-import { CONTAINER_TOWNS, localityEvidence, matchAddress, normaliseLocality } from './locality-match'
+import { CONTAINER_TOWNS, LOCALITY_SHORTHAND, localityEvidence, matchAddress, normaliseLocality } from './locality-match'
 import { writtenInFull } from './locality-crosscheck'
 import type { LocalityResolution, LocalityRow } from './locality-resolve'
 
@@ -65,6 +65,22 @@ function destinationChoice(texts: readonly string[], rows: readonly LocalityRow[
   return []
 }
 
+/** A refusal to deliver stands on its own. Otherwise the negation must
+ * introduce a place, not an unrelated colour, payment or timing preference. */
+function declinesDestination(text: string, rows: readonly LocalityRow[]): boolean {
+  const line = norm(text)
+  if (/\b(?:(?:not|don t|dont|never) deliver|ne pas livrer|pa livre)\b(?! (?:before|after|until) (?:\d+|noon|midday)\b)/.test(line)) return true
+  if (/\b(?:not|don t|dont|never|no) (?:delivery|send)(?: it)?(?:$| (?:to|at|in) )/.test(line)) return true
+  if (/\bnot (?:at|to) (?:my |the )?(?:home|house|office|work|place|address)\b/.test(line)) return true
+  const denial = /\b(?:not(?: (?:live|living|work|working|stay|staying|based|located))?(?: (?:at|in|to|from|near|for))?|pas(?: (?:a|au|dans|chez))?|pa (?:kot|dan)) /g
+  for (const match of line.matchAll(denial)) {
+    const rest = line.slice(match.index + match[0].length) + ' '
+    const first = (place: string) => rest.startsWith(place + ' ')
+    if (rows.some(r => first(norm(r.name))) || Object.keys(LOCALITY_SHORTHAND).some(first)) return true
+  }
+  return false
+}
+
 export function explicitDestination(texts: readonly string[], rows: readonly LocalityRow[]): string | null {
   for (const text of [...texts].reverse()) {
     const line = norm(text)
@@ -104,7 +120,7 @@ export async function reviewAddress(input: AddressInput, consult: () => Promise<
   const addressed = named && writtenInFull(texts, named, { genericShorthand: false })
   const options = distinct([named, proposed, known, qualified])
   const latestPlace = [...texts].reverse().find(t => exact(t, rows))
-  if (!directed && latestPlace && /\b(?:do not deliver|don t deliver|dont deliver|not (?:at |in )?|ne pas livrer|pa livre|pas a|pa kot)\b/.test(norm(latestPlace))) {
+  if (!directed && latestPlace && declinesDestination(latestPlace, rows)) {
     return hold('Delivery to the named place may have been declined.')
   }
   if (hours && directed && hours !== directed) return hold('Daytime and delivery instructions differ.', [directed, hours])

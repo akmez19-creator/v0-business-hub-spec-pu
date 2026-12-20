@@ -1,7 +1,7 @@
 /** Pure specialist and hint checks. No database, provider or real customer data. */
 import assert from 'node:assert/strict'
 import {
-  addressForResolver, applyLocalityHints, hasAddressSignal, namedInText, validateLocalityAnswer,
+  addressForResolver, applyLocalityHints, hasAddressSignal, namedInText, resolveLocality, validateLocalityAnswer,
   type LocalityHint,
 } from '../lib/inbox/locality-resolve'
 
@@ -61,4 +61,18 @@ const clean = addressForResolver('old message ' + 'x'.repeat(1200) + '\n+230 500
 assert.ok(clean.length <= 1000)
 assert.doesNotMatch(clean, /old message|230|5000|1234|3456|https|www\.|example|goo\.gl/)
 assert.ok(clean.endsWith('Deliver to Chateaux neuf bbassin'))
-console.log('Offline locality resolver, correction, ambiguity and privacy checks passed.')
+async function checkSource() {
+  const text = 'Orchid Garden'
+  assert.equal(hasAddressSignal(text), false) // no provider call on fallback
+  const saved = { ...correction, id: 'hint', delivery_id: 'drop' }
+  let reads = 0
+  const checkCorrection = async (hint: LocalityHint) => { reads++; return hint.delivery_id === 'drop' }
+  assert.equal((await resolveLocality(text, rows, [saved], { checkCorrection })).locality, 'Phoenix')
+  assert.equal((await resolveLocality(text, rows, [saved], { checkCorrection: async () => false })).locality, null)
+  assert.equal((await resolveLocality(text, rows, [saved], { checkCorrection: async () => { throw Error('offline') } })).locality, null)
+  assert.equal((await resolveLocality(text, rows, [{ ...saved, delivery_id: null }], { checkCorrection })).locality, null)
+  assert.equal((await resolveLocality(text, rows, [{ ...saved, source: 'manual', phrase: text }], { checkCorrection })).locality, 'Phoenix')
+  assert.equal(reads, 1)
+  console.log('Offline locality resolver, correction, ambiguity and privacy checks passed.')
+}
+checkSource().catch(error => { console.error(error); process.exitCode = 1 })
