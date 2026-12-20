@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { readCampaignLinks } from '@/lib/ads/campaign-links'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 
 // Pulls ALL existing Facebook ad posts (creative text) from the cached
@@ -33,9 +34,9 @@ export async function GET() {
     }
 
     const admin = createAdminClient()
-    const [{ data: cache }, { data: links }, { data: products }, { data: imported }] = await Promise.all([
+    const [{ data: cache }, links, { data: products }, { data: imported }] = await Promise.all([
       admin.from('ads_cache').select('campaigns').eq('cache_key', 'today_spend').single(),
-      admin.from('campaign_product_links').select('campaign_id, product_id'),
+      readCampaignLinks(admin),
       admin.from('products').select('id, name'),
       // Already-imported FB posts (tracked via source ad id in post_type suffix-free content)
       admin.from('product_posts').select('content').eq('post_type', 'fb_imported'),
@@ -43,7 +44,7 @@ export async function GET() {
 
     const campaigns = (cache?.campaigns ?? []) as CachedCampaign[]
     const productById = new Map((products ?? []).map((p) => [p.id, p.name]))
-    const productByCampaign = new Map((links ?? []).map((l) => [l.campaign_id, l.product_id]))
+    const productByCampaign = new Map(links.map((l) => [l.campaign_id, l.product_id]))
     const importedAdIds = new Set(
       (imported ?? []).map((r) => (r.content as { sourceAdId?: string })?.sourceAdId).filter(Boolean),
     )

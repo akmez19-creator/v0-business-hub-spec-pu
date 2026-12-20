@@ -26,6 +26,7 @@ import { AdAttributionPanel } from '@/components/ads/ad-attribution-panel'
 import { AdvertisedPriceList, type AdvertisedProduct } from '@/components/ads/advertised-price-list'
 import { costPerResultRs, RESULT_LABEL, type ResultKind } from '@/lib/ads-conversions'
 import { USD_TO_RS } from '@/lib/ads/currency'
+import { readCampaignLinks, saveCampaignLink, type CampaignLinks } from '@/lib/ads/campaign-links-client'
 import { type TvPeriod, type EntryWindow, periodFacebookRange, periodWindow, mruToday } from '@/lib/ads/tv-period'
 import { Tv } from 'lucide-react'
 import {
@@ -137,13 +138,7 @@ interface Product {
   is_active?: boolean | null
 }
 
-interface CampaignProductLink {
-  campaign_id: string
-  campaign_name: string
-  product_id: string | null
-  account_id: string
-  products?: Product
-}
+const EMPTY_LINKS: CampaignLinks = {}
 
 type DatePreset = 'today' | 'yesterday' | 'last_7d' | 'last_14d' | 'last_30d' | 'this_month' | 'last_month' | 'lifetime' | 'custom'
 
@@ -184,7 +179,14 @@ function AdsManagerContent() {
   
   // Product linking state
   const [products, setProducts] = useState<Product[]>([])
-  const [campaignLinks, setCampaignLinks] = useState<Record<string, CampaignProductLink>>({})
+  // null means the initial lookup has not succeeded. An empty result is valid.
+  const [loadedLinks, setLoadedLinks] = useState<CampaignLinks | null>(null)
+  const campaignLinks = loadedLinks ?? EMPTY_LINKS
+  const [linkReadFailed, setLinkReadFailed] = useState(false)
+  const [refreshingLinks, setRefreshingLinks] = useState(false)
+  const linkRequest = useRef(0)
+  const writingLink = useRef(false)
+  const [linkError, setLinkError] = useState<string | null>(null)
   // Per-product client counts (for cost-per-client / CAC), keyed by product name
   const [productClientStats, setProductClientStats] = useState<Record<string, { clientCount: number; deliveredClientCount: number; orderCount: number }>>({})
   // Per-page attribution: which page (deliveries.medium) each client came from.
@@ -196,7 +198,6 @@ function AdsManagerContent() {
   const [activities, setActivities] = useState<AdActivity[]>([])
   const [lastEditByObject, setLastEditByObject] = useState<Record<string, AdActivity>>({})
   const [showEditsPanel, setShowEditsPanel] = useState(false)
-  const [linkDialogOpen, setLinkDialogOpen] = useState(false)
   const [selectedCampaign, setSelectedCampaign] = useState<Campaign | null>(null)
   const [linkingProduct, setLinkingProduct] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -218,8 +219,6 @@ function AdsManagerContent() {
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date())
   const [countdown, setCountdown] = useState(15 * 60) // 15 minutes in seconds
   const AUTO_REFRESH_INTERVAL = 15 * 60 // 15 minutes in seconds
-  // Latest client-stats refresher, callable from the []-deps interval
-  const refreshClientStatsRef = useRef<(() => void) | null>(null)
   const clientStatsSeqRef = useRef(0)
   
   // Keep the TV shortcut, reloads and browser history in sync with this view.
@@ -472,30 +471,41 @@ function AdsManagerContent() {
     )
   }
 
-  // Initial load - use cached API for instant data
+  const fetchCampaignLinks = useCallback(async () => {
+    if (writingLink.current) return
+    const request = ++linkRequest.current
+    setRefreshingLinks(true)
+    try {
+      const links = await readCampaignLinks()
+      if (request !== linkRequest.current) return
+      setLoadedLinks(links)
+      setLinkReadFailed(false)
+    } catch {
+      // Preserve the last complete map. A failed read is never an unlink.
+      if (request === linkRequest.current) setLinkReadFailed(true)
+    } finally {
+      if (request === linkRequest.current) setRefreshingLinks(false)
+    }
+  }, [])
+
   useEffect(() => {
-    fetchCachedData()
     fetchProducts()
     fetchCampaignLinks()
-  }, [])
-  
-  // Countdown timer that syncs with server cache
+  }, [fetchCampaignLinks])
+
+  // Keep requests outside the state updater. React can replay that updater.
   useEffect(() => {
-    const countdownTimer = setInterval(() => {
-      setCountdown(prev => {
-        if (prev <= 1) {
-          // Auto-refresh when countdown hits 0: fresh ad spend AND fresh
-          // client counts (via ref so we never use a stale product list)
-          fetchCachedData(true)
-          refreshClientStatsRef.current?.()
-          return AUTO_REFRESH_INTERVAL
-        }
-        return prev - 1
-      })
-    }, 1000)
-    
-    return () => clearInterval(countdownTimer)
+    const timer = setInterval(() => setCountdown(prev => Math.max(0, prev - 1)), 1000)
+    return () => clearInterval(timer)
   }, [])
+
+  useEffect(() => {
+    if (countdown !== 0) return
+    setCountdown(AUTO_REFRESH_INTERVAL)
+    handleManualRefresh()
+    // The countdown reaching zero is the only automatic refresh trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [countdown])
 
   // When filters change (not today's spend mode), fetch fresh data.
   // For a custom range, wait until BOTH ends are picked — otherwise the fetch
@@ -574,26 +584,12 @@ function AdsManagerContent() {
     [adIdsByProduct],
   )
 
-  // Re-pull today's client counts for all linked products. Used by the
-  // campaignLinks effect below AND by every refresh (manual + auto) so the
-  // Cl column moves in lockstep with fresh ad spend as agents log entries.
-  const refreshClientStats = () => {
-    const names = Array.from(
-      new Set(
-        Object.values(campaignLinks)
-          .map((l) => l.products?.name)
-          .filter((n): n is string => !!n)
-      )
-    )
-    fetchProductClientStats(names, adIdsByProduct)
-  }
-  // Keep a ref to the latest version for the []-deps auto-refresh interval
-  refreshClientStatsRef.current = refreshClientStats
-
-  // Refresh per-product client counts whenever the set of linked products,
-  // the ads behind them, or the period on screen changes
+  // A successful refresh always supplies a new link map. Use it to refresh
+  // attribution even if the underlying ad IDs stayed the same.
   useEffect(() => {
-    refreshClientStats()
+    const names = Array.from(new Set(Object.values(campaignLinks)
+      .map(link => link.products?.name).filter((name): name is string => !!name)))
+    fetchProductClientStats(names, adIdsByProduct)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [campaignLinks, adIdsKey, entryWindowKey])
 
@@ -728,21 +724,9 @@ function AdsManagerContent() {
     }
   }
   
-  async function fetchCampaignLinks() {
-    try {
-      const res = await fetch('/api/campaign-links')
-      const data = await res.json()
-      const linksMap: Record<string, CampaignProductLink> = {}
-      for (const link of (data.data || [])) {
-        linksMap[link.campaign_id] = link
-      }
-      setCampaignLinks(linksMap)
-    } catch {
-      console.error('Failed to fetch campaign links')
-    }
-  }
-  
   async function fetchProductClientStats(names: string[], adIds: Record<string, string[]> = {}) {
+    // Invalidate in-flight counts even when the last product was unlinked.
+    const seq = ++clientStatsSeqRef.current
     if (names.length === 0) {
       setProductClientStats({})
       setProductPages({})
@@ -752,7 +736,6 @@ function AdsManagerContent() {
     // On first load the links land before the campaigns, so two requests go
     // out back to back (without, then with the ad ids). Only the newest one
     // may write, or the ad-less answer can overwrite the right one.
-    const seq = ++clientStatsSeqRef.current
     try {
       // Cl counts = clients ENTERED (Mauritius time) in the same window as the
       // spend on screen - today by default. The Riders panel intentionally
@@ -793,49 +776,32 @@ function AdsManagerContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accounts, lastRefresh])
 
-  async function linkProductToCampaign(productId: string | null) {
-    if (!selectedCampaign) return
-    
+  function openProductPicker(campaign: Campaign) {
+    setLinkError(null)
+    setSelectedCampaign(campaign)
+  }
+
+  async function linkProductToCampaign(campaign: Campaign, productId: string | null) {
+    if (writingLink.current) return
+    // A refresh can discover another operator's link while the picker is open.
+    if (productId !== null && campaignLinks[campaign.id]?.product_id) {
+      setLinkError('This campaign is already linked. Close the picker to check the current product.')
+      return
+    }
+    writingLink.current = true
     setLinkingProduct(true)
+    setLinkError(null)
     try {
-      await fetch('/api/campaign-links', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          campaign_id: selectedCampaign.id,
-          campaign_name: selectedCampaign.name,
-          product_id: productId,
-          account_id: selectedCampaign.accountId
-        })
-      })
-      
-      // Update local state
-      if (productId) {
-        const product = products.find(p => p.id === productId)
-        setCampaignLinks(prev => ({
-          ...prev,
-          [selectedCampaign.id]: {
-            campaign_id: selectedCampaign.id,
-            campaign_name: selectedCampaign.name,
-            product_id: productId,
-            account_id: selectedCampaign.accountId || '',
-            products: product
-          }
-        }))
-      } else {
-        // Remove link
-        setCampaignLinks(prev => {
-          const newLinks = { ...prev }
-          delete newLinks[selectedCampaign.id]
-          return newLinks
-        })
-      }
-      
-      setLinkDialogOpen(false)
+      const saved = await saveCampaignLink(campaign, productId)
+      // A read that began before this save must never undo it on screen.
+      ++linkRequest.current
+      setRefreshingLinks(false)
+      setLoadedLinks(prev => ({ ...prev, [campaign.id]: saved }))
       setSelectedCampaign(null)
     } catch {
-      console.error('Failed to link product')
+      setLinkError(`Could not confirm the change for ${campaign.name}. Refresh to check the saved link.`)
     } finally {
+      writingLink.current = false
       setLinkingProduct(false)
     }
   }
@@ -1012,13 +978,14 @@ function AdsManagerContent() {
   // Group campaigns by their linked product (a product may have multiple campaigns)
   const UNLINKED_KEY = '__unlinked__'
   const productGroupsMap = filteredCampaigns.reduce((acc, campaign) => {
-    const product = campaignLinks[campaign.id]?.products
-    const key = product?.id || UNLINKED_KEY
+    const link = campaignLinks[campaign.id]
+    const product = link?.products
+    const key = link?.product_id || UNLINKED_KEY
     if (!acc[key]) {
       acc[key] = {
         key,
-        productId: product?.id || null,
-        productName: product?.name || 'Unlinked Campaigns',
+        productId: link?.product_id ?? null,
+        productName: product?.name || (link?.product_id ? 'Linked product unavailable' : 'Unlinked Campaigns'),
         productPrice: product?.price,
         productImage: product?.image_url || null,
         // Clients are counted by the product's ad ids, then by matching this
@@ -1365,20 +1332,21 @@ function AdsManagerContent() {
     return format(date, 'HH:mm:ss')
   }
   
-  // Manual refresh handler: fresh ad spend + fresh client entry counts
-  // together, so the Cl column reflects what agents just logged
-  const handleManualRefresh = () => {
-    refreshClientStats()
+  // Refresh the links together with spend for the period on screen.
+  function handleManualRefresh() {
+    fetchCampaignLinks()
     if (showTodayOnly) {
       fetchCachedData(true) // Force refresh from Facebook
     } else {
+      if (datePreset === 'custom' && !(dateRange?.from && dateRange?.to)) return
       fetchCampaignsData(true) // Bypass the historical cache for a fresh pull
       setLastRefresh(new Date())
       setCountdown(AUTO_REFRESH_INTERVAL)
     }
   }
 
-  if (loading) {
+  const refreshing = loadingCampaigns || refreshingLinks
+  if (loading || (loadedLinks === null && !linkReadFailed)) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -1386,20 +1354,31 @@ function AdsManagerContent() {
     )
   }
 
-  if (error) {
+  if (error || loadedLinks === null) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px] gap-4 p-6">
         <div className="w-16 h-16 rounded-full bg-red-500/10 flex items-center justify-center">
           <Megaphone className="w-8 h-8 text-red-500" />
         </div>
-        <p className="text-lg text-red-500 text-center">{error}</p>
-        <Button onClick={() => fetchCachedData(true)} variant="outline">
+        <p role="alert" className="text-lg text-red-500 text-center">{error || 'Could not load campaign links. Retry to see product groups.'}</p>
+        <Button onClick={() => {
+          fetchCampaignLinks()
+          if (error) fetchCachedData(true)
+        }} disabled={refreshing} variant="outline">
           <RefreshCw className="w-4 h-4 mr-2" />
           Retry
         </Button>
       </div>
     )
   }
+
+  const linksWarning = linkReadFailed && (
+    <div role="alert" className="flex items-center justify-center gap-3 rounded-lg border border-amber-500/40 bg-background px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
+      <AlertTriangle className="size-4 shrink-0" />
+      <span>Campaign links could not refresh. Showing the last saved list.</span>
+      <Button size="sm" variant="outline" disabled={refreshingLinks || linkingProduct} onClick={fetchCampaignLinks}>Retry</Button>
+    </div>
+  )
 
   if (tvMode) {
     // Today shows every ACTIVE campaign (a fresh one has Rs 0 and still needs
@@ -1413,42 +1392,52 @@ function AdsManagerContent() {
       ? filteredCampaigns.length
       : wallGroups.reduce((n, g) => n + g.campaigns.filter((c) => parseFloat(c.spend || '0') > 0).length, 0)
     return (
-      <TvDashboard
-        groups={wallGroups}
-        campaignCount={wallCampaignCount}
-        totalSpend={totalSpend}
-        activeCampaigns={activeCampaigns}
-        campaignsWithSpendCount={campaignsWithSpendCount}
-        totalBalanceOwed={totalBalanceOwed}
-          riders={tvRiders}
-          ridersTodayTotal={tvRidersTodayTotal}
-          ridersBatchDate={tvRidersBatchDate}
-          onRidersDateChange={setTvRidersDate}
-          unassignedLocalities={tvUnassignedLocalities}
-        pageStats={pageStats}
-        activities={activities}
-        adRevenue={adRevenue}
-        adRevenueLeftover={adRevenueLeftover}
-        attributionGaps={attributionGaps}
-        attributionTotals={attributionTotals}
-        showTodayOnly={showTodayOnly}
-        period={tvPeriod}
-        onPeriodChange={setTvPeriod}
-        countdown={countdown}
-        lastRefresh={lastRefresh}
-        formatSpend={formatSpend}
-        formatUsd={formatUsd}
-        formatCountdown={formatCountdown}
-        formatLastRefresh={formatLastRefresh}
-        onRefresh={handleManualRefresh}
-        refreshing={loadingCampaigns}
-        onExit={() => setTvMode(false)}
-      />
+      <>
+        {linksWarning && <div className="fixed inset-x-4 bottom-3 z-[60]">{linksWarning}</div>}
+        <TvDashboard
+          groups={wallGroups}
+          campaignCount={wallCampaignCount}
+          totalSpend={totalSpend}
+          activeCampaigns={activeCampaigns}
+          campaignsWithSpendCount={campaignsWithSpendCount}
+          totalBalanceOwed={totalBalanceOwed}
+            riders={tvRiders}
+            ridersTodayTotal={tvRidersTodayTotal}
+            ridersBatchDate={tvRidersBatchDate}
+            onRidersDateChange={setTvRidersDate}
+            unassignedLocalities={tvUnassignedLocalities}
+          pageStats={pageStats}
+          activities={activities}
+          adRevenue={adRevenue}
+          adRevenueLeftover={adRevenueLeftover}
+          attributionGaps={attributionGaps}
+          attributionTotals={attributionTotals}
+          showTodayOnly={showTodayOnly}
+          period={tvPeriod}
+          onPeriodChange={setTvPeriod}
+          countdown={countdown}
+          lastRefresh={lastRefresh}
+          formatSpend={formatSpend}
+          formatUsd={formatUsd}
+          formatCountdown={formatCountdown}
+          formatLastRefresh={formatLastRefresh}
+          onRefresh={handleManualRefresh}
+          refreshing={refreshing}
+          onExit={() => setTvMode(false)}
+        />
+      </>
     )
   }
 
   return (
     <div className="space-y-6 p-6">
+      {linksWarning}
+      {linkError && !selectedCampaign && (
+        <div role="alert" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-xl items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-background p-3 text-sm text-destructive shadow-lg">
+          {linkError}
+          <Button variant="outline" size="sm" onClick={() => setLinkError(null)}>Dismiss</Button>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col gap-4">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -1457,8 +1446,8 @@ function AdsManagerContent() {
             <p className="text-muted-foreground">Campaign spend overview</p>
           </div>
           <div className="flex flex-col items-end gap-1">
-            <Button variant="outline" size="sm" onClick={handleManualRefresh} disabled={loadingCampaigns}>
-              <RefreshCw className={`w-4 h-4 mr-2 ${loadingCampaigns ? 'animate-spin' : ''}`} />
+            <Button variant="outline" size="sm" onClick={handleManualRefresh} disabled={refreshing}>
+              <RefreshCw className={`w-4 h-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
               Refresh
             </Button>
             <div className="text-xs text-muted-foreground flex items-center gap-2">
@@ -2047,10 +2036,8 @@ function AdsManagerContent() {
                                     variant="ghost"
                                     size="sm"
                                     className="h-7 px-2 text-xs text-muted-foreground hover:text-primary shrink-0"
-                                    onClick={() => {
-                                      setSelectedCampaign(campaign)
-                                      setLinkDialogOpen(true)
-                                    }}
+                                    disabled={linkingProduct}
+                                    onClick={() => openProductPicker(campaign)}
                                   >
                                     <Link2 className="w-3 h-3 mr-1" />
                                     Link
@@ -2061,10 +2048,9 @@ function AdsManagerContent() {
                                     size="sm"
                                     className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive shrink-0 opacity-0 group-hover:opacity-100 transition-opacity"
                                     title="Unlink product"
-                                    onClick={() => {
-                                      setSelectedCampaign(campaign)
-                                      linkProductToCampaign(null)
-                                    }}
+                                    aria-label={`Unlink product from ${campaign.name}`}
+                                    disabled={linkingProduct}
+                                    onClick={() => linkProductToCampaign(campaign, null)}
                                   >
                                     <X className="w-3 h-3" />
                                   </Button>
@@ -2118,20 +2104,19 @@ function AdsManagerContent() {
                       </TableCell>
                     )}
                     <TableCell>
-                      {campaignLinks[campaign.id]?.products ? (
+                      {campaignLinks[campaign.id]?.product_id ? (
                         <div className="flex items-center gap-2">
                           <Badge variant="outline" className="bg-primary/5 text-primary border-primary/20 font-normal">
                             <Package className="w-3 h-3 mr-1" />
-                            {campaignLinks[campaign.id].products?.name}
+                            {campaignLinks[campaign.id].products?.name ?? 'Linked product unavailable'}
                           </Badge>
                           <Button
                             variant="ghost"
                             size="sm"
                             className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive"
-                            onClick={() => {
-                              setSelectedCampaign(campaign)
-                              linkProductToCampaign(null)
-                            }}
+                            aria-label={`Unlink product from ${campaign.name}`}
+                            disabled={linkingProduct}
+                            onClick={() => linkProductToCampaign(campaign, null)}
                           >
                             <X className="w-3 h-3" />
                           </Button>
@@ -2141,10 +2126,8 @@ function AdsManagerContent() {
                           variant="ghost"
                           size="sm"
                           className="h-7 px-2 text-xs text-muted-foreground hover:text-primary"
-                          onClick={() => {
-                            setSelectedCampaign(campaign)
-                            setLinkDialogOpen(true)
-                          }}
+                          disabled={linkingProduct}
+                          onClick={() => openProductPicker(campaign)}
                         >
                           <Link2 className="w-3 h-3 mr-1" />
                           Link Product
@@ -2197,7 +2180,12 @@ function AdsManagerContent() {
       {extender.dialog}
       
       {/* Link Product Dialog */}
-      <Dialog open={linkDialogOpen} onOpenChange={setLinkDialogOpen}>
+      <Dialog open={!!selectedCampaign} onOpenChange={open => {
+        if (!open && !writingLink.current) {
+          setSelectedCampaign(null)
+          setLinkError(null)
+        }
+      }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Link Product to Campaign</DialogTitle>
@@ -2206,6 +2194,7 @@ function AdsManagerContent() {
             <div className="text-sm text-muted-foreground">
               Campaign: <span className="font-medium text-foreground">{selectedCampaign?.name}</span>
             </div>
+            {linkError && <p role="alert" className="text-sm text-destructive">{linkError}</p>}
             <Command className="border rounded-lg">
               <CommandInput placeholder="Search products..." />
               <CommandList className="max-h-[300px]">
@@ -2215,7 +2204,8 @@ function AdsManagerContent() {
                     <CommandItem
                       key={product.id}
                       value={product.name}
-                      onSelect={() => linkProductToCampaign(product.id)}
+                      disabled={linkingProduct}
+                      onSelect={() => selectedCampaign && linkProductToCampaign(selectedCampaign, product.id)}
                       className="cursor-pointer"
                     >
                       <div className="flex items-center justify-between w-full">

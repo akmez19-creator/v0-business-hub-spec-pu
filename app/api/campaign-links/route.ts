@@ -1,60 +1,45 @@
 import { createClient } from '@/lib/supabase/server'
+import { CAMPAIGN_LINK_FIELDS, readCampaignLinks, withCampaignProduct } from '@/lib/ads/campaign-links'
 import { NextResponse } from 'next/server'
 
 export async function GET() {
   const supabase = await createClient()
-  
-  // Get all campaign-product links with product info
-  const { data, error } = await supabase
-    .from('campaign_product_links')
-    .select(`
-      *,
-      products (
-        id,
-        name,
-        price,
-        quantity,
-        image_url,
-        is_active
-      )
-    `)
-  
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  try {
+    const links = await readCampaignLinks(supabase, 'dashboard')
+    return NextResponse.json({ data: links.map(withCampaignProduct) })
+  } catch {
+    return NextResponse.json({ error: 'Could not load all campaign links. Please retry.' }, { status: 500 })
   }
-  
-  return NextResponse.json({ data })
 }
 
 export async function POST(request: Request) {
   const supabase = await createClient()
-  const body = await request.json()
-  
-  const { campaign_id, campaign_name, product_id, account_id } = body
-  
-  if (!campaign_id) {
-    return NextResponse.json({ error: 'Campaign ID is required' }, { status: 400 })
+  const body = await request.json().catch(() => null)
+  const campaignId = typeof body?.campaign_id === 'string' ? body.campaign_id.trim() : ''
+  if (!campaignId) return NextResponse.json({ error: 'Campaign ID is required' }, { status: 400 })
+
+  // Only an explicit null is an unlink. An omitted or blank ID must not clear an existing link.
+  if (body.product_id !== null && (typeof body.product_id !== 'string' || !body.product_id.trim())) {
+    return NextResponse.json({ error: 'Choose a product or explicitly unlink the campaign.' }, { status: 400 })
   }
-  
-  // Upsert the link (update if exists, insert if not)
+  const productId = body.product_id === null ? null : body.product_id.trim()
   const { data, error } = await supabase
     .from('campaign_product_links')
     .upsert({
-      campaign_id,
-      campaign_name,
-      product_id: product_id || null,
-      account_id,
-      updated_at: new Date().toISOString()
-    }, {
-      onConflict: 'campaign_id'
-    })
-    .select()
-  
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+      campaign_id: campaignId,
+      campaign_name: body.campaign_name,
+      product_id: productId,
+      account_id: body.account_id,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'campaign_id' })
+    .select(CAMPAIGN_LINK_FIELDS)
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  const saved = data?.length === 1 ? withCampaignProduct(data[0]) : null
+  if (!saved || saved.campaign_id !== campaignId || saved.product_id !== productId || (saved.products?.id ?? null) !== productId) {
+    return NextResponse.json({ error: 'Could not confirm the saved campaign link. Refresh and check it before retrying.' }, { status: 500 })
   }
-  
-  return NextResponse.json({ data })
+  return NextResponse.json({ data: [saved] })
 }
 
 export async function DELETE(request: Request) {
