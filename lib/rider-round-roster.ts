@@ -1,6 +1,8 @@
 import 'server-only'
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { checkedDispatchRows } from './dispatch-address'
+import { muToday } from './business-date'
 import { ROUND_CALL_FIELDS } from './confirmation-calls'
 import { createAdminClient } from './supabase/server'
 import { canDispatchOrder, isOpenRoundOrder } from './stock/live-opening-rows'
@@ -36,12 +38,13 @@ export async function filterRiderRound<T extends ScopedDelivery>(orders: T[], da
     // Look up readiness only for orders already read through the caller's rider/contractor scope.
     for (let i = 0; i < candidates.length; i += 200) {
       const { data, error } = await db.from('deliveries')
-        .select(`id, rider_id, status, sales_type, no_stock, ${ROUND_CALL_FIELDS}`)
+        .select(`id, rider_id, status, sales_type, no_stock, locality, stock_out, delivery_verified_addresses(detail, locality, verified_at), ${ROUND_CALL_FIELDS}`)
         .eq('active_date', date)
         .in('id', candidates.slice(i, i + 200).map((order) => order.id))
       if (error) throw new Error('Could not verify which orders are ready for this delivery round.')
-      for (const order of data ?? []) {
-        if (order.rider_id && canDispatchOrder(order)) eligible.set(order.id, order.rider_id)
+      const ready = (data ?? []).filter(canDispatchOrder)
+      for (const order of date < muToday() ? ready : await checkedDispatchRows(db, ready, date)) {
+        if (order.rider_id) eligible.set(order.id, order.rider_id)
       }
     }
   }

@@ -179,6 +179,20 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
   'tribeca mall': 'tribecca mall',
   bb: 'beau bassin',
   'b bassin': 'beau bassin',
+  // "Bbassin" is an abbreviation. Do not let one-edit matching remove the
+  // initial B and route it to Bassin, a different place near Quatre Bornes.
+  bbassin: 'beau bassin',
+  bbasssin: 'beau bassin',
+  bbasin: 'beau bassin',
+  'b basin': 'beau bassin',
+  'b basssin': 'beau bassin',
+  'b bassinn': 'beau bassin',
+  beaubassin: 'beau bassin',
+  'beau basin': 'beau bassin',
+  'beau basssin': 'beau bassin',
+  grandbassin: 'grand bassin',
+  'grand basin': 'grand bassin',
+  'grand basssin': 'grand bassin',
   gb: 'grand bay',
   'g bay': 'grand bay',
   'grand baie': 'grand bay',
@@ -201,7 +215,14 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
   fs: 'forest side',
   'f side': 'forest side',
   'petit riviere': 'petite riviere',
-  pointe: 'pointe aux sables',
+  // "Pointe" starts several unrelated places. A partial name must not
+  // outrank the rest of the customer's words ("Pointe aux Pimeny").
+  'pointe aux piment': 'pointe aux piments',
+  'pointe aux pimeny': 'pointe aux piments',
+  'pointe o piment': 'pointe aux piments',
+  'pointe o piments': 'pointe aux piments',
+  'pointe aux sable': 'pointe aux sables',
+  'pointe aux canonniers': 'pointe aux cannoniers',
   // Jin Fei as customers type it (60 days: jinfei, jinfet, jin feui) - the typo pass is off for whole messages.
   jinfet: 'jin fei',
   'jin feui': 'jin fei',
@@ -225,6 +246,19 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
   'reunion vacoas': 'reunion',
   'riverside phoenix': 'phoenix',
   'riverside riviere du rempart': 'riverside',
+  'bois cheri sud': 'bois cheri south',
+  'bois cheri du sud': 'bois cheri south',
+  'bois cheri dans le sud': 'bois cheri south',
+  'bois cheri in the south': 'bois cheri south',
+  'bois cheri dan sid': 'bois cheri south',
+  'bois cheri de moka': 'bois cheri moka',
+  'bois cheri a moka': 'bois cheri moka',
+  'bois cheri dans moka': 'bois cheri moka',
+  'bois cheri dan moka': 'bois cheri moka',
+  'bois cheri in moka': 'bois cheri moka',
+  'moka bois cheri': 'bois cheri moka',
+  'sud bois cheri': 'bois cheri south',
+  'south bois cheri': 'bois cheri south',
 }
 
 /**
@@ -238,6 +272,10 @@ export const LOCALITY_SHORTHAND: Record<string, string> = {
  * the parcel to that area's row. Keys and `via` names are normalised.
  */
 export const AMBIGUOUS_LOCALITIES: Record<string, { options: string[]; via: Record<string, string> }> = {
+  'bois cheri': {
+    options: ['Bois Cheri Moka', 'Bois Cheri South'],
+    via: { moka: 'bois cheri moka', sud: 'bois cheri south', south: 'bois cheri south' },
+  },
   reunion: {
     options: ['Reunion Maurel (Petit Raffray)', 'Reunion Vacoas'],
     via: { vacoas: 'reunion', 'petit raffray': 'petit raffray', 'trois bras': 'petit raffray', 'belle vue maurel': 'petit raffray' },
@@ -246,6 +284,107 @@ export const AMBIGUOUS_LOCALITIES: Record<string, { options: string[]; via: Reco
     options: ['Riverside (Riviere du Rempart)', 'Riverside Phoenix', 'Riverside Lane, Pamplemousses'],
     via: { 'riviere du rempart': 'riverside', phoenix: 'phoenix', pamplemousses: 'pamplemousses' },
   },
+}
+
+/** A customer's own words about easily confused localities. No catalogue,
+ * past order, model or approximate geographic inference is used here. */
+export type LocalityEvidence = {
+  family: 'bassin' | 'bois-cheri' | 'pointe'
+  locality: string | null
+  options: string[]
+}
+
+const COLLISION_GROUPS: Record<LocalityEvidence['family'], string[]> = {
+  bassin: ['Beau Bassin', 'Bassin', 'Grand Bassin'],
+  'bois-cheri': AMBIGUOUS_LOCALITIES['bois cheri'].options,
+  pointe: ['Pointe Aux Piments', 'Pointe Aux Sables', 'Pointe Aux Cannoniers', 'Pointe Aux Biches'],
+}
+
+const collisionNames = new Map<string, Pick<LocalityEvidence, 'family' | 'locality'>>()
+for (const family of Object.keys(COLLISION_GROUPS) as LocalityEvidence['family'][]) {
+  for (const locality of COLLISION_GROUPS[family]) collisionNames.set(normaliseLocality(locality), { family, locality })
+}
+for (const [short, full] of Object.entries(LOCALITY_SHORTHAND)) {
+  const place = collisionNames.get(full)
+  if (place) collisionNames.set(short, place)
+}
+collisionNames.set('bois cheri', { family: 'bois-cheri', locality: null })
+const longestCollision = Math.max(...Array.from(collisionNames.keys(), (key) => key.split(' ').length))
+const collisionWords = new Set(Array.from(collisionNames.keys(), (key) => key.split(' ')[0]))
+
+// Use the same convention for French and English street names in the raw
+// evidence guard and the address matcher, including names with several words.
+function roadOwners(tokens: string[], stIsStreet: (i: number) => boolean) {
+  const streetBy = tokens.map(() => -1)
+  tokens.forEach((t, i) => {
+    const prev = i > 0 ? tokens[i - 1] : null
+    const prevIsName = prev !== null && prev.length > 1 && !FILLER.has(prev) && !/^\d/.test(prev)
+    if (ROAD_AFTER_NAME.has(t) || (ROAD_EITHER_SIDE.has(t) && prevIsName) || (t === 'st' && prevIsName && stIsStreet(i))) {
+      if (prev !== null) streetBy[i - 1] = i
+    } else if (ROAD_BEFORE_NAME.has(t) || ROAD_EITHER_SIDE.has(t)) {
+      let j = i + 1
+      while (j < tokens.length && ARTICLES.has(tokens[j])) j++
+      if (j < tokens.length) streetBy[j] = i
+    }
+  })
+  return streetBy
+}
+
+/**
+ * Read the longest complete phrase first. "Beau Bassin" never supplies
+ * evidence for "Bassin", including when it is a street. Explicit alternatives
+ * stay unresolved; a subsequent standalone answer can settle the question.
+ */
+export function localityEvidence(text: string | null | undefined): LocalityEvidence | null {
+  const tokens = normaliseLocality(text ?? '').split(' ')
+  if (!tokens.some((word) => collisionWords.has(word))) return null
+  const streetBy = roadOwners(tokens, (i) => !tokens[i + 1] || FILLER.has(tokens[i + 1]) || /^\d/.test(tokens[i + 1]) || CONTAINER_TOWNS.has(tokens.slice(i + 1, i + 3).join(' ')))
+  let evidence: LocalityEvidence | null = null
+  for (let i = 0; i < tokens.length; i++) {
+    if (!collisionWords.has(tokens[i])) continue
+    for (let k = Math.min(longestCollision, tokens.length - i); k > 0; k--) {
+      const phrase = tokens.slice(i, i + k).join(' ')
+      const place = collisionNames.get(phrase)
+      if (!place || (phrase === 'bb' && tokens.length > 1)) continue
+      const last = i + k - 1
+      const street = streetBy[i] >= 0 || streetBy[last] >= 0
+      const alternative = /^(or|ou|ouswa|and|et)$/.test(tokens[i - 1]) || /\s\/\s/.test(text ?? '')
+      const rejected = /\b(?:not|dont|don t|never|pas|pa)(?: (?:deliver|send|livre|livrer|to|at|in|a|au|dans|dan|kot|it)){0,4}$/.test(tokens.slice(Math.max(0, i - 6), i).join(' '))
+      const nextBranch = /^(or|ou|ouswa)$/.test(tokens[last + 1]) ? last + 2 : last + 1
+      const eitherBranch = place.family === 'bois-cheri' && /^(moka|sud|south)$/.test(tokens[nextBranch]) &&
+        (tokens[nextBranch] === 'moka' ? place.locality === 'Bois Cheri South' : place.locality === 'Bois Cheri Moka')
+      i = last
+      if (street) break
+      if (rejected || eitherBranch || (alternative && evidence && place.family === evidence.family && place.locality !== evidence.locality)) {
+        evidence = { family: place.family, locality: null, options: [...COLLISION_GROUPS[place.family]] }
+      } else {
+        evidence = { ...place, options: [...COLLISION_GROUPS[place.family]] }
+      }
+      break
+    }
+  }
+  // A separate unambiguous answer can come after a phone number or another
+  // short message. Never interpret a free-standing "South" without a question.
+  if (evidence?.family === 'bois-cheri' && !evidence.locality && text?.includes('\n')) {
+    for (const raw of text.split('\n').reverse()) {
+      const line = normaliseLocality(raw)
+      if (wholePhrase(line, 'bois cheri')) break
+      const choice = /^(moka|sud|south)(?: please| svp)?$/.exec(line)?.[1]
+      if (!choice) continue
+      evidence.locality = choice === 'moka' ? 'Bois Cheri Moka' : 'Bois Cheri South'
+      break
+    }
+  }
+  return evidence
+}
+
+/** Compare only actual competitors. A qualified suburb such as Chebel in
+ * Beau Bassin is allowed, even though its catalogue name differs from town. */
+export function localityConflict(text: string | null | undefined, chosen: string | null | undefined): boolean {
+  const selected = collisionNames.get(normaliseLocality(chosen ?? ''))
+  if (!selected) return false
+  const evidence = localityEvidence(text)
+  return Boolean(evidence && evidence.family === selected.family && (!evidence.locality || evidence.locality !== selected.locality))
 }
 
 /** A match that landed on a bare ambiguous name ("Reunion" alone), not on a qualified one ("Reunion Vacoas" = shorthand). */
@@ -259,6 +398,14 @@ function isBareAmbiguous<T>(m: LocalityMatch<T> | null, nameOf: (r: T) => string
  * a row (or names no such place).
  */
 export function ambiguousLocalityIn<T>(text: string | null | undefined, rows: readonly T[], nameOf: (r: T) => string): { name: string; options: string[] } | null {
+  // Unlike Reunion, "Bois Cheri" has no bare catalogue row to find.
+  const evidence = localityEvidence(text)
+  if (evidence && !evidence.locality) {
+    const name = evidence.family === 'bois-cheri' ? 'Bois Cheri' : evidence.family === 'bassin' ? 'Bassin' : 'Pointe'
+    return { name, options: evidence.options }
+  }
+  const norm = normaliseLocality(text ?? '')
+  if (!Object.keys(AMBIGUOUS_LOCALITIES).some((name) => wholePhrase(norm, name))) return null
   if (matchAddress(text, rows, nameOf, { fuzzy: false })) return null
   const loose = matchAddress(text, rows, nameOf, { fuzzy: false, allowAmbiguous: true })
   if (!loose) return null
@@ -269,7 +416,7 @@ export function ambiguousLocalityIn<T>(text: string | null | undefined, rows: re
 
 /** Human-readable list for the AI prompt, so the reply spells the full name. */
 export const LOCALITY_SHORTHAND_HINT =
-  'Cpe = Curepipe, QB = Quatre Bornes, RH = Rose Hill, PL = Port Louis, BB = Beau Bassin, GB / Grand Baie = Grand Bay, Vcs = Vacoas, Mhbg = Mahebourg, Pmpl = Pamplemousses, TdD = Trou d\'Eau Douce, FeF = Flic en Flac, Ebe = Ebene, RdR = Riviere du Rempart, FS = Forest Side'
+  'Cpe = Curepipe, QB = Quatre Bornes, RH = Rose Hill, PL = Port Louis, BB / B. Bassin / Bbassin / Bbasssin = Beau Bassin, Bassin and Grand Bassin are separate places, GB / Grand Baie = Grand Bay, Vcs = Vacoas, Mhbg = Mahebourg, Pmpl = Pamplemousses, TdD = Trou d\'Eau Douce, FeF = Flic en Flac, Ebe = Ebene, RdR = Riviere du Rempart, FS = Forest Side'
 
 function levenshtein(a: string, b: string): number {
   if (a === b) return 0
@@ -352,6 +499,8 @@ export function matchAddress<T>(
   // One word is still an address when it is a row ("Trianon", "Tribeca"):
   // the single window below gets the exact and shorthand passes only.
   if (tokens.length < 1) return null
+  const evidence = localityEvidence(guess)
+  if (evidence && !evidence.locality && !allowAmbiguous) return null
 
   // Windows of filler, numbers and initials are not worth a typo search; they
   // can still match a row exactly ("s,s,r,n hospital" is S.S.R.N.Hospital).
@@ -368,21 +517,7 @@ export function matchAddress<T>(
   // read as a saint, the far more common Mauritian use.
   const stIsStreet = (i: number) => !rowStartsAt(i) && (i + 1 >= tokens.length || /^\d/.test(tokens[i + 1]) || FILLER.has(tokens[i + 1]) || rowStartsAt(i + 1))
 
-  // streetBy[i] = index of the road word that makes token i a street name, -1 if none.
-  const streetBy = tokens.map(() => -1)
-  const landmarkSide = tokens.map(() => false)
-  tokens.forEach((t, i) => {
-    const prev = i > 0 ? tokens[i - 1] : null
-    const prevIsName = prev !== null && prev.length > 1 && !FILLER.has(prev) && !/^\d/.test(prev)
-    if (ROAD_AFTER_NAME.has(t) || (ROAD_EITHER_SIDE.has(t) && prevIsName) || (t === 'st' && prevIsName && stIsStreet(i))) {
-      if (prev !== null) streetBy[i - 1] = i
-    } else if (ROAD_BEFORE_NAME.has(t) || ROAD_EITHER_SIDE.has(t)) {
-      let j = i + 1
-      while (j < tokens.length && ARTICLES.has(tokens[j])) j++
-      if (j < tokens.length) streetBy[j] = i
-    }
-    if (LANDMARK_AFTER_NAME.has(t) && prev !== null) landmarkSide[i - 1] = true
-  })
+  const streetBy = roadOwners(tokens, stIsStreet)
 
   const scan = (fuzzy: boolean) => {
     const found: { row: T; start: number; rank: number }[] = []
@@ -401,7 +536,7 @@ export function matchAddress<T>(
       // A road word INSIDE the matched run is part of the row's own name
       // ("Chemin Grenier", "Allee Brillant", "Couvent De Lorette Road").
       const streetFrom = (p: number) => streetBy[p] >= 0 && (streetBy[p] < start || streetBy[p] > last)
-      const rank = streetFrom(start) || streetFrom(last) ? STREET : hit.bare ? AMBIGUOUS : CONTAINER_TOWNS.has(normaliseLocality(nameOf(hit.row))) ? TOWN : landmarkSide[last] ? LANDMARK : PLAIN
+      const rank = streetFrom(start) || streetFrom(last) ? STREET : hit.bare ? AMBIGUOUS : CONTAINER_TOWNS.has(normaliseLocality(nameOf(hit.row))) ? TOWN : LANDMARK_AFTER_NAME.has(tokens[last + 1]) ? LANDMARK : PLAIN
       found.push({ row: hit.row, start, rank })
       start += hit.len
     }
@@ -410,6 +545,13 @@ export function matchAddress<T>(
 
   const exactRuns = scan(false)
   const found = exactRuns.length ? exactRuns : fuzzy ? scan(true) : []
+  // A standalone answer to "Bois Cheri Moka or Bois Cheri South?" can
+  // otherwise be interpreted as Moka town or missed entirely ("Sud").
+  if (evidence?.family === 'bois-cheri' && evidence.locality && !found.some((f) => f.rank === PLAIN)) {
+    const target = normaliseLocality(evidence.locality)
+    const qualified = normalisedCatalogue(rows, nameOf).find((s) => s.n === target)
+    if (qualified) return { row: qualified.row, how: 'address' }
+  }
   if (!found.length) return null
   // "Reunion ... Vacoas" is Reunion Vacoas, "Reunion ... Trois Bras" is the
   // north: an area written beside an ambiguous name decides which namesake.
@@ -424,6 +566,13 @@ export function matchAddress<T>(
   }
   const best = found.reduce((a, b) => (b.rank < a.rank || (b.rank === a.rank && b.start < a.start) ? b : a))
   if (best.rank === AMBIGUOUS && !allowAmbiguous) return null
+  // A correction ("Bassin" then "No, Beau Bassin") outranks the old
+  // locality even if the older name is a suburb and the new one is a town.
+  if (evidence?.locality && localityConflict(guess, nameOf(best.row))) {
+    const target = normaliseLocality(evidence.locality)
+    const corrected = found.find((f) => normaliseLocality(nameOf(f.row)) === target)
+    return corrected ? { row: corrected.row, how: 'address' } : null
+  }
   return { row: best.row, how: 'address' }
 }
 
@@ -490,6 +639,8 @@ function matchLocalityText<T>(
 
   const exact = exactOf(g)
   if (exact) return { row: exact.row, how: 'exact' }
+  // A partial catalogue must never turn a shared name into a unique prefix.
+  if (g === 'bois cheri' || g === 'pointe' || g === 'pointe aux') return null
 
   // "Glenpark vacoas" (28 Nov) read as Vacoas: a multi-word row written as one
   // word is still that row. Only whole single tokens of 7+ letters, so "quatre"

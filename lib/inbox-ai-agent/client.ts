@@ -62,6 +62,7 @@ export type AssistOrder = {
 }
 
 export type AssistResponse = {
+  addressReview?: import('@/lib/inbox/address-review').AddressReview
   success: boolean
   error?: string
   code?: string
@@ -71,7 +72,7 @@ export type AssistResponse = {
   specGap?: unknown
   intent?: string
   readyToOrder?: boolean
-  deliveryPinCheck?: { state: 'needs_locality' | 'ready' } | { state: 'review'; detail: string }
+  deliveryPinCheck?: { state: 'needs_locality' } | { state: 'ready'; since?: number } | { state: 'review'; detail: string }
   /** The customer asked for a second item on an open order and the reply books it. */
   addition?: boolean
   missing?: string[]
@@ -105,7 +106,7 @@ export function requestAssist(http: AgentHttp, body: Record<string, unknown>): P
 export type ExtensionResponse = { success: boolean; error?: string; code?: string; orderId?: string; orderIds?: string[]; proformaLink?: string | null; duplicateOf?: string }
 
 /** quick-order-panel.tsx submit() for a plain sale: no exchange, no trade-in; an add-on only names the open order it rides with. */
-export function extensionBody(plan: OrderPlan, thread: Pick<UnifiedThread, 'adId'>, whatsappOrderContext?: { waId: string; phoneNumberId: string; contextVersion: number }): Record<string, unknown> {
+export function extensionBody(plan: OrderPlan, thread: Pick<UnifiedThread, 'adId'>, whatsappOrderContext?: { waId: string; phoneNumberId: string; contextVersion: number; since: number }): Record<string, unknown> {
   return {
     customerName: plan.customerName.trim(),
     contact1: plan.contact1.trim(),

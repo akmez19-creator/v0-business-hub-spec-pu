@@ -15,8 +15,9 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { mayReuseLastAddress } from './address-history'
 
-export type CustomerOnFile = { phone: string; locality: string | null }
+export type CustomerOnFile = { phone: string; locality: string | null; addressNeedsReview?: boolean }
 
 /** Channel placeholders stand for "we don't know", so they must never be a lookup key. */
 const PLACEHOLDER_NAMES = new Set(['facebook user', 'instagram user', 'unknown'])
@@ -67,7 +68,13 @@ export async function customerOnFile(db: SupabaseClient, name: string | null | u
   if (calls?.length) return null
   // Same normalised-number RPC the rating lookup uses for the prefill, so the
   // address the draft states is the one the panel shows.
-  const { data: last } = await db.rpc('get_client_last_delivery', { p_phone: phone })
-  const row = (last as Array<{ locality: string | null }> | null)?.[0]
-  return { phone, locality: row?.locality?.trim() || null }
+  const withoutAddress = { phone, locality: null, addressNeedsReview: true }
+  try {
+    const { data: last, error } = await db.rpc('get_client_last_delivery', { p_phone: phone })
+    const row = (last as Array<{ id: string; locality: string | null; status: string }> | null)?.[0]
+    if (error || !row?.locality || !(await mayReuseLastAddress(db, row))) return withoutAddress
+    return { phone, locality: row.locality.trim() }
+  } catch {
+    return withoutAddress
+  }
 }

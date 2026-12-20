@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { muToday } from './business-date'
+import { checkedDispatchRows } from './dispatch-address'
 import { canDispatchOrder, ROUND_ASSIGNABLE_STATUSES, ROUND_DISPATCH_FIELDS } from './stock/live-opening-rows'
 import { fetchAll } from './supabase/fetch-all'
 
@@ -15,13 +16,13 @@ export async function assignPoolLikeLastRound(db: SupabaseClient, date: string, 
   const eligibleForAutoAssign = `manual_unassigned_on.is.null,manual_unassigned_on.neq.${date}`
   const candidates = await fetchAll((from, to) => db
     .from('deliveries')
-    .select(`id, locality, rte, ${ROUND_DISPATCH_FIELDS}`)
+    .select(`id, locality, rte, stock_out, delivery_verified_addresses(detail, locality, verified_at), ${ROUND_DISPATCH_FIELDS}`)
     .eq('active_date', date)
     .in('status', ROUND_ASSIGNABLE_STATUSES)
     .is('rider_id', null)
     .or(eligibleForAutoAssign)
     .order('id').range(from, to))
-  const pool = date < muToday() ? candidates : candidates.filter(canDispatchOrder)
+  const pool = date < muToday() ? candidates : await checkedDispatchRows(db, candidates.filter(canDispatchOrder), date)
   if (!pool.length) return { assigned: 0 }
 
   const { data: last } = await db.from('deliveries').select('active_date').lt('active_date', date).in('status', ['delivered', 'cms']).not('rider_id', 'is', null).order('active_date', { ascending: false }).limit(1)

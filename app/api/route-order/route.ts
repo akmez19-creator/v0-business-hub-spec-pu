@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { muToday } from '@/lib/business-date'
+import { checkedDispatchRows, type AddressCandidate } from '@/lib/dispatch-address'
 import { dayLabels } from '@/lib/list-labels'
 import { mergeStops, sameStopSet, standardStops, stopKey } from '@/lib/route-order'
 import { fetchAll } from '@/lib/supabase/fetch-all'
@@ -18,15 +19,15 @@ type Named = { name?: string } | { name?: string }[] | null
 type RouteDelivery = DeliveryAddressFields & { id: string; customer_name: string | null; locality: string | null; rte: string | null; qty: number | null; products: string | null; rider_id: string; riders: Named; contractors: Named }
 
 async function roundRows<T>(db: ReturnType<typeof createAdminClient>, date: string, columns: string, contractorId: string | null, riderId?: string): Promise<T[]> {
-  const rows = await fetchAll<T & RoundDispatchOrder>(async (from, to) => {
-    let query = db.from('deliveries').select(`${columns}, ${ROUND_DISPATCH_FIELDS}`).eq('active_date', date)
+  const rows = await fetchAll<T & RoundDispatchOrder & AddressCandidate>(async (from, to) => {
+    let query = db.from('deliveries').select(`${columns}, id, locality, rider_id, stock_out, delivery_verified_addresses(detail, locality, verified_at), ${ROUND_DISPATCH_FIELDS}`).eq('active_date', date)
       .in('status', ROUND_ASSIGNABLE_STATUSES).not('rider_id', 'is', null).not('no_stock', 'is', true)
     if (contractorId) query = query.eq('contractor_id', contractorId)
     if (riderId) query = query.eq('rider_id', riderId)
     const { data, error } = await query.order('id').range(from, to)
-    return { data: data as unknown as (T & RoundDispatchOrder)[] | null, error }
+    return { data: data as unknown as (T & RoundDispatchOrder & AddressCandidate)[] | null, error }
   })
-  return date < muToday() ? rows : rows.filter(canDispatchOrder)
+  return date < muToday() ? rows : checkedDispatchRows(db, rows.filter(canDispatchOrder), date)
 }
 
 /** Who is asking, and which contractor's riders they may see: null = every rider (store roles). */
@@ -55,7 +56,7 @@ export async function GET(request: Request) {
   const contractorId = s.contractorId ?? url.searchParams.get('contractor')
   let list: RouteDelivery[]
   try {
-    list = await roundRows<RouteDelivery>(db, date, 'id, customer_name, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, rte, qty, products, rider_id, riders(name), contractors(name)', contractorId)
+    list = await roundRows<RouteDelivery>(db, date, 'customer_name, address_pin_recheck, rte, qty, products, riders(name), contractors(name)', contractorId)
   } catch {
     return NextResponse.json({ error: 'Could not load the routes' }, { status: 500 })
   }
@@ -139,7 +140,7 @@ export async function POST(request: Request) {
 
   let rows: { locality: string | null; rte: string | null }[]
   try {
-    rows = await roundRows<(typeof rows)[number]>(db, date, 'locality, rte', s.contractorId, riderId)
+    rows = await roundRows<(typeof rows)[number]>(db, date, 'rte', s.contractorId, riderId)
   } catch {
     return NextResponse.json({ error: 'Could not load this rider’s regions' }, { status: 500 })
   }

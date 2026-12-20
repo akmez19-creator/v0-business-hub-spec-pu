@@ -2,12 +2,20 @@ import { validDeliveryCoordinates } from '@/lib/delivery-address'
 import { isOrderConfirmation } from '@/lib/inbox/confirmation-gate'
 import type { CustomerLanguage } from '@/lib/inbox/customer-language'
 import { ambiguousLocalityIn, matchAddress, workingHoursLocality } from '@/lib/inbox/locality-match'
-import { isAdClickGreeting } from '@/lib/inbox/thread-subject'
+import { currentEnquiry, isAdClickGreeting, type DatedTurn } from '@/lib/inbox/thread-subject'
 import type { DraftMessage } from './draft-policy'
 
 export type DeliveryPin = { lat: number; lng: number }
 type Locality = { name: string }
 export type DeliveryPinEvidence = { pin: DeliveryPin | null; customerTexts: string[] }
+
+/** A draft can start later after a fresh ad click, never before the server's
+ * latest order, greeting or conversation gap. Missing cutoffs must not read
+ * the entire history, which may contain a different delivery's pin. */
+export function isCurrentPinCutoff(turns: readonly DatedTurn[], since: unknown): since is number {
+  return typeof since === 'number' && Number.isSafeInteger(since) && since > 0 &&
+    currentEnquiry(turns, null).turns.some(turn => turn.at === since)
+}
 
 const MAP_PIN_URL = /https:\/\/maps\.google\.com\/\?q=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/
 const pinMessage = (message: DraftMessage) => message.direction === 'in' && message.type === 'location'

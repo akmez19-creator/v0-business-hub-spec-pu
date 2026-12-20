@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { checkAddressShortcuts, loadAddressReviews, ADDRESS_CHECK_UNAVAILABLE, ADDRESS_CHECK_REQUIRED, type AddressCandidate } from '@/lib/dispatch-address'
 import { muToday } from '@/lib/business-date'
 import { isNonWorkingDay, nextWorkingDay, type Holiday } from '@/lib/orders/quick-order'
 import { ALREADY_CALLED_REASON, isEarlierRoundConfirmation, scheduledCallRetry, type RetryCall } from '@/lib/confirmation-calls'
@@ -77,6 +78,7 @@ export async function loadStaleOpenOrders(): Promise<StaleOpenOrders | { error: 
   const riderName = new Map((riders ?? []).map((r) => [r.id as string, r.name as string]))
   const sheet = await onPrintedSheet(admin, rows as { id: unknown; rider_id: unknown; active_date: unknown }[], today)
 
+  const addressReviews = await loadAddressReviews(admin, rows as (AddressCandidate & Record<string, unknown>)[], undefined, sheet)
   const now = Date.now()
   type RawCall = { outcome: RetryCall['outcome']; attempts: number; retry_at: string | null; called_at: string; result_reason: string | null }
   const orders: StaleOrder[] = rows.map((r) => {
@@ -86,16 +88,18 @@ export async function loadStaleOpenOrders(): Promise<StaleOpenOrders | { error: 
     const earlier = isEarlierRoundConfirmation(call, r.reschedule_at as string | null)
     const retryAt = scheduledCallRetry(call)
     const review = call?.outcome === 'cancelled' || call?.outcome === 'wrong_number'
-    const callStatus = review ? 'review' : r.sales_type === 'refund' ? 'not_required' : call?.outcome === 'confirmed' && !earlier ? 'confirmed'
+    const id = r.id as string
+    const addressReview = review ? undefined : addressReviews.holds.get(id)
+    const callStatus = review ? 'review' : r.sales_type === 'refund' ? 'not_required' : call?.outcome === 'confirmed' && !earlier && !addressReview ? 'confirmed'
       : retryAt && Date.parse(retryAt) > now ? 'scheduled' : 'to_call'
     const callLabel = callStatus === 'review' ? (call?.outcome === 'cancelled' ? 'Client cancelled' : 'Wrong number')
       : callStatus === 'not_required' ? 'No call required'
       : callStatus === 'confirmed' ? (raw?.result_reason === ALREADY_CALLED_REASON ? 'Confirmed · already called' : 'Confirmed')
-      : callStatus === 'scheduled' ? 'Call scheduled' : 'To call'
-    const id = r.id as string
+      : callStatus === 'scheduled' ? 'Call scheduled' : addressReview ? 'Verify address' : 'To call'
     const day = String(r.active_date).slice(0, 10)
     return {
       id, day, callStatus, callLabel, retryAt,
+      addressReview,
       revision: { id, day, updated_at: r.updated_at as string | null, call_at: raw?.called_at ?? null, call_outcome: raw?.outcome ?? null },
       code: (r.order_code as string | null) ?? null,
       customer: (r.customer_name as string | null) ?? '',
@@ -122,6 +126,7 @@ export async function loadStaleOpenOrders(): Promise<StaleOpenOrders | { error: 
   }
   return {
     today,
+    addressCheckUnavailable: addressReviews.unavailable,
     windowStart,
     windowDays: Math.round((ymd(today).getTime() - ymd(windowStart).getTime()) / 86400000),
     suggestedDay: nextWorkingDay(today, holidays),
@@ -149,6 +154,11 @@ export async function scheduleOpenOrderBatch(input: { orders: OpenOrderRevision[
       return { ok: false, error: 'An order has invalid details. Refresh the list before scheduling.' }
     }
     revisions.set(item.id, { id: item.id, day: item.day, updated_at: item.updated_at, call_at: item.call_at, call_outcome: item.call_outcome })
+  }
+  if (input.mode === 'confirm') {
+    const review = await checkAddressShortcuts(staff.admin, [...revisions.keys()])
+    if (review.unavailable) return { ok: false, error: ADDRESS_CHECK_UNAVAILABLE }
+    if (review.holds.size) return { ok: false, error: `${review.holds.size} selected order(s) need an address check. Refresh the list and exclude them from this batch. ${ADDRESS_CHECK_REQUIRED}` }
   }
   const { data, error } = await staff.admin.rpc('schedule_storekeeper_call_batch', {
     p_actor: staff.user.id, p_day: input.target, p_already_called: input.mode === 'confirm', p_orders: [...revisions.values()],

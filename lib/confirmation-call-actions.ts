@@ -6,6 +6,7 @@ import { CALL_CHANNELS, CONFIRM_OUTCOMES, callReasonLabel, confirmationCallTime,
 import { muToday } from '@/lib/business-date'
 import { confirmationLocationError, type ConfirmedLocation } from '@/lib/confirmation-location'
 import { isAiAgent } from '@/lib/inbox-ai-agent/identity'
+import { ADDRESS_CHECK_UNAVAILABLE, checkAddressShortcuts } from '@/lib/dispatch-address'
 import { printedOnSheet } from '@/lib/rider-sheet-changes'
 import type { AddressRevision } from '@/lib/delivery-address'
 
@@ -34,6 +35,11 @@ export async function recordAlreadyCalled(input: { deliveryId: string; day: stri
   if (await isAiAgent(user.id)) return { error: 'Only approved staff can record an earlier confirmation.' }
   if (!input || typeof input.deliveryId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.deliveryId) || typeof input.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.day)) return { error: 'Refresh the order before saving.' }
   const db = createAdminClient()
+  const { data: staff } = await db.from('profiles').select('role, approved').eq('id', user.id).single()
+  if (!staff || !ROLES.includes(staff.role) || (!staff.approved && staff.role !== 'admin')) return { error: 'Only approved staff can record an earlier confirmation.' }
+  const review = await checkAddressShortcuts(db, [input.deliveryId])
+  const reason = review.holds.get(input.deliveryId.toLowerCase())
+  if (reason || review.unavailable) return { error: reason ?? ADDRESS_CHECK_UNAVAILABLE }
   const { data, error } = await db.rpc('record_already_called_for_round', {
     p_id: input.deliveryId, p_actor: user.id, p_day: input.day,
     p_expected_at: input.updatedAt, p_expected_call_at: input.expectedCallAt,

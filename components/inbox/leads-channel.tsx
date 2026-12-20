@@ -59,7 +59,7 @@ import { LeadConversation, type CommentModeration } from './lead-conversation'
 import { OrderNumberFromChat } from './order-number-from-chat'
 import { QuickOrderPanel, type QuickOrderController } from './quick-order-panel'
 import { containsExchangeTemplate, isOrderConfirmationMessage, moveConfirmedDay } from '@/lib/inbox/assist-prompt'
-import { applyAssistResult, completeSend, newLeadSession, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
+import { applyAssistResult, completeSend, editOrderField, newLeadSession, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
 import { STAFF_CONVERSATION_EVENT, staffConversationIdentity, staffConversationThread } from './staff-conversation'
 import type { CommentItem } from './comments-channel'
 import { clientSilentWithin, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
@@ -1481,11 +1481,11 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 onAmendmentsChange={setOrderUpdateLabels}
                 operation={session.orderOperation}
                 onOperationChange={updateOrderOperation}
-                onChange={(next, field) => updateSession(selected.key, (state) => ({ ...state, order: next,
-                  orderTouched: { ...state.orderTouched, [field]: true } }))}
+                onChange={(next, field) => updateSession(selected.key, (state) => editOrderField(state, next, field))}
                 salesTypeConfirmed={Boolean(session.orderTouched.salesType)}
                 aiRegion={session.aiOrder?.region ?? null}
-  aiPending={assisting} unmatched={unmatched} onPrefill={prefillOrder}
+                addressReview={session.addressReview}
+                aiPending={assisting} unmatched={unmatched} onPrefill={prefillOrder}
                 onOrderCreated={({ proformaLink }) => updateSession(selected.key, (state) => proformaLink && !state.draft.trim()
                   ? { ...state, draft: 'Here is your order confirmation: ' + proformaLink, draftTouched: true, draftVersion: state.draftVersion + 1, draftOrigin: 'order' } : state)}
                 // An existing order's receipt is appended, never overwriting what the agent already wrote.

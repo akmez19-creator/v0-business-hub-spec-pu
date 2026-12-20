@@ -126,6 +126,7 @@ export function OpenOrdersContent({ data }: { data: StaleOpenOrders }) {
                     {o.onVan && <span className="rounded bg-sky-500/15 px-1.5 text-sky-500">on a van</span>}
                   </span>
                   <DeliveryAddress order={o} />
+                  {o.addressReview && <span className="mt-1 block text-xs font-medium text-amber-600 dark:text-amber-400">{o.addressReview}</span>}
                   <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <Badge variant={o.callStatus === 'review' ? 'destructive' : o.callStatus === 'confirmed' ? 'secondary' : 'outline'}>{o.callLabel}</Badge>
                     {o.callStatus === 'scheduled' && o.retryAt && <span className="text-xs text-muted-foreground">{confirmationCallTime(o.retryAt)}</span>}
@@ -165,6 +166,7 @@ export function OpenOrdersContent({ data }: { data: StaleOpenOrders }) {
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 pb-24 pt-3">
       <header className="flex flex-col gap-1">
+        {data.addressCheckUnavailable && <p role="status" className="text-sm text-amber-600 dark:text-amber-400">Some booking history was unavailable. Retry before confirming a batch, or request a call to verify the location.</p>}
         <h1 className="flex items-center gap-2 text-xl font-bold"><PhoneCall className="size-5 text-primary" aria-hidden="true" />Calls &amp; scheduling</h1>
         <p className="text-sm text-muted-foreground text-pretty">See who still needs a call, who has a callback booked, and who has agreed to their delivery date. Select individual orders or a whole day to schedule them together.</p>
       </header>
@@ -242,7 +244,8 @@ export function OpenOrdersContent({ data }: { data: StaleOpenOrders }) {
                 <Button type="button" variant="outline" className="min-h-11 flex-1" disabled={!data.workingDays.includes(target) || !postponable.length || postponable.length > OPEN_ORDER_BATCH_LIMIT} onClick={() => beginReview('request_call', postponable)}>Postpone &amp; request calls ({postponable.length})</Button>
               </div>
               {Math.max(confirmable.length, postponable.length) > OPEN_ORDER_BATCH_LIMIT && <p className="text-xs text-muted-foreground">Choose up to {OPEN_ORDER_BATCH_LIMIT.toLocaleString('en-GB')} orders per batch.</p>}
-              {!confirmable.length && !postponable.length && <p className="text-xs text-muted-foreground">Nothing can be scheduled for this date. Choose a later working day.</p>}
+              {picked.some((o) => o.addressReview) && <p className="text-xs text-amber-600 dark:text-amber-400">Orders needing address verification are excluded from Schedule &amp; confirm. Use Confirmation calls or postpone and request a call.</p>}
+              {!confirmable.length && !postponable.length && !picked.some((o) => o.addressReview) && <p className="text-xs text-muted-foreground">Nothing can be scheduled for this date. Choose a later working day.</p>}
             </>
           ) : <Button type="button" variant="ghost" size="sm" className="self-end" onClick={() => setResult(null)}>Dismiss</Button>}
         </section>
