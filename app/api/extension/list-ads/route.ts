@@ -1,3 +1,4 @@
+import { readCampaignLinks } from '@/lib/ads/campaign-links'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
@@ -98,12 +99,10 @@ export async function GET(request: NextRequest) {
     }
 
     // campaign -> product, so the agent sees what each ad is actually selling
-    const { data: links } = await supabase
-      .from('campaign_product_links')
-      .select('campaign_id, product_id, products ( id, name )')
+    const links = await readCampaignLinks(supabase, 'picker')
 
     const productByCampaign = new Map<string, { id: string; name: string }>()
-    for (const l of (links || []) as { campaign_id: string; product_id: string; products?: { id: string; name: string } | { id: string; name: string }[] }[]) {
+    for (const l of links) {
       // Supabase types the embedded relation as object-or-array depending on
       // the inferred cardinality; normalise both shapes.
       const p = Array.isArray(l.products) ? l.products[0] : l.products

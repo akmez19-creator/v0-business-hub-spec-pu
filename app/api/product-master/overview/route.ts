@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { readCampaignLinks } from '@/lib/ads/campaign-links'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 
 // Product Master overview: one call returning the canonical product list
@@ -22,7 +23,7 @@ export async function GET() {
     const todayStart = new Date()
     todayStart.setHours(0, 0, 0, 0)
 
-    const [{ data: products }, { data: aliases }, { data: pos }, { data: links }, { data: cache }, { data: deliveries }, { data: postRows }] =
+    const [{ data: products }, { data: aliases }, { data: pos }, links, { data: cache }, { data: deliveries }, { data: postRows }] =
       await Promise.all([
         // promo_price rides along so Reels Studio can prefill the "was / now"
         // tag straight from Product Master. is_b1g1 and bundle_prices come too:
@@ -39,7 +40,7 @@ export async function GET() {
           .from('purchase_orders')
           .select('id, product_id, product_name, status, qty, unit_price, supplier_name, tracking_number, created_at')
           .not('status', 'in', '("received","cancelled")'),
-        admin.from('campaign_product_links').select('campaign_id, product_id'),
+        readCampaignLinks(admin),
         admin.from('ads_cache').select('campaigns').eq('cache_key', 'today_spend').single(),
         admin
           .from('deliveries')
@@ -75,7 +76,7 @@ export async function GET() {
       if (c?.status === 'ACTIVE') activeCampaignAds.set(String(c.id), Array.isArray(c.ads) ? c.ads.length : 0)
     }
     const adsByProduct = new Map<string, { campaigns: number; ads: number }>()
-    for (const link of links || []) {
+    for (const link of links) {
       if (!link.product_id || !activeCampaignAds.has(String(link.campaign_id))) continue
       const entry = adsByProduct.get(link.product_id) || { campaigns: 0, ads: 0 }
       entry.campaigns += 1
