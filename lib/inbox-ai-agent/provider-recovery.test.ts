@@ -1,0 +1,219 @@
+// Offline. Keep the real queue, retry coordinator, transcript parser, gate and reply builder.
+// From the repo root: node --input-type=module -e "import {startVitest} from 'vitest/node'; const ctx = await startVitest('test',['provider-recovery.test.ts'],{config:false,watch:false,cache:false},{resolve:{alias:{'@':process.cwd()}}}); await ctx.close()"
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { AI_AGENT_BUSINESSES, defaultConfig } from './contract'
+import { runAiAgentPass } from './runtime'
+import { holdKey } from './provider-retry'
+
+const io = vi.hoisted(() => ({
+  draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
+  read: vi.fn(), markRead: vi.fn(), release: vi.fn(),
+  forbidden: vi.fn(() => { throw new Error('No network, fresh orders or unrelated business operations in recovery checks') }),
+}))
+
+vi.mock('server-only', () => ({}))
+vi.mock('./identity', () => ({ ensureAiAgentUser: async () => ({ userId: 'agent', email: 'agent@example.invalid' }) }))
+vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ cookieHeader: '' }) }))
+vi.mock('@/lib/facebook/rate-pause', () => ({ metaRecentlyPaused: async () => false }))
+vi.mock('@/lib/messenger/cache', () => ({
+  listCachedMessages: io.read,
+  findCachedCustomerConversations: async ({ psid }: { psid: string }) => turns.filter(t => t.psid === psid).map(t => t.row),
+}))
+vi.mock('@/lib/messenger/store', () => ({ markMessengerRead: io.markRead }))
+vi.mock('@/lib/whatsapp/store', () => ({ listContactsForScopes: io.forbidden, listMessages: io.forbidden, markRead: io.forbidden }))
+vi.mock('./sales-offers', () => ({ verifySalesOffer: io.forbidden }))
+vi.mock('./followups', () => ({ updateFollowups: async () => 0 }))
+vi.mock('@/lib/supabase/server', () => ({
+  // Only the final reply audit lookup can access this stub.
+  createAdminClient: () => ({
+    from(table: string) {
+      if (table !== 'inbox_reply_audits') return io.forbidden()
+      const query = { select: () => query, eq: () => query, order: () => query, limit: () => query, maybeSingle: async () => ({ data: { id: 17 } }) }
+      return query
+    },
+  }),
+}))
+vi.mock('./client', async importOriginal => ({
+  ...await importOriginal<typeof import('./client')>(),
+  fetchQueues: async () => ({
+    payloads: { messenger: { conversations: turns.map(t => t.row) }, whatsapp: {}, comments: {}, marks: {}, stars: {} },
+    errors: [],
+  }),
+  fetchExtensionSettings: async () => ({ ok: true, body: { regions: [] } }),
+  requestAssist: io.draft, sendReply: io.send,
+  amendOrder: io.forbidden, createOrder: io.forbidden, fetchCustomerRecord: io.forbidden,
+}))
+vi.mock('./store', () => ({
+  loadConfigs: async () => ({ MBM: { ...defaultConfig('MBM'), mode: live ? 'live' : 'off' }, DBM: defaultConfig('DBM') }),
+  startRun: async () => 1, finishRun: async () => {}, failStaleClaims: async () => 0,
+  releasedHolds: async () => [], expireReleases: async () => 0, spendReleases: async () => {},
+  humanPresence: async () => new Map(), pausedThreadKeys: async () => new Set(),
+  lastSentReplies: async () => new Map(), humanHolds: async () => false,
+  countDrafts: async () => 0, mauritiusDayStartIso: () => '2026-12-20T20:00:00Z',
+  decidedInboundIds: async () => new Set(turns.map(t => holdKey(t.hold.threadKey, t.hold.inboundMessageId))),
+  providerHolds: async (keys: string[]) => turns.filter(t => t.provider && keys.includes(t.hold.threadKey)).map(t => t.hold),
+  claimProviderRetry: io.claim, providerTurnStillWaiting: io.waiting, settleAction: io.settle, releaseClaim: io.release,
+  claimInbound: io.forbidden, linkedOpenOrders: io.forbidden,
+}))
+
+const pageId = AI_AGENT_BUSINESSES.find(b => b.code === 'MBM')!.pageId
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+function customer(id: number, minutes = 30, provider = true) {
+  const psid = String(90000000 + id)
+  const inboundAt = ago(minutes)
+  const text = 'Do you deliver on Saturdays?'
+  const hold = {
+    id, threadKey: `messenger:${pageId}:${psid}`, inboundMessageId: `in-${id}`,
+    inboundAt, decidedAt: ago(minutes - 1), decision: 'held' as const, released: false,
+  }
+  const row = {
+    id: `thread-${id}`, pageId, customer: { id: psid, name: 'Example Customer' },
+    snippet: text, lastFromCustomer: true, updatedTime: inboundAt, messageCount: 1,
+  }
+  const messages = [{ id: hold.inboundMessageId, text, createdTime: inboundAt, fromPage: false }]
+  return { psid, hold, row, messages, provider }
+}
+
+let turns: ReturnType<typeof customer>[]
+let live: boolean
+const response = (servedBy: string | null) => ({
+  ok: true, status: 200, body: { success: true, servedBy, reply: 'Yes, we deliver on Saturdays.', salesScope: { kind: 'support' } },
+})
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-21T05:00:00Z'))
+  vi.resetAllMocks()
+  vi.stubGlobal('fetch', io.forbidden)
+  live = true
+  turns = [customer(1)]
+  io.read.mockImplementation(async (_page: string, psid: string) => [...turns.find(t => t.psid === psid)!.messages])
+  io.claim.mockResolvedValue(true)
+  io.waiting.mockResolvedValue(true)
+  io.draft.mockResolvedValue(response('openai'))
+  io.send.mockResolvedValue({ ok: true, status: 200, body: { success: true, messageId: 'mock-reply' } })
+  io.markRead.mockResolvedValue(undefined)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  expect(io.forbidden).not.toHaveBeenCalled()
+})
+
+async function pass() {
+  const summary = await runAiAgentPass('cron')
+  expect(summary.businesses.MBM?.failed).toBe(0)
+  return summary.businesses.MBM!
+}
+
+it('reaches a due provider hold behind more than 40 already-decided recent Messenger turns', async () => {
+  const older = customer(100, 90)
+  turns = [...Array.from({ length: 45 }, (_, i) => customer(i + 1, i + 2, false)), older]
+  expect((await pass()).sent).toBe(1)
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.claim).toHaveBeenCalledWith(expect.objectContaining({ id: older.hold.id }))
+  expect(io.send).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+    path: '/api/inbox/send', body: expect.objectContaining({ recipientId: older.psid }),
+  }))
+  expect(io.settle).toHaveBeenCalledExactlyOnceWith(older.hold.id, expect.objectContaining({ decision: 'sent' }))
+})
+
+it('does not retry a provider decision still cooling down or one beyond the reply window', async () => {
+  turns = [customer(1, 5), customer(2, 24 * 60 + 1)]
+  await pass()
+  expect(io.claim).not.toHaveBeenCalled()
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('does not draft or overwrite a hold another worker has claimed', async () => {
+  io.claim.mockResolvedValue(false)
+  await pass()
+  expect(io.claim).toHaveBeenCalledTimes(1)
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.settle).not.toHaveBeenCalled()
+})
+
+it('two overlapping passes with one successful claim produce just one answer', async () => {
+  io.claim.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+  const results = await Promise.all([pass(), pass()])
+  expect(results.map(result => result.sent).sort()).toEqual([0, 1])
+  expect(io.claim).toHaveBeenCalledTimes(2)
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.send).toHaveBeenCalledTimes(1)
+  expect(io.settle).toHaveBeenCalledTimes(1)
+})
+
+it('does not send if the final check finds an intervention outside the cached transcript', async () => {
+  io.waiting.mockResolvedValue(false)
+  await pass()
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.waiting).toHaveBeenCalledTimes(1)
+  expect(io.waiting.mock.calls[0][0]).toBe(io.claim.mock.calls[0][0])
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.settle).not.toHaveBeenCalled()
+})
+
+it('does not draft for a human-answered thread still present in an older queue snapshot', async () => {
+  turns[0].messages.push({ id: 'out', text: 'We do.', createdTime: ago(1), fromPage: true })
+  await pass()
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('respects a switch to Off while the recovery draft is in progress', async () => {
+  io.draft.mockImplementationOnce(async () => {
+    live = false
+    return response('openai')
+  })
+  expect((await pass()).sent).toBe(0)
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.waiting).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('rereads the transcript after drafting and suppresses stale replies (fromPage=%s)', async fromPage => {
+  io.draft.mockImplementationOnce(async () => {
+    turns[0].messages.push({ id: 'later', text: 'One more question.', createdTime: ago(1), fromPage })
+    return response('openai')
+  })
+  expect((await pass()).sent).toBe(0)
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
+})
+
+it('probes once while the main provider is down and leaves the other holds untouched', async () => {
+  turns = [customer(1), customer(2), customer(3)]
+  io.draft.mockResolvedValue({ ok: false, status: 500, body: { success: false, error: 'Every provider failed' } })
+  const result = await pass()
+  expect(result.held).toBe(1)
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.claim).toHaveBeenCalledTimes(1)
+  expect(io.waiting).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.settle).toHaveBeenCalledExactlyOnceWith(expect.any(Number), expect.objectContaining({ decision: 'held', reason: 'no_draft' }))
+})
+
+it.each([null, 'gemini'])('a canned or standby reply (%s) cannot unlock recovery even without a warning', async tier => {
+  turns = [customer(1), customer(2), customer(3)]
+  io.draft.mockResolvedValue(response(tier))
+  await pass()
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.waiting).not.toHaveBeenCalled()
+})
+
+it.each(['openai', 'gateway'])('a confirmed %s answer releases parallel retries once per turn', async tier => {
+  turns = [customer(1), customer(2), customer(3)]
+  io.draft.mockResolvedValue(response(tier))
+  expect((await pass()).sent).toBe(3)
+  expect(io.draft).toHaveBeenCalledTimes(3)
+  expect(io.claim).toHaveBeenCalledTimes(3)
+  expect(io.waiting).toHaveBeenCalledTimes(3)
+  expect(io.send).toHaveBeenCalledTimes(3)
+  expect(io.settle.mock.calls.map(([id]) => id).sort()).toEqual([1, 2, 3])
+  expect(io.send.mock.calls.map(([, request]) => request.body.recipientId).sort()).toEqual(turns.map(t => t.psid))
+})

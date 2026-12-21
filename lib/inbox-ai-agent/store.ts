@@ -1,9 +1,10 @@
 import 'server-only'
 import { createAdminClient } from '@/lib/supabase/server'
 import { todayInMauritius } from '@/lib/business-date'
-import { isProviderHold, type ProviderHold } from './provider-retry'
+import { fetchAll } from '@/lib/supabase/fetch-all'
+import { isProviderHold, PROVIDER_RETRY_AFTER_MS, type ProviderHold } from './provider-retry'
 import {
-  AI_AGENT_BUSINESSES, AiAgentError, defaultConfig, isBusinessCode,
+  AI_AGENT_BUSINESSES, AiAgentError, defaultConfig, isBusinessCode, PRESENCE_WINDOW_MS, REPLY_WINDOW_MS,
   type ActionFollowup, type ActionRow, type AgentChannel, type AgentConfig, type AssistSnapshot, type BusinessCode,
   type ConfigPatch, type Decision, type HoldReason, type OrderPlan, type RunRow, type RunSummary, type ThreadControl, type ThreadSignals,
 } from './contract'
@@ -273,28 +274,163 @@ export async function decidedInboundIds(threadKeys: string[]): Promise<Set<strin
   return out
 }
 
-/**
- * Holds on these threads that only the provider caused (standby draft, every
- * provider failed), plus holds a person explicitly released for one re-run
- * (retry_requested_at, set from the console after a gate fix). The runtime
- * drafts them again; the verdict settles the same row.
- */
-export async function providerHolds(threadKeys: string[]): Promise<ProviderHold[]> {
+const RETRY_FIELDS = 'id, business, channel, thread_key, inbound_message_id, inbound_at, decision, reason, reason_detail, decided_at, retry_requested_at, retry_requested_by, delivery_id, provider_message_id, audit_id, order, flagged_at, flagged_by, followup'
+const RECOVERY_NOTE = 'Recovery started. Verify the conversation and orders before retrying if this does not finish.'
+type RetryDb = ReturnType<typeof createAdminClient>
+
+function automaticProviderHold(row: Row, now: number): boolean {
+  const inbound = Date.parse(str(row.inbound_at) ?? '')
+  const decision = Date.parse(str(row.decided_at) ?? '')
+  if (!Number.isFinite(inbound) || inbound > now || now - inbound >= REPLY_WINDOW_MS ||
+      !Number.isFinite(decision) || decision > now || decision < inbound) return false
+  if (!isProviderHold({ decision: String(row.decision), reason: str(row.reason), reasonDetail: str(row.reason_detail) })) return false
+  if (row.retry_requested_at !== null || row.retry_requested_by !== null || row.flagged_at !== null || row.flagged_by !== null ||
+      row.delivery_id !== null || row.provider_message_id !== null || row.audit_id !== null || row.order !== null) return false
+  const followup = row.followup as ActionFollowup | null
+  return !followup || (!followup.agentSteppedInAt && !followup.agentText && !followup.agentOrder &&
+    (!followup.agentOrderAction || followup.agentOrderAction === 'none') && !followup.customerRepliedAt)
+}
+
+function readRetryRows(build: Parameters<typeof fetchAll<Row>>[0]): Promise<Row[]> {
+  return fetchAll<Row>(async (from, to) => {
+    const page = await build(from, to)
+    if (page.error || !Array.isArray(page.data)) throw new Error('Provider recovery lookup unavailable')
+    return page
+  })
+}
+
+/** Leave explicit one-shot releases on their existing path. Automatic retries must
+ * have no order, send, staff intervention or subsequent audit for the same turn. */
+export async function providerHolds(threadKeys: string[], hasScheduledReleases = false): Promise<ProviderHold[]> {
   if (!threadKeys.length) return []
   const db = createAdminClient()
+  const now = Date.now()
+  const since = new Date(now - REPLY_WINDOW_MS).toISOString()
+  const keys = [...new Set(threadKeys)]
   const out: ProviderHold[] = []
-  for (let i = 0; i < threadKeys.length; i += 200) {
-    const { data } = await db.from('inbox_ai_agent_actions')
-      .select('id, thread_key, inbound_message_id, decision, reason, reason_detail, decided_at, retry_requested_at')
-      .in('thread_key', threadKeys.slice(i, i + 200))
-      .in('decision', ['held', 'failed'])
-    for (const row of (data ?? []) as Row[]) {
+  for (let i = 0; i < keys.length; i += 150) {
+    const batch = keys.slice(i, i + 150)
+    const rows = await readRetryRows((from, to) => db.from('inbox_ai_agent_actions').select(RETRY_FIELDS)
+      .in('thread_key', batch).in('decision', ['held', 'failed']).gte('inbound_at', since)
+      .or('reason.in.(standby_model,no_draft),retry_requested_at.not.is.null').order('id').range(from, to)).catch(() => null)
+    if (!rows) {
+      // Aborting here preserves scheduled one-shot releases. Otherwise the
+      // rest of the queue can still proceed without these automatic retries.
+      if (hasScheduledReleases) throw new Error('Released action lookup unavailable')
+      console.warn('[ai-agent] Action lookup unavailable. Leaving provider holds untouched.')
+      continue
+    }
+    const releases = rows.filter(row => row.decision === 'held' && row.retry_requested_at != null &&
+      (RELEASABLE_HOLD_REASONS as readonly string[]).includes(String(row.reason)))
+    const automatic = rows.filter(row => automaticProviderHold(row, now))
+    const latestAudit = new Map<string, number>()
+    if (automatic.length) {
+      const threads = [...new Set(automatic.map(row => String(row.thread_key)))]
+      const audits = await readRetryRows((from, to) => db.from('inbox_reply_audits').select('id, thread_key, created_at')
+        .in('thread_key', threads).gte('created_at', since).order('id').range(from, to)).catch(() => null)
+      if (!audits) {
+        console.warn('[ai-agent] Reply audit lookup unavailable. Leaving provider holds untouched.')
+        automatic.length = 0
+      }
+      for (const audit of audits ?? []) {
+        const key = String(audit.thread_key)
+        latestAudit.set(key, Math.max(latestAudit.get(key) ?? 0, Date.parse(String(audit.created_at))))
+      }
+    }
+    for (const row of [...releases, ...automatic]) {
       const released = row.retry_requested_at != null
-      if (!released && !isProviderHold({ decision: String(row.decision), reason: (row.reason as string | null) ?? null, reasonDetail: (row.reason_detail as string | null) ?? null })) continue
-      out.push({ id: Number(row.id), threadKey: String(row.thread_key), inboundMessageId: String(row.inbound_message_id), decidedAt: (row.decided_at as string | null) ?? null, released })
+      const threadKey = String(row.thread_key)
+      if (!released && !(Date.parse(String(row.inbound_at)) > (latestAudit.get(threadKey) ?? 0))) continue
+      out.push({ id: Number(row.id), threadKey, inboundMessageId: String(row.inbound_message_id), decidedAt: str(row.decided_at),
+        inboundAt: str(row.inbound_at), decision: row.decision as 'held' | 'failed', released })
     }
   }
   return out
+}
+
+// No claim token is accepted from the caller. A pass has to own this exact
+// object and the database must still contain the timestamp it won.
+const retryLeases = new WeakMap<ProviderHold, string>()
+
+async function commentStillWaiting(db: RetryDb, row: Row): Promise<boolean> {
+  if (row.channel !== 'comment') return true
+  const id = String(row.inbound_message_id)
+  const business = AI_AGENT_BUSINESSES.find(b => b.code === row.business)
+  if (!business || row.thread_key !== `comment:${id}`) return false
+  const [comment, replies] = await Promise.all([
+    db.from('page_comments').select('comment_id').eq('comment_id', id).eq('page_id', business.pageId)
+      .eq('is_deleted', false).eq('is_hidden', false).eq('from_page', false).is('replied_at', null).is('parent_id', null).maybeSingle(),
+    db.from('page_comments').select('comment_id').eq('parent_id', id).eq('from_page', true).limit(1),
+  ])
+  return !comment.error && comment.data?.comment_id === id && !replies.error && replies.data?.length === 0
+}
+
+/** Both before redrafting and immediately before any live effect. Check the
+ * inbound time, not the later lease time: a staff reply during the outage wins. */
+async function noIntervention(db: RetryDb, row: Row, now: number): Promise<boolean> {
+  const key = String(row.thread_key)
+  const inbound = String(row.inbound_at)
+  const markSince = new Date(Math.floor(Date.parse(inbound) / 1000) * 1000).toISOString()
+  const [commentOk, ...blocks] = await Promise.all([
+    commentStillWaiting(db, row),
+    db.from('inbox_reply_audits').select('id').eq('thread_key', key).gte('created_at', inbound).limit(1),
+    db.from('inbox_ai_agent_actions').select('id').eq('thread_key', key).gt('inbound_at', inbound).limit(1),
+    db.from('inbox_ai_agent_thread_controls').select('thread_key').eq('thread_key', key).eq('paused', true).limit(1),
+    db.from('inbox_ai_agent_presence').select('thread_key').eq('thread_key', key).gte('seen_at', new Date(now - PRESENCE_WINDOW_MS).toISOString()).limit(1),
+    db.from('inbox_thread_stars').select('thread_key').eq('thread_key', key).limit(1),
+    db.from('inbox_thread_marks').select('thread_key').eq('thread_key', key).gte('marked_at', markSince).limit(1),
+  ] as const)
+  return commentOk && blocks.every(({ data, error }) => !error && data?.length === 0)
+}
+
+async function advanceProviderRetry(hold: ProviderHold, final: boolean): Promise<boolean> {
+  try {
+    const previous = final ? retryLeases.get(hold) : hold.decidedAt
+    if (final) retryLeases.delete(hold)
+    const now = Date.now()
+    if (hold.released || !previous || !Number.isSafeInteger(hold.id) || !hold.threadKey || !hold.inboundMessageId) return false
+    const age = now - Date.parse(previous)
+    if (!Number.isFinite(age) || age < 0 || (final ? age >= PROVIDER_RETRY_AFTER_MS : age < PROVIDER_RETRY_AFTER_MS)) return false
+    const db = createAdminClient()
+    const { data: row, error } = await db.from('inbox_ai_agent_actions').select(RETRY_FIELDS)
+      .eq('id', hold.id).eq('thread_key', hold.threadKey).eq('inbound_message_id', hold.inboundMessageId)
+      .eq('decided_at', previous).maybeSingle()
+    if (error || !row || row.decision !== hold.decision || row.inbound_at !== hold.inboundAt ||
+        !automaticProviderHold(row, now) || !(await noIntervention(db, row, now))) return false
+
+    // Compare-and-set. Keep the original verdict and payload during the lease.
+    // Before effectful work, disarm automatic retry even if this worker later
+    // crashes between the order, channel send and final settlement.
+    const update = final
+      ? { decision: 'held', reason: 'send_unavailable', reason_detail: RECOVERY_NOTE }
+      : { decided_at: new Date(now).toISOString() }
+    let write = db.from('inbox_ai_agent_actions').update(update)
+      .eq('id', hold.id).eq('thread_key', hold.threadKey).eq('inbound_message_id', hold.inboundMessageId)
+      .eq('inbound_at', row.inbound_at).eq('decided_at', previous).eq('decision', row.decision).eq('reason', row.reason)
+      .is('retry_requested_at', null).is('retry_requested_by', null).is('flagged_at', null).is('flagged_by', null)
+      .is('delivery_id', null).is('provider_message_id', null).is('audit_id', null)
+      .or('order.is.null') // The top-level PostgREST parameter "order" controls sorting.
+      .is('followup->>agentSteppedInAt', null).is('followup->>agentOrder', null)
+      .is('followup->>agentText', null).is('followup->>customerRepliedAt', null)
+    write = row.reason_detail === null ? write.is('reason_detail', null) : write.eq('reason_detail', row.reason_detail)
+    const action = (row.followup as ActionFollowup | null)?.agentOrderAction
+    write = action ? write.eq('followup->>agentOrderAction', action) : write.is('followup->>agentOrderAction', null)
+    const result = await write.select('id, decided_at').maybeSingle()
+    if (result.error || Number(result.data?.id) !== hold.id || !result.data?.decided_at) return false
+    if (!final) retryLeases.set(hold, result.data.decided_at)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function claimProviderRetry(hold: ProviderHold): Promise<boolean> {
+  return advanceProviderRetry(hold, false)
+}
+
+/** Consumes the lease. A second invocation cannot authorize another send. */
+export function providerTurnStillWaiting(hold: ProviderHold): Promise<boolean> {
+  return advanceProviderRetry(hold, true)
 }
 
 /**
