@@ -12,7 +12,7 @@
 import { productFromAdName } from '@/lib/facebook/ad-product-name'
 import { createHash } from 'node:crypto'
 import { generateText, Output } from 'ai'
-import { describeStandbySkip, standbyNotice, standbyTiersOf, withStandbyModel, type StandbyTier } from '@/lib/ai/standby'
+import { describeProviderFailure, standbyNotice, standbyTiersOf, withStandbyModel, type StandbyTier } from '@/lib/ai/standby'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
@@ -140,28 +140,8 @@ function describeAssistFailure(err: { name?: string; message?: string; statusCod
   if (/NoObjectGenerated|JSONParse|TypeValidation|InvalidResponseData/i.test(name) || /schema|parse/i.test(message) && /output|object/i.test(message)) {
     return 'The AI reply did not come back in the expected shape. Retry AI assistance once; if it repeats, reply manually.'
   }
-  // Every standby tier failed: name each one with ITS reason. The error object
-  // is the LAST tier's (Gemini), so reading its message alone blamed the wrong
-  // account on 7 Oct - OpenAI was only at its minute limit; the two backups
-  // were the ones out of credits.
-  const tiers = standbyTiersOf(err)
-  if (tiers) {
-    const detail = tiers.map(describeStandbySkip).join(' · ')
-    const onlyLimits = tiers.every((t) => t.statusCode === 429 || /rate limit|Too Many Requests/i.test(t.reason))
-    const advice = onlyLimits
-      ? 'Retry in a minute.'
-      : tiers.some((t) => t.statusCode === 429)
-        ? 'Retry in a minute; the backups need the admin to top up their credits.'
-        : 'Reply manually and tell the admin which ones to top up.'
-    return `AI drafting is unavailable - every provider failed. ${detail}. ${advice}`
-  }
-  // AI_RetryError wraps the provider message ("You have no credits remaining ...").
-  if (/no credits|insufficient_quota|billing|prepayment|credit balance|exceeded your current quota/i.test(message)) {
-    return 'AI drafting is paused: an AI provider reports no credits left. Reply manually and tell the admin to check the AI balances.'
-  }
-  if (err?.statusCode === 429 || /rate limit|quota/i.test(message)) return 'All AI providers are at their limit right now (main, Gateway and standby). Retry in a few seconds.'
-  if (err?.statusCode === 401 || err?.statusCode === 403 || /api key|unauthori[sz]ed/i.test(message)) return 'The AI service rejected our credentials. Tell the admin.'
-  if (/timeout|timed out|ECONNRESET|fetch failed|network/i.test(message)) return 'The AI service did not answer in time. Retry AI assistance.'
+  const providerFailure = describeProviderFailure(err)
+  if (providerFailure) return providerFailure
   if (/relation|column|function .* does not exist|permission denied/i.test(message)) return 'A database read behind the draft failed. Tell the admin.'
   return 'Failed to analyse conversation. Retry AI assistance; if it repeats, reply manually.'
 }

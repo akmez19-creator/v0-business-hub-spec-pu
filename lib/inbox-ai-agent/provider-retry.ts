@@ -10,13 +10,22 @@
  * Pure; pinned in scripts/check-ai-agent.ts.
  */
 import type { Decision, HoldReason } from './contract'
+import type { Candidate } from './candidates'
 
 /** Re-draft a provider hold no sooner than this after it was decided (a probe per pass while the main model is still down). */
 export const PROVIDER_RETRY_AFTER_MS = 10 * 60_000
 
-export type ProviderHold = { id: number; threadKey: string; inboundMessageId: string; decidedAt: string | null; released?: boolean }
+export type ProviderHold = {
+  id: number
+  threadKey: string
+  inboundMessageId: string
+  inboundAt?: string | null
+  decision?: 'held' | 'failed'
+  decidedAt: string | null
+  released?: boolean
+}
 
-const PROVIDER_FAILURE = /every provider failed|out of credits|at (?:its|their) limit|rate.?limit|quota|Too Many Requests|insufficient_quota/i
+const PROVIDER_FAILURE = /every provider failed|out of credits|no credits|insufficient credits|positive credit balance|at (?:its|their) limit|rate.?limit|quota|Too Many Requests|insufficient_quota/i
 
 /** The row was held for the provider's sake, not the message's. */
 export function isProviderHold(row: { decision: Decision | string; reason: HoldReason | string | null; reasonDetail: string | null }): boolean {
@@ -38,6 +47,50 @@ export function retryableHolds(holds: ProviderHold[], now: number, retryAfterMs 
   // A hold a person released is ready at once; provider holds wait out the probe interval.
   .filter((h) => h.released || now - age(h) >= retryAfterMs)
   .sort((a, b) => age(a) - age(b) || a.id - b.id)
+}
+
+/**
+ * Only schedule candidates already eligible in Leads. Inbox lists do not carry
+ * the newest DM's ID, so an already handled chat can otherwise consume one of
+ * the first 40 slots on every pass. Use time only to rank the queue. The
+ * transcript and the conditional claim must still match the exact message.
+ */
+export function scheduleProviderRecovery(candidates: Candidate[], due: ProviderHold[], limit: number): Candidate[] {
+  if (limit <= 0) return []
+  const waiting = new Map<string, ProviderHold>()
+  for (const hold of due) {
+    if (hold.released || !hold.inboundAt) continue
+    const prior = waiting.get(hold.threadKey)
+    if (!prior || Date.parse(hold.inboundAt) > Date.parse(prior.inboundAt!)) waiting.set(hold.threadKey, hold)
+  }
+  const ordinary: Candidate[] = []
+  const recovery: { candidate: Candidate; at: number }[] = []
+  for (const candidate of candidates) {
+    const hold = waiting.get(candidate.key)
+    const at = Date.parse(hold?.inboundAt ?? '')
+    if (hold && Number.isFinite(at) && (candidate.thread.channel === 'comment'
+      ? hold.inboundMessageId === candidate.thread.nativeId
+      : Math.floor(at / 1000) === Math.floor(Date.parse(candidate.thread.updatedAt ?? '') / 1000))) {
+      recovery.push({ candidate, at })
+    } else {
+      ordinary.push(candidate)
+    }
+  }
+  // Oldest customer messages expire first. Keep room for new conversations
+  // even during a large outage, and use spare capacity for either side.
+  recovery.sort((a, b) => a.at - b.at)
+  const reserved = Math.min(recovery.length, Math.ceil(limit / 3))
+  const fresh = ordinary.slice(0, limit - reserved)
+  const queue: Candidate[] = []
+  let next = 0
+  // A busy pass can reach its time budget before its count limit. Put one
+  // recovery in the first three workers, then continue at the same ratio.
+  for (const [i, candidate] of fresh.entries()) {
+    queue.push(candidate)
+    if (i % 2 === 1 && next < reserved) queue.push(recovery[next++].candidate)
+  }
+  while (queue.length < limit && next < recovery.length) queue.push(recovery[next++].candidate)
+  return queue
 }
 
 /**
@@ -82,7 +135,7 @@ export async function awaitProbe(state: ProviderState): Promise<boolean> {
   return state.mainModelUp
 }
 
-/** A successful draft that did not come from the standby model. */
-export function servedByMainModel(assist: { success: boolean; reply?: string | null; notice?: string | null }): boolean {
-  return Boolean(assist.success && assist.reply && !/standby/i.test(assist.notice ?? ''))
+/** A deterministic template or a Gemini draft with a replaced notice is not a recovery signal. */
+export function servedByMainModel(assist: { success: boolean; reply?: string | null; notice?: string | null; servedBy?: string | null }): boolean {
+  return Boolean(assist.success && assist.reply?.trim() && (assist.servedBy === 'openai' || assist.servedBy === 'gateway'))
 }

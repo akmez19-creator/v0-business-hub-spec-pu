@@ -45,19 +45,43 @@ function tiers(): { tier: StandbyTier; model: LanguageModel }[] {
   return list
 }
 
-/** Errors that mean "this provider cannot serve us right now" - try the next one. */
-export function isStandbyWorthy(err: unknown): boolean {
-  const e = err as { statusCode?: number; message?: string; name?: string } | null
-  const status = e?.statusCode
-  const message = e?.message ?? ''
-  if (status === 429 || status === 402) return true
-  if (status !== undefined && status >= 500) return true
-  if (/rate limit|quota|no credits|insufficient_quota|billing|overloaded|capacity|Too Many Requests/i.test(message)) return true
-  if (e?.name === 'AbortError' || e?.name === 'TimeoutError') return true
-  return /timeout|timed out|ECONNRESET|fetch failed|network/i.test(message)
+type ProviderIssue = 'credits' | 'rate' | 'credentials' | 'timeout' | 'unavailable'
+type ProviderError = {
+  statusCode?: number; name?: string; message?: string; code?: string; type?: string
+  data?: { error?: { code?: string; type?: string; message?: string } }
+  responseBody?: string; lastError?: ProviderError
 }
 
-export type StandbySkip = { tier: StandbyTier; reason: string; statusCode?: number }
+// OpenAI uses 429 for exhausted credit AND temporary limits. Classify before
+// truncating the provider's message for logs, including SDK-wrapped errors.
+function providerIssue(err: unknown): ProviderIssue | null {
+  const outer = typeof err === 'string' ? { message: err } : err as ProviderError | null
+  const e = outer?.lastError ?? outer
+  if (!e || /NoObjectGenerated|JSONParse|TypeValidation|InvalidResponseData/i.test(e.name ?? '')) return null
+  let detail = e.data?.error
+  if (!detail && typeof e.responseBody === 'string' && e.responseBody.length <= 8192) {
+    try { detail = JSON.parse(e.responseBody)?.error } catch { /* Not a provider JSON response. */ }
+  }
+  const status = e.statusCode
+  const codes = [e.code, e.type, detail?.code, detail?.type].join(' ')
+  const message = [e.message, detail?.message, e === outer ? null : outer?.message].join(' ')
+  if (status === 401 || status === 403) return 'credentials'
+  if (status === 402 || /insufficient_quota|billing_hard_limit|insufficient_credits/i.test(codes)) return 'credits'
+  if (/no credits?|out of credits?|insufficient[_ ](?:credits?|quota)|credit balance|credits? (?:are )?(?:depleted|exhausted)|prepayment|exceeded your current quota|billing[_ ](?:hard[_ ]limit|quota)/i.test(message)) return 'credits'
+  if (status === 429 || /rate_limit_exceeded/i.test(codes) || /rate.?limit|quota|too many requests/i.test(message)) return 'rate'
+  if (/api key|unauthori[sz]ed/i.test(message)) return 'credentials'
+  if (status === 408 || e.name === 'AbortError' || e.name === 'TimeoutError' || /timeout|timed out|AbortError|ECONNRESET|fetch failed|network/i.test(message)) return 'timeout'
+  if ((status ?? 0) >= 500 || /overloaded|capacity|billing/i.test(message)) return 'unavailable'
+  return null
+}
+
+/** Credentials and malformed responses still stop the chain. */
+export function isStandbyWorthy(err: unknown): boolean {
+  const issue = providerIssue(err)
+  return issue !== null && issue !== 'credentials'
+}
+
+export type StandbySkip = { tier: StandbyTier; reason: string; statusCode?: number; issue?: ProviderIssue }
 export type StandbyOutcome<T> = { value: T; tier: StandbyTier; skipped: StandbySkip[] }
 
 /**
@@ -80,22 +104,42 @@ export const STANDBY_TIER_NAMES: Record<StandbyTier, string> = {
   gemini: 'Gemini (Google)',
 }
 
-/** One human phrase per failed tier: "OpenAI: at its per-minute limit". */
+function skipIssue(skip: StandbySkip) {
+  return skip.issue ?? providerIssue({ message: skip.reason, statusCode: skip.statusCode })
+}
+
+const issueLabels: Record<ProviderIssue, string> = {
+  credits: 'out of credits',
+  rate: 'at its per-minute limit',
+  credentials: 'rejected our key',
+  timeout: 'did not answer in time',
+  unavailable: 'provider error',
+}
+
 export function describeStandbySkip(skip: StandbySkip): string {
-  const m = skip.reason
-  const why =
-    skip.statusCode === 402 || /no credits|insufficient_quota|billing|prepayment|credit balance|exceeded your current quota/i.test(m)
-      ? 'out of credits'
-      : skip.statusCode === 429 || /rate limit|Too Many Requests/i.test(m)
-        ? 'at its per-minute limit'
-        : skip.statusCode === 401 || skip.statusCode === 403 || /api key|unauthori[sz]ed/i.test(m)
-          ? 'rejected our key'
-          : /timeout|timed out|AbortError/i.test(m)
-            ? 'did not answer in time'
-            : (skip.statusCode ?? 0) >= 500 || /overloaded|capacity/i.test(m)
-              ? 'provider error'
-              : m.replace(/^\d*\s*/, '').slice(0, 60) || 'failed'
-  return `${STANDBY_TIER_NAMES[skip.tier]}: ${why}`
+  const issue = skipIssue(skip)
+  return STANDBY_TIER_NAMES[skip.tier] + ': ' + (issue ? issueLabels[issue] : 'failed')
+}
+
+/** Never infer billing from a 429 alone or blame the last provider for the others. */
+export function describeProviderFailure(err: unknown): string | null {
+  const tiers = standbyTiersOf(err)
+  if (tiers) {
+    const issues = tiers.map(skipIssue)
+    const advice = issues.includes('credits')
+      ? 'Reply manually and ask the admin to check the affected balances.'
+      : issues.every(issue => issue === 'rate')
+        ? 'Retry in a minute.'
+        : 'Try again shortly or reply manually.'
+    return 'AI drafting is unavailable - every provider failed. ' + tiers.map(describeStandbySkip).join(' · ') + '. ' + advice
+  }
+  switch (providerIssue(err)) {
+    case 'credits': return 'An AI provider is out of credits. Reply manually and ask the admin to check the balance.'
+    case 'rate': return 'An AI provider reached its rate limit. Retry in a minute.'
+    case 'credentials': return 'The AI service rejected our credentials. Tell the admin.'
+    case 'timeout': return 'The AI service did not answer in time. Retry AI assistance.'
+    default: return null
+  }
 }
 
 /**
@@ -119,10 +163,11 @@ export async function withStandbyModel<T>(
       if (skipped.length) console.warn('[ai-standby] served by', candidate.tier, 'after', skipped.map((s) => `${s.tier}: ${s.reason}`).join(' | '))
       return { value, tier: candidate.tier, skipped }
     } catch (err) {
-      lastError = err
-      if (!isStandbyWorthy(err)) throw err
-      const e = err as { statusCode?: number; message?: string }
-      skipped.push({ tier: candidate.tier, statusCode: e?.statusCode, reason: `${e?.statusCode ?? ''} ${(e?.message ?? '').slice(0, 120)}`.trim() })
+      lastError = typeof err === 'string' ? new Error(err) : err
+      const issue = providerIssue(err)
+      if (!issue || issue === 'credentials') throw err
+      const e = lastError as ProviderError
+      skipped.push({ tier: candidate.tier, issue, statusCode: e?.statusCode, reason: `${e?.statusCode ?? ''} ${(e?.message ?? '').slice(0, 120)}`.trim() })
     }
   }
   // Every tier refused. The last error keeps its name/status for callers that
@@ -135,5 +180,5 @@ export async function withStandbyModel<T>(
 
 /** One line for the agent when a draft came from the last-resort model. */
 export function standbyNotice(tier: StandbyTier): string | null {
-  return tier === 'gemini' ? 'Drafted by the standby model (Gemini) because the main AI is at its limit - read it closely before sending.' : null
+  return tier === 'gemini' ? 'Drafted by the standby model (Gemini) because the main AI is unavailable. Read it closely before sending.' : null
 }

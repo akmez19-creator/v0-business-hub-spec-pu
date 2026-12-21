@@ -468,9 +468,11 @@ console.log('\nPROVIDER RETRY - a hold caused by the provider is drafted again o
   check('mayRetry: first probe allowed while the main model is unknown', mayRetry({ mainModelUp: false, probesUsed: 0 }), true)
   check('mayRetry: second retry refused until the main model answered', mayRetry({ mainModelUp: false, probesUsed: 1 }), false)
   check('mayRetry: free once the main model answered', mayRetry({ mainModelUp: true, probesUsed: 5 }), true)
-  check('servedByMainModel: plain success', servedByMainModel({ success: true, reply: 'Rs 475. Where to deliver?', notice: null }), true)
+  check('servedByMainModel: plain success', servedByMainModel({ success: true, servedBy: 'openai', reply: 'Rs 475. Where to deliver?', notice: null }), true)
+  check('servedByMainModel: a fixed template proves nothing', servedByMainModel({ success: true, servedBy: null, reply: 'Thanks!' }), false)
+  check('servedByMainModel: Gemini without a notice is still standby', servedByMainModel({ success: true, servedBy: 'gemini', reply: 'Hello' }), false)
   check('servedByMainModel: standby notice is not the main model', servedByMainModel({ success: true, reply: 'x', notice: standby }), false)
-  check('servedByMainModel: an unpriced notice still came from the main model', servedByMainModel({ success: true, reply: 'x', notice: '"Sleeve" has no selling price in the catalogue (Rs 0)' }), true)
+  check('servedByMainModel: an unpriced notice still came from the main model', servedByMainModel({ success: true, servedBy: 'gateway', reply: 'x', notice: '"Sleeve" has no selling price in the catalogue (Rs 0)' }), true)
   check('servedByMainModel: a failure is not', servedByMainModel({ success: false, reply: null, notice: null }), false)
 
   // Parallel workers: the first retry probes, the others wait for its verdict.

@@ -28,10 +28,10 @@ import { assistContextChanged, decide, type AddOnTarget } from './gate'
 import { verifySalesOffer } from './sales-offers'
 import { checkSalesAction } from './sales-policy'
 import { updateFollowups } from './followups'
-import { awaitProbe, holdKey, newProviderState, retryableHolds, servedByMainModel, takeProbe, type ProviderState } from './provider-retry'
+import { awaitProbe, holdKey, newProviderState, retryableHolds, scheduleProviderRecovery, servedByMainModel, takeProbe, type ProviderHold, type ProviderState } from './provider-retry'
 import {
-  claimInbound, countDrafts, decidedInboundIds, expireReleases, failStaleClaims, finishRun, humanHolds, humanPresence, lastSentReplies, loadConfigs,
-  mauritiusDayStartIso, pausedThreadKeys, providerHolds, releaseClaim, releasedHolds, settleAction, spendReleases, startRun,
+  claimInbound, claimProviderRetry, countDrafts, decidedInboundIds, expireReleases, failStaleClaims, finishRun, humanHolds, humanPresence, lastSentReplies, loadConfigs,
+  mauritiusDayStartIso, pausedThreadKeys, providerHolds, providerTurnStillWaiting, releaseClaim, releasedHolds, settleAction, spendReleases, startRun,
 } from './store'
 
 export type PassOptions = {
@@ -119,16 +119,21 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
       lastSentReplies(allCandidates.map((c) => c.key)),
       // The panel's locality list, read once per pass like the panel reads it once per session.
       fetchExtensionSettings(http).then((r) => (r.ok && Array.isArray(r.body?.regions) ? r.body.regions : [])).catch(() => [] as string[]),
-      providerHolds(allCandidates.map((c) => c.key)),
+      providerHolds(allCandidates.map((c) => c.key), released.length > 0),
     ])
     // A turn held only because the provider was down is not decided: the
     // customer is still waiting on it, so it goes back through the gate.
-    const retries = new Map(retryableHolds(holds, now).map((h) => [holdKey(h.threadKey, h.inboundMessageId), h.id]))
+    // Recovery must come from an eligible Leads conversation. A manually
+    // released historical row cannot bring a different provider hold along.
+    const due = retryableHolds(holds, now).filter(h => h.released ||
+      (queuedKeys.has(h.threadKey) && Date.parse(h.inboundAt ?? '') > now - REPLY_WINDOW_MS))
+    const retries = new Map(due.map(h => [holdKey(h.threadKey, h.inboundMessageId), h]))
     for (const key of retries.keys()) decided.delete(key)
     const selection = selectCandidates({
       candidates: allCandidates, configs, pausedKeys: paused, presence, decided,
       inboundIdOf: (c) => (c.thread.channel === 'comment' ? c.thread.nativeId : null),
-      limit: options.limit ?? 40,
+      // Apply the pass limit after reserving space for the recovery backlog.
+      limit: allCandidates.length,
     })
 
     for (const b of active) {
@@ -160,10 +165,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
     }
 
     const today = todayInMauritius()
-    // Fresh turns first: one of them answered by the main model is what lets
-    // the held backlog be drafted freely behind them.
-    const heldThreadKeys = new Set(holds.map((h) => h.threadKey))
-    const queue = [...selection.draft.filter((c) => !heldThreadKeys.has(c.key)), ...selection.draft.filter((c) => heldThreadKeys.has(c.key))]
+    const queue = scheduleProviderRecovery(selection.draft, due, options.limit ?? 40)
     const provider = newProviderState()
     const worker = async () => {
       for (;;) {
@@ -210,8 +212,8 @@ type HandleArgs = {
   previousReply: string | null
   decided: Set<string>
   remaining: Map<BusinessCode, number>
-  /** Provider holds this pass may draft again: `${threadKey}\0${inboundId}` -> action row id. */
-  retries: Map<string, number>
+  /** Provider holds this pass may draft again: `${threadKey}\0${inboundId}` -> exact decision. */
+  retries: Map<string, ProviderHold>
   /** Shared across the pass's workers: has the main model answered yet, how many probes went out. */
   provider: ProviderState
 }
@@ -228,6 +230,7 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
   if (!inbound) { skip('no_inbound'); return }
   if (decided.has(`${c.key}\u0000${inbound.id}`)) { skip('claimed'); return }
   const retryOf = retries.get(holdKey(c.key, inbound.id)) ?? null
+  const automatic = retryOf && !retryOf.released ? retryOf : null
 
   // A human spoke on this thread minutes ago and the customer came back: the
   // human is in the conversation. Our own last reply does not count.
@@ -248,39 +251,55 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
   if (retryOf !== null) {
     if (takeProbe(provider)) isProbe = provider.probe !== null && !provider.mainModelUp
     else if (!(await awaitProbe(provider))) { skip('provider_down'); return }
-    actionId = retryOf
+    actionId = retryOf.id
   } else {
     const claimed = await claimInbound({ business: c.business.code, channel: thread.channel, threadKey: c.key, customerName: displayName(c), inboundMessageId: inbound.id, inboundAt: inbound.at, customerText: inbound.text })
     if (claimed === null) { skip('claimed'); return }
     actionId = claimed
   }
 
-  // Draft: the composer's request, with unreadable media NOT waived.
+  // A failed claim says nothing about the provider. Release its probe slot
+  // so another waiting customer can test recovery during this pass.
   let contextVersion: number | undefined
-  if (thread.channel === 'whatsapp') {
-    const identityWa = whatsappIdentity({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId })
-    if (identityWa) {
-      const readiness = await fetch(`${http.baseUrl}/api/inbox/whatsapp/readiness?phoneNumberId=${encodeURIComponent(identityWa.phoneNumberId)}&waId=${encodeURIComponent(identityWa.waId)}`, { headers: { Cookie: http.cookieHeader }, cache: 'no-store' })
-        .then((r) => r.json() as Promise<{ readiness?: { contextVersion?: number } }>).catch(() => null)
-      contextVersion = readiness?.readiness?.contextVersion
-    }
-  }
-  const body = assistBody(thread, toTurns(thread, transcript.messages), c.business.code, false)
-  if (thread.channel === 'whatsapp') {
-    body.expectedContextVersion = contextVersion
-    body.pageId = c.business.pageId
-  }
   let assist: AssistResponse
+  let attempted = false
   try {
+    if (automatic && !(await claimProviderRetry(automatic))) { skip('claimed'); return }
+    if (thread.channel === 'whatsapp') {
+      const identityWa = whatsappIdentity({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId })
+      if (identityWa) {
+        const readiness = await fetch(`${http.baseUrl}/api/inbox/whatsapp/readiness?phoneNumberId=${encodeURIComponent(identityWa.phoneNumberId)}&waId=${encodeURIComponent(identityWa.waId)}`, { headers: { Cookie: http.cookieHeader }, cache: 'no-store' })
+          .then((r) => r.json() as Promise<{ readiness?: { contextVersion?: number } }>).catch(() => null)
+        contextVersion = readiness?.readiness?.contextVersion
+      }
+    }
+    const body = assistBody(thread, toTurns(thread, transcript.messages), c.business.code, false)
+    if (thread.channel === 'whatsapp') {
+      body.expectedContextVersion = contextVersion
+      body.pageId = c.business.pageId
+    }
+    attempted = true
     const assistResult = await requestAssist(http, body)
     assist = assistResult.body ?? { success: false, error: `HTTP ${assistResult.status}` }
     if (servedByMainModel(assist)) provider.mainModelUp = true
   } finally {
-    if (isProbe) provider.settleProbe()
+    if (isProbe) {
+      provider.settleProbe()
+      if (!attempted) {
+        provider.probesUsed = 0
+        provider.probe = null
+      }
+    }
   }
   // The model has been paid for this turn: the cap is spent here, whatever the gate decides next.
   if (assist.success && assist.reply) remaining.set(c.business.code, (remaining.get(c.business.code) ?? 1) - 1)
   if (assistContextChanged(assist)) { await releaseClaim(actionId); skip('context_changed'); return }
+  // A recovered turn always needs a new main-model response. A template,
+  // failed request or standby draft cannot authorize its order or reply.
+  if (automatic && !servedByMainModel(assist)) {
+    if (assist.servedBy === 'gemini' || !assist.success) provider.mainModelUp = false
+    if (assist.success && !assist.notice) { skip('provider_down'); return }
+  }
 
   // What the gate needs that the draft alone does not say: live open orders on
   // the phone, and - for an addition - the one a new item rides with.
@@ -312,6 +331,8 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
     tally.held++
     return
   }
+
+  if (automatic && !servedByMainModel(assist)) { skip('provider_down'); return }
 
   // Sam Sam (25 Nov): booked on another Sam Sam's number, asked for a valid one,
   // answered "57888786" - and the AI sent "Noted, we have your number" with the
@@ -379,6 +400,17 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
     await settleAction(actionId, { decision: 'held', reason: 'agent_has_it', reasonDetail: 'An agent took this lead over while the AI was drafting.', replyText: verdict.reply, assist: snapshot })
     tally.held++
     return
+  }
+
+  if (automatic) {
+    // Recheck the live switches and acquire the one-time send barrier before
+    // the first external write. A failed send must never become a new order.
+    const current = (await loadConfigs())[c.business.code]
+    if (current.mode !== 'live' || !current.channels[thread.channel] ||
+        (verdict.order && !current.orders) || !(await providerTurnStillWaiting(automatic))) {
+      skip('context_changed')
+      return
+    }
   }
 
   let deliveryId: string | null = null
