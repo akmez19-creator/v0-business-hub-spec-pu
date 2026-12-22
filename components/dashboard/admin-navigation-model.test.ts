@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { adminModules, adminTvDestinations, findAdminDestination, getAdminNavigationDestinations } from './admin-navigation-model'
+import { adminModules, adminTvDestinations, canOpenSalesTv, findAdminDestination, getAdminNavigationDestinations, salesTv2 } from './admin-navigation-model'
 import { getNavigationDestinations } from './navigation-model'
 
 describe('admin workspace navigation', () => {
@@ -23,7 +23,20 @@ describe('admin workspace navigation', () => {
     expect(before.find(page => page.href === '/dashboard/ads')?.group).toBe('customers')
   })
 
-  it('recognises both TV views and their ordinary pages independently', () => {
+  it('places the new wall beside the original one and preserves Ads Manager access', () => {
+    expect(adminTvDestinations.map(page => page.href)).toEqual([
+      '/dashboard/deliveries/tv', '/dashboard/ads?view=tv', '/dashboard/ads/tv2',
+    ])
+    expect(salesTv2).toMatchObject({ label: 'Sales TV 2.0', group: 'intelligence' })
+    expect(canOpenSalesTv('admin')).toBe(true)
+    expect(canOpenSalesTv('manager')).toBe(true)
+    for (const role of ['marketing_agent', 'marketing_back_office', 'marketing_front_office', 'contractor', 'rider', 'storekeeper', 'supplier'] as const) {
+      expect(canOpenSalesTv(role)).toBe(false)
+    }
+  })
+
+  it('recognises all TV views and their ordinary pages independently', () => {
+    expect(findAdminDestination('/dashboard/ads/tv2', 'period=today')).toEqual(salesTv2)
     expect(findAdminDestination('/dashboard/ads', 'view=tv&period=today')?.label).toBe('Sales TV')
     expect(findAdminDestination('/dashboard/ads', 'period=today')?.label).toBe('Ads Manager')
     expect(findAdminDestination('/dashboard/deliveries/tv', '')?.label).toBe('Operations TV')

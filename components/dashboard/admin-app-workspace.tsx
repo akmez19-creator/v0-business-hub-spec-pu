@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { ArrowUpRight, ChevronDown, ChevronRight, Grid2X2, Home, LogOut, Search, Smartphone, Star, Truck, Tv, User, X } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, ChevronRight, Grid2X2, Home, LogOut, Search, Smartphone, Star, User, X } from 'lucide-react'
 import type { Profile } from '@/lib/types'
 import { createClient } from '@/lib/supabase/client'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -149,8 +149,11 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
     <nav className={styles.bottomNav} aria-label="Mobile navigation">
       <AdminHomeLink aria-current={isHome && !activeModule ? 'page' : undefined}><Home aria-hidden="true" /><span>Home</span></AdminHomeLink>
       <button onClick={event => openMenu('modules', event.currentTarget)} aria-haspopup="dialog" aria-expanded={menu === 'modules'} data-active={Boolean(activeModule) || undefined}><Grid2X2 aria-hidden="true" /><span>Modules</span></button>
-      <Link href="/dashboard/deliveries/tv" prefetch={false}><Truck aria-hidden="true" /><span>Operations TV</span></Link>
-      <Link href="/dashboard/ads?view=tv" prefetch={false}><Tv aria-hidden="true" /><span>Sales TV</span></Link>
+      {adminTvDestinations.map(page => (
+        <Link key={page.href} href={page.href} prefetch={false} aria-current={current?.href === page.href ? 'page' : undefined}>
+          <page.icon aria-hidden="true" /><span>{page.label}</span>
+        </Link>
+      ))}
     </nav>
     {accountPanel && <AdminAccountPanel onClose={() => { setAccountPanel(false); accountPanelButton.current?.focus() }} />}
     <p className={styles.srOnly} role="status">{notice}</p>

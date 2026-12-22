@@ -81,6 +81,7 @@
  .displays { margin-top:20px; padding:18px; gap:17px; }
  .displays > .displayActions { display:grid; width:100%; grid-template-columns:1fr 1fr; gap:8px; }
  .displayActions a { font-size:11px; padding:10px 8px; gap:6px; }
+ .displayActions a:first-child { grid-column:1 / -1; }
  .displayActions a svg:last-child { display:none; }
  .toolGrid { grid-template-columns:1fr; }
  .tool { min-height:84px; padding:14px 10px 14px 13px; gap:10px; }
