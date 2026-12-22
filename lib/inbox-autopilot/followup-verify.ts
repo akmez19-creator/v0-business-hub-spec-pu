@@ -3,9 +3,10 @@
  * any figure, date, offer or link that our own earlier messages did not already say.
  * Pure so scripts/check-followup-ladder.ts can pin it.
  */
+import { hasCancellationClaim, latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
 import type { LadderMessage } from './followup-schedule'
 
-export type FollowupVerdict = { ok: true; text: string } | { ok: false; reason: 'text_empty' | 'text_too_long' | 'text_has_link' | 'text_unverified_figure' | 'text_unverified_offer' | 'text_confirms_order' | 'text_asks_payment' }
+export type FollowupVerdict = { ok: true; text: string } | { ok: false; reason: 'text_empty' | 'text_too_long' | 'text_has_link' | 'text_unverified_figure' | 'text_unverified_offer' | 'text_confirms_order' | 'text_asks_payment' | 'cancellation_review' }
 const normal = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 const OFFER_WORDS = /\b(?:discount|remise|rabais|promo(?:tion)?|reduction|réduction|special offer|offre speciale|gratuit|gratis|free|b1g1|buy one|cadeau|gift|special price|prix special)\b|%/i
 const CONFIRMS_ORDER = /\b(?:order (?:is |has been )?(?:confirmed|placed|booked|registered)|commande (?:est )?(?:confirmee|enregistree|validee)|komann (?:finn )?(?:konfirme|anrezistre))\b/i
@@ -20,6 +21,7 @@ export function verifyFollowupText(candidate: string, thread: readonly LadderMes
   const text = candidate.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\s+\n/g, '\n').replace(/[ \t]{2,}/g, ' ').trim()
   if (text.length < 8) return { ok: false, reason: 'text_empty' }
   if (text.length > 400) return { ok: false, reason: 'text_too_long' }
+  if (hasCancellationClaim(text) || latestRunRequestsCancellation(thread)) return { ok: false, reason: 'cancellation_review' }
   if (LINK.test(text)) return { ok: false, reason: 'text_has_link' }
   const ours = normal(thread.filter(m => m.direction === 'out' && m.text).map(m => m.text).join('\n'))
   // Numbers are compared as digit runs so "Rs 1,290", "1290" and "1.290" are the same figure.

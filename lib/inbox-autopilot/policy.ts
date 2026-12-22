@@ -1,3 +1,4 @@
+import { latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
 import { createHash } from 'node:crypto'
 import { priceFor, setSize, type QuickOrderProduct } from '@/lib/orders/quick-order'
 import type { ContextMessage, TrustedContext } from './context'
@@ -50,6 +51,7 @@ export function knownStaffIssue(context:TrustedContext):'customer_issue'|'exchan
   if(!context.eligible||!context.latestInbound)return null
   const latest=context.messages.find(m=>m.id===context.latestInbound!.id&&m.direction==='in')
   if(!latest)return null
+  if (latestRunRequestsCancellation(context.messages)) return 'exchange_or_change_request'
   return issueContext.test(normal(latest.text))?'customer_issue':changeContext.test(normal(latest.text))?'exchange_or_change_request':null
 }
 const confirmedOrder = /\b(?:order (?:is )?(?:confirmed|placed|delivered)|commande (?:est )?confirmee|komann (?:finn )?konfirme|delivery completed|livraison effectuee)\b/i
@@ -69,7 +71,7 @@ export function buildReplyPlan(decision: ReplyDecision, context: TrustedContext,
   // Persist a specific handoff reason so exchanges and customer issues remain
   // visible to staff instead of disappearing into a generic review result.
   if (decision.intent === 'complaint' || issueContext.test(normal(latestMessage.text))) return stop('customer_issue')
-  if (decision.intent === 'change_order' || changeContext.test(normal(latestMessage.text))) return stop('exchange_or_change_request')
+  if (decision.intent === 'change_order' || changeContext.test(normal(latestMessage.text)) || latestRunRequestsCancellation(context.messages)) return stop('exchange_or_change_request')
   const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Indian/Mauritius',year:'numeric',month:'2-digit',day:'2-digit'}).format(now)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) || deliveryDate < today || !Number.isFinite(Date.parse(deliveryDate)) || new Date(deliveryDate).toISOString().slice(0,10)!==deliveryDate) return stop('delivery_date_required')
   if(staffContext.test(normal(latestMessage.text)))return stop('staff_judgement_required')

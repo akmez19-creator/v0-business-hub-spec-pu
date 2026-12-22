@@ -1,24 +1,35 @@
 import Link from 'next/link'
+import { Suspense } from 'react'
 import { PhoneCall } from 'lucide-react'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { summarizeRoundCalls } from '@/lib/confirmation-calls'
-import { canPlanRoundStock, hasRoundIssue, isCallExcludedFromRound, ROUND_ASSIGNABLE_STATUSES, ROUND_DISPATCH_FIELDS, type RoundDispatchOrder } from '@/lib/stock/live-opening-rows'
+import { canPlanRoundStock, hasRoundIssue, isCallExcludedFromRound, ROUND_ASSIGNABLE_STATUSES, ROUND_DISPATCH_FIELDS } from '@/lib/stock/live-opening-rows'
+import type { ReviewOrder } from '@/lib/stock/round-review'
+import type { loadAddressReviews } from '@/lib/dispatch-address'
+import { RoundExceptions } from './round-exceptions'
 
-type SummaryOrder = RoundDispatchOrder & { qty: number | null; rider_id: string | null; riders: { name: string } | { name: string }[] | null }
+type SummaryProps = {
+  db: SupabaseClient
+  date: string
+  canReview: boolean
+  showExceptions: boolean
+  assignment?: { orders: ReviewOrder[]; reviews: Awaited<ReturnType<typeof loadAddressReviews>> }
+}
 
-export async function RoundCallSummary({ db, date, canReview }: { db: SupabaseClient; date: string; canReview: boolean }) {
-  const orders: SummaryOrder[] = []
-  for (let offset = 0; ; offset += 500) {
-    const { data, error } = await db.from('deliveries').select(`id, qty, rider_id, riders(name), stock_out, stock_out_at, replacement_from_van, reschedule_stock_mode, delivery_date, rescheduled_to, ${ROUND_DISPATCH_FIELDS}`)
-      .eq('active_date', date).in('status', ROUND_ASSIGNABLE_STATUSES).or('sales_type.is.null,sales_type.neq.refund')
+export async function RoundCallSummary({ db, date, canReview, showExceptions, assignment }: SummaryProps) {
+  const all: ReviewOrder[] = assignment?.orders ?? []
+  for (let offset = 0; !assignment; offset += 500) {
+    const { data, error } = await db.from('deliveries').select(`id, order_code, customer_name, products, locality, delivery_verified_addresses(detail, locality, verified_at), created_at, contact_1, manual_unassigned_on, qty, rider_id, riders(name), stock_out, stock_out_at, replacement_from_van, reschedule_stock_mode, delivery_date, rescheduled_to, ${ROUND_DISPATCH_FIELDS}`)
+      .eq('active_date', date).in('status', ROUND_ASSIGNABLE_STATUSES)
       .order('id').range(offset, offset + 499)
     if (error) {
       return <p role="status" className="rounded-xl border border-border bg-card p-3 text-sm">Could not check call status. Check with Lead Desk before loading or printing.</p>
     }
-    orders.push(...(data ?? []) as SummaryOrder[])
+    all.push(...(data ?? []))
     if ((data?.length ?? 0) < 500) break
   }
-  if (!orders.length) return null
+  if (!all.length) return null
+  const orders = all.filter(o => o.sales_type !== 'refund')
   const calls = summarizeRoundCalls(orders)
   const byRider = new Map<string, { name: string; orders: number; units: number }>()
   let issuedForReview = 0
@@ -35,6 +46,9 @@ export async function RoundCallSummary({ db, date, canReview }: { db: SupabaseCl
   return (
     <section aria-label="Confirmation calls for this round" className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
       <h2 className="flex items-center gap-2 text-sm font-semibold"><PhoneCall className="size-4 text-primary" aria-hidden="true" /> Confirmation calls for this round</h2>
+      {showExceptions && <Suspense fallback={<p role="status" className="text-xs">Checking orders outside assignment…</p>}>
+        <RoundExceptions db={db} date={date} orders={all} canReview={canReview} readyReviews={assignment?.reviews} />
+      </Suspense>}
       <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <li><strong className="text-foreground">{calls.confirmed}</strong> confirmed{calls.alreadyCalled > 0 ? ` (${calls.alreadyCalled} already called)` : ''}</li>
         <li><strong className="text-foreground">{calls.notLogged}</strong> not logged</li>

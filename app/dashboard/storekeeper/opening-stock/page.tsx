@@ -13,6 +13,7 @@ import { LOADED_STATUSES } from '@/lib/stock-outgoing'
 import { RoundCallSummary } from '@/components/storekeeper/round-call-summary'
 import { planningDay } from '@/lib/planning-day'
 import { fetchAll } from '@/lib/supabase/fetch-all'
+import { AI_AGENT_EMAIL } from '@/lib/inbox-ai-agent/contract'
 
 /**
  * Storekeeper › Opening stock: the owner's "STOCK SHEET DAILY" - products down, riders across, units in the
@@ -38,7 +39,7 @@ export default async function OpeningStockPage({ searchParams }: { searchParams:
     const rows = liveOpeningRows(due, rolled, date)
     return (
       <div className="mx-auto flex max-w-5xl flex-col gap-3 px-3">
-        <RoundCallSummary db={db} date={date} canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />
+        <RoundCallSummary db={db} date={date} showExceptions={user.email?.toLowerCase() !== AI_AGENT_EMAIL && (profile.role === 'admin' || profile.approved === true)} canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />
         {(profile.role === 'admin' || profile.approved === true) && (
           <Suspense fallback={null}>
             <OpeningProductCheck rows={rows} date={date} db={db} />

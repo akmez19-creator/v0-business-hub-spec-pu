@@ -57,10 +57,11 @@ const rs = (n: number) => `Rs ${n.toLocaleString('en-GB')}`
 
 type CallBookingOptions = { catalogue: QuickOrderProduct[]; today: string; holidays: Holiday[]; deliveryDays: string[] }
 
-export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, addressCheckUnavailable, ...booking }: { orders: ConfirmOrder[]; addressCheckUnavailable?: boolean; agentName: string; loadedAt: number; roundDay?: string | null } & CallBookingOptions) {
+export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, addressCheckUnavailable, focusId, ...booking }: { orders: ConfirmOrder[]; focusId?: string; addressCheckUnavailable?: boolean; agentName: string; loadedAt: number; roundDay?: string | null } & CallBookingOptions) {
   const [language, setLanguage] = useState<CallLanguage>('mfe')
-  const [tab, setTab] = useState<'todo' | 'scheduled' | 'done'>('todo')
-  const [openId, setOpenId] = useState<string | null>(null)
+  const focused = focusId ? orders.find(o => o.id === focusId) : undefined
+  const [chosenTab, setTab] = useState<'todo' | 'scheduled' | 'done' | null>(null)
+  const [openId, setOpenId] = useState<string | null>(focused?.id ?? null)
   const [feedback, setFeedback] = useState<{ text: string; warning: boolean } | null>(null)
   const [clock, setClock] = useState(loadedAt)
   useEffect(() => {
@@ -76,7 +77,10 @@ export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, addre
     else done.push(order)
   }
   scheduled.sort((a, b) => Date.parse(scheduledCallRetry(a.call)!) - Date.parse(scheduledCallRetry(b.call)!))
-  const list = { todo, scheduled, done }[tab]
+  // Use the existing queues, including overdue retries and address checks.
+  const tab = chosenTab ?? (focused && done.includes(focused) ? 'done' : focused && scheduled.includes(focused) ? 'scheduled' : 'todo')
+  const group = { todo, scheduled, done }[tab]
+  const list = focused && group.includes(focused) ? [focused, ...group.filter(o => o !== focused)] : group
   const noWindow = todo.filter((o) => !o.window && o.day >= currentDay).length
 
   return (
@@ -102,6 +106,7 @@ export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, addre
         </div>
       </header>
 
+      {focusId !== undefined && !focused && <p role="status" className="rounded-xl border border-amber-500/40 p-3 text-sm">The linked order is no longer in this call list. Check its current date and status in Dispatch.</p>}
       {addressCheckUnavailable && <p role="status" className="text-sm text-amber-600 dark:text-amber-400">Some booking history was unavailable. Verify the exact delivery area and a landmark on the call.</p>}
       {feedback && <div className="flex items-start justify-between gap-2 rounded-lg border border-border bg-muted/40 p-3 text-sm">
         <p role="status" className="flex items-start gap-2">
@@ -122,7 +127,7 @@ export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, addre
       ) : (
         <ul className="flex flex-col gap-2">
           {list.map((o) => (
-            <OrderCall key={o.id} order={o} agentName={agentName} language={language} booking={booking} now={now} pastRound={o.day < currentDay} open={openId === o.id} onToggle={() => setOpenId(openId === o.id ? null : o.id)} onSaved={setFeedback} />
+            <OrderCall key={o.id} order={o} linked={o === focused} agentName={agentName} language={language} booking={booking} now={now} pastRound={o.day < currentDay} open={openId === o.id} onToggle={() => setOpenId(openId === o.id ? null : o.id)} onSaved={setFeedback} />
           ))}
         </ul>
       )}
@@ -130,7 +135,7 @@ export function ConfirmationCalls({ orders, agentName, loadedAt, roundDay, addre
   )
 }
 
-function OrderCall({ order, agentName, language, booking, now, pastRound, open, onToggle, onSaved }: { order: ConfirmOrder; agentName: string; language: CallLanguage; booking: CallBookingOptions; now: number; pastRound: boolean; open: boolean; onToggle: () => void; onSaved: (feedback: { text: string; warning: boolean }) => void }) {
+function OrderCall({ order, linked, agentName, language, booking, now, pastRound, open, onToggle, onSaved }: { order: ConfirmOrder; linked: boolean; agentName: string; language: CallLanguage; booking: CallBookingOptions; now: number; pastRound: boolean; open: boolean; onToggle: () => void; onSaved: (feedback: { text: string; warning: boolean }) => void }) {
   const [location, setLocation] = useState<ConfirmedLocation>({ locality: order.locality, detail: order.address?.detail ?? '', checked: false, routingConfirmed: false })
   const locationError = confirmationLocationError(location)
   const locationReady = !locationError && location.locality.trim().toLowerCase() === order.locality.trim().toLowerCase()
@@ -190,7 +195,8 @@ function OrderCall({ order, agentName, language, booking, now, pastRound, open, 
   const otherOutcomes = CONFIRM_OUTCOMES.filter((o) => o !== 'confirmed')
 
   return (
-    <li className="glass-card overflow-hidden rounded-2xl">
+    <li className={cn('glass-card overflow-hidden rounded-2xl', linked && 'ring-2 ring-primary')}>
+      {linked && <p className="bg-primary/10 px-3 py-1.5 text-xs font-semibold">Linked order{order.code && ` · ${order.code}`}</p>}
       <div className="flex items-stretch">
         <button type="button" onClick={onToggle} aria-expanded={open} className="flex min-w-0 flex-1 items-start gap-3 p-3 text-left">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -365,6 +371,7 @@ function OrderCall({ order, agentName, language, booking, now, pastRound, open, 
  * order - logged, add-ons follow, the call reopens for the right number.
  */
 function WrongNumberFix({ deliveryId, code, currentPhone, onSaved }: { deliveryId: string; code: string | null; currentPhone: string | null; onSaved: (result: { warning: boolean; text: string }) => void }) {
+  const router = useRouter()
   const [number, setNumber] = useState('')
   const [busy, setBusy] = useState<'ask' | 'apply' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -379,7 +386,10 @@ function WrongNumberFix({ deliveryId, code, currentPhone, onSaved }: { deliveryI
       if (json.fallback) setFallback(json.fallback)
       if (!res.ok || !json.success) throw new Error(json.error ?? `HTTP ${res.status}`)
       onSaved({ warning: false, text: action === 'ask' ? `${code ?? 'Order'}: asked the customer for the right number on ${json.channel === 'whatsapp' ? 'WhatsApp' : 'Messenger'}.` : `${code ?? 'Order'}: ${json.changed?.join(', ') || 'number updated'}. The rider sees the new number; the call is back in your list.` })
-      if (action === 'apply') setNumber('')
+      if (action === 'apply') {
+        setNumber('')
+        router.refresh()
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed')
     } finally {

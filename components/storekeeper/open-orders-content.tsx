@@ -2,7 +2,7 @@
 
 import { DeliveryAddress } from '@/components/deliveries/delivery-address'
 
-import { useCallback, useMemo, useState, useTransition } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { CalendarClock, CheckCircle2, Loader2, PhoneCall, Truck } from 'lucide-react'
@@ -28,8 +28,15 @@ type Filter = (typeof FILTERS)[number][0]
 const selectable = (order: StaleOrder) => !order.onVan && order.callStatus !== 'review'
 type BatchReview = { mode: OpenOrderBatchMode; target: string; orders: StaleOrder[] }
 
-export function OpenOrdersContent({ data }: { data: StaleOpenOrders }) {
+export function OpenOrdersContent({ data, focusId }: { data: StaleOpenOrders; focusId?: string }) {
   const router = useRouter()
+  const focused = focusId ? data.orders.find(o => o.id === focusId) : undefined
+  const linkedRow = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    // Focus the row itself, never its batch checkbox or the call link.
+    linkedRow.current?.focus({ preventScroll: true })
+    linkedRow.current?.scrollIntoView({ block: 'center' })
+  }, [focusId])
   const [pending, start] = useTransition()
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [target, setTarget] = useState(data.suggestedDay)
@@ -108,7 +115,9 @@ export function OpenOrdersContent({ data }: { data: StaleOpenOrders }) {
         </div>
         <ul className="divide-y divide-border">
           {orders.map((o) => (
-            <li key={o.id}>
+            <li key={o.id} ref={o === focused ? linkedRow : undefined} tabIndex={o === focused ? -1 : undefined}
+              className={o === focused ? 'bg-primary/10 ring-2 ring-inset ring-primary' : undefined}>
+              {o === focused && <p className="px-3 pt-2 text-xs font-semibold">Linked order{o.code && ` · ${o.code}`} · {longDayLabel(o.day)}</p>}
               <div className="flex items-start gap-3 px-3 py-2.5">
                 <Checkbox checked={selected.has(o.id)} onCheckedChange={(v) => toggle([o.id], v === true)} disabled={!selectable(o) || pending || !!review} className="mt-0.5 size-5" aria-label={`${o.customer || 'Order'} ${o.product}`} />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -166,6 +175,7 @@ export function OpenOrdersContent({ data }: { data: StaleOpenOrders }) {
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 pb-24 pt-3">
       <header className="flex flex-col gap-1">
+        {focusId !== undefined && !focused && <p role="status" className="rounded-xl border border-amber-500/40 p-3 text-sm">The linked order is no longer in this list. Check its current date and status in Dispatch.</p>}
         {data.addressCheckUnavailable && <p role="status" className="text-sm text-amber-600 dark:text-amber-400">Some booking history was unavailable. Retry before confirming a batch, or request a call to verify the location.</p>}
         <h1 className="flex items-center gap-2 text-xl font-bold"><PhoneCall className="size-5 text-primary" aria-hidden="true" />Calls &amp; scheduling</h1>
         <p className="text-sm text-muted-foreground text-pretty">See who still needs a call, who has a callback booked, and who has agreed to their delivery date. Select individual orders or a whole day to schedule them together.</p>

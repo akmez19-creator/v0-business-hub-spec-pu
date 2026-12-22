@@ -3,10 +3,9 @@
  *
  * Run: pnpm exec tsx scripts/check-ai-agent.ts
  *
- * PARITY     the bodies the agent posts are byte-equal to what the composer
- *            posted from a real browser (lib/inbox-ai-agent/fixtures, captured
- *            11 Oct with fetch stubbed - nothing was sent), and the three send
- *            routes equal lead-actions.ts sendLeadReply() run under a stub.
+ * PARITY     compare byte-for-byte with the 11 Oct browser captures plus
+ *            the customerId now sent by the composer (fetch stubbed, no sends).
+ *            Check all three send routes against a stubbed sendLeadReply().
  * GATE       every hold reason the gate can produce, and the send cases.
  * QUEUE      the agent's candidates are the inbox's "needs reply · 24h" threads.
  * FOLLOW-UPS stepped-in / customer-replied measurement.
@@ -55,11 +54,14 @@ const thread = (over: Partial<UnifiedThread> = {}): UnifiedThread => ({
 
 // ---- PARITY -------------------------------------------------------------------------
 
-console.log('\nPARITY - request bodies byte-equal to the composer\'s browser captures')
+console.log('\nPARITY - request bodies byte-equal to the current composer payloads')
 type Fixture = { body: Record<string, unknown> }
 const fixtures = JSON.parse(readFileSync('lib/inbox-ai-agent/fixtures/composer-requests.json', 'utf8')) as { assist: Fixture; send: Fixture; extension: Fixture }
 {
-  const f = fixtures.assist.body
+  // The capture predates customerId. Use the recipient in the corresponding
+  // send capture, in runAssist's field order, independently of assistBody.
+  const { business, attachmentsReviewed, ...captured } = fixtures.assist.body
+  const f: Fixture['body'] = { ...captured, customerId: fixtures.send.body.recipientId, business, attachmentsReviewed }
   const t = thread({ name: f.customerName as string, source: f.pageName as string, pageId: f.pageId as string, product: f.productHint as string, adName: f.adName as string, adId: f.adId as string })
   check('ai-assist (Messenger, Draft with AI)', JSON.stringify(assistBody(t, f.messages as AssistTurn[], f.business as string, true)), JSON.stringify(f))
   // The composer waives unreadable media; the agent never does. That one flag is the only permitted difference.
@@ -68,7 +70,7 @@ const fixtures = JSON.parse(readFileSync('lib/inbox-ai-agent/fixtures/composer-r
   // leads-channel.tsx runAssist(), WhatsApp branch, key for key.
   const wa = thread({ channel: 'whatsapp', key: `whatsapp:${MBM.phoneNumberId}:23057381465`, nativeId: '23057381465', recipientId: '23057381465', phoneNumberId: MBM.phoneNumberId, canSend: true, pageId: null, name: 'Ravi', source: 'Made By Moris · +230 5000 0000' })
   check('ai-assist (WhatsApp) matches the composer\'s WhatsApp body', JSON.stringify(assistBody(wa, [], 'MBM', true)),
-    JSON.stringify({ channel: 'whatsapp', phoneNumberId: MBM.phoneNumberId, waId: '23057381465', customerName: 'Ravi', pageName: 'Made By Moris · +230 5000 0000', productHint: '500G Waterproof Sealer', adName: 'MBM - 500G Waterproof Sealer - 2', adId: '120250189514410621', business: 'MBM', attachmentsReviewed: true }))
+    JSON.stringify({ channel: 'whatsapp', phoneNumberId: MBM.phoneNumberId, waId: '23057381465', customerName: 'Ravi', pageName: 'Made By Moris · +230 5000 0000', productHint: '500G Waterproof Sealer', adName: 'MBM - 500G Waterproof Sealer - 2', adId: '120250189514410621', customerId: wa.recipientId, business: 'MBM', attachmentsReviewed: true }))
   check('ai-assist (WhatsApp): a wa id as the profile name is not a customer name', (assistBody(thread({ channel: 'whatsapp', recipientId: '23057381465', phoneNumberId: MBM.phoneNumberId, name: '23057381465' }), [], null, true) as { customerName: string }).customerName, '')
   check('ai-assist (Messenger): "Facebook user" is not a customer name', (assistBody(thread({ name: 'Facebook user' }), [], null, true) as { customerName: string }).customerName, '')
 }
@@ -296,7 +298,8 @@ check('every hold reason has a label for the team', HOLD_REASONS.filter((r) => !
 // ---- QUEUE --------------------------------------------------------------------------
 
 console.log('\nQUEUE - candidates are the inbox\'s own needs-reply threads')
-const now = Date.parse('2026-10-11T17:00:00.000Z')
+// The inbox also checks wall-clock freshness. Keep every age relative to the same run.
+const now = Date.now()
 const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
 const messengerRow = (over: Record<string, unknown> = {}) => ({ id: 't_a', updatedTime: ago(30), snippet: 'Need 2 box please', customer: { id: 'psid_a', name: 'Ravi' }, pageId: MBM.pageId, pageName: 'Made By Moris', lastFromCustomer: true, messageCount: 3, product: '500G Waterproof Sealer', ...over })
 const payloads = (over: Partial<Parameters<typeof queueThreads>[0]> = {}) => ({ messenger: { conversations: [] }, whatsapp: { contacts: [] }, comments: { comments: [] }, marks: { marks: [] }, stars: { stars: {} }, ...over })
