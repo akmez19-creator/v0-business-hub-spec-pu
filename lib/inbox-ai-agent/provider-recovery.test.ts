@@ -217,3 +217,24 @@ it.each(['openai', 'gateway'])('a confirmed %s answer releases parallel retries 
   expect(io.settle.mock.calls.map(([id]) => id).sort()).toEqual([1, 2, 3])
   expect(io.send.mock.calls.map(([, request]) => request.body.recipientId).sort()).toEqual(turns.map(t => t.psid))
 })
+
+it('hands an unanswered cancellation to staff before redrafting, even with a second customer message', async () => {
+  turns[0].messages.unshift({ id: 'earlier', text: 'Please do not deliver.', createdTime: ago(31), fromPage: false })
+  turns[0].messages[1].text = 'Thank you'
+  const result = await pass()
+  expect(result.held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ decision: 'held', reason: 'complaint_or_after_sales' }))
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
+})
+
+it('holds a cancellation claim that the AI invents on a normal question', async () => {
+  const draft = response('openai')
+  draft.body.reply = 'Order cancelled as requested.'
+  io.draft.mockResolvedValueOnce(draft)
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ decision: 'held', reason: 'complaint_or_after_sales', replyText: null }))
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
+})

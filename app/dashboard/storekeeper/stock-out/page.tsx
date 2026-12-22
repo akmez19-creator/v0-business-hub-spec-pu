@@ -287,7 +287,7 @@ export default async function StockOutPage({ searchParams }: PageProps) {
 
   return (
     <div className="max-w-4xl mx-auto px-3 space-y-4">
-      {selectedDate >= today && <RoundCallSummary db={adminDb} date={selectedDate} canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />}
+      {selectedDate >= today && <RoundCallSummary db={adminDb} date={selectedDate} showExceptions={authUser.email?.toLowerCase() !== AI_AGENT_EMAIL && (profile.role === 'admin' || profile.approved === true)} canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />}
       <RiderSheetDownload date={selectedDate} contractors={(contractors || []).map((c) => ({ id: c.id, name: c.name }))} />
       {/* The product x rider grid is a reference, not the work: folded by default so Opening Stock and the per-rider
           removal come first (owner, 5 Nov). */}

@@ -23,7 +23,7 @@ const fmtDay = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString('en-G
 // (Mauritius is UTC+4), so "next day" from Mon 9 Nov resolved to Mon 9 Nov again (owner, 9 Nov).
 const addDays = (d: string, n: number) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10) }
 
-export function AssignDayContent({ date, today, tomorrow, groups, riders, alreadyAssigned, callSummary, assigned = [], localityInfo = {}, offRiderIds = [] }: { offRiderIds?: string[]; date: string; today: string; tomorrow: string; groups: Group[]; riders: Rider[]; alreadyAssigned: number; callSummary?: React.ReactNode; assigned?: AssignedOrder[]; localityInfo?: Record<string, { route: string; routeOrder: number; scenario: string | null }> }) {
+export function AssignDayContent({ date, today, tomorrow, groups, riders, alreadyAssigned, excludedCount = 0, callSummary, assigned = [], localityInfo = {}, offRiderIds = [] }: { offRiderIds?: string[]; date: string; today: string; tomorrow: string; groups: Group[]; riders: Rider[]; alreadyAssigned: number; excludedCount?: number; callSummary?: React.ReactNode; assigned?: AssignedOrder[]; localityInfo?: Record<string, { route: string; routeOrder: number; scenario: string | null }> }) {
   const router = useRouter()
   const { mutate } = useSWRConfig()
   const [explicitChoices, setExplicitChoices] = useState<Record<string, string>>({})
@@ -138,7 +138,7 @@ export function AssignDayContent({ date, today, tomorrow, groups, riders, alread
         <button type="button" disabled={date <= today || navPending} onClick={() => goTo(addDays(date, -1))} className="p-2 rounded-lg disabled:opacity-30" aria-label="Previous day">{navPending && navTarget && navTarget < date ? <Loader2 className="w-5 h-5 animate-spin" /> : <ChevronLeft className="w-5 h-5" />}</button>
         <div className="text-center">
           <p className="font-semibold">{fmtDay(date)} {date === today ? '· today' : date === tomorrow ? '· tomorrow' : ''}</p>
-          <p className="text-[11px] text-muted-foreground">{navPending && navTarget ? `Loading ${fmtDay(navTarget)}…` : `${totalOpen} to assign · ${alreadyAssigned} already on riders`}</p>
+          <p className="text-[11px] text-muted-foreground">{navPending && navTarget ? `Loading ${fmtDay(navTarget)}…` : `${totalOpen} ready to assign · ${alreadyAssigned} assigned · ${excludedCount} excluded`}</p>
         </div>
         <button type="button" disabled={navPending} onClick={() => goTo(addDays(date, 1))} className="p-2 rounded-lg disabled:opacity-60" aria-label="Next day">{navPending && navTarget && navTarget > date ? <Loader2 className="w-5 h-5 animate-spin" /> : <ChevronRight className="w-5 h-5" />}</button>
       </div>
@@ -258,7 +258,11 @@ export function AssignDayContent({ date, today, tomorrow, groups, riders, alread
       {alreadyAssigned > 0 && <RouteCheck date={date} />}
 
       {totalOpen === 0 ? (
-        <p className="text-sm text-muted-foreground text-center py-8">Every order of this day has a rider.</p>
+        <p role="status" className="text-sm text-muted-foreground text-center py-8">
+          {excludedCount > 0
+            ? `No more orders are ready to assign. Review the ${excludedCount} excluded ${excludedCount === 1 ? 'order' : 'orders'} above.`
+            : alreadyAssigned > 0 ? 'All orders ready for dispatch have a rider.' : 'No orders ready for assignment.'}
+        </p>
       ) : (
         <>
           <section className="space-y-2" aria-label="Routes">
@@ -312,7 +316,7 @@ export function AssignDayContent({ date, today, tomorrow, groups, riders, alread
 
           <div className="fixed bottom-20 left-0 right-0 px-3">
             <div className="max-w-4xl mx-auto flex items-center justify-between gap-3 glass-card rounded-xl p-3 border border-border">
-              <p className="text-xs text-muted-foreground">{unchosen > 0 ? `${unchosen} orders on routes without a rider will stay unassigned` : `All ${totalOpen} orders will be assigned`}</p>
+              <p className="text-xs text-muted-foreground">{unchosen > 0 ? `${unchosen} orders on routes without a rider will stay unassigned` : `Assigning ${totalOpen} ready orders`}{excludedCount > 0 && <span className="block font-medium text-amber-800 dark:text-amber-300">{excludedCount} excluded for review</span>}</p>
               <Button type="button" onClick={apply} disabled={pending || totalOpen - unchosen === 0}><UserCheck className="w-4 h-4 mr-1" aria-hidden="true" />{pending ? 'Assigning…' : `Assign ${totalOpen - unchosen}`}</Button>
             </div>
           </div>

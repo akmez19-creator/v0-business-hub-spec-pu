@@ -8,6 +8,7 @@ import { RoundCallSummary } from '@/components/storekeeper/round-call-summary'
 import { loadAddressReviews } from '@/lib/dispatch-address'
 import { canDispatchOrder, ROUND_ASSIGNABLE_STATUSES, ROUND_DISPATCH_FIELDS } from '@/lib/stock/live-opening-rows'
 import { fetchAll } from '@/lib/supabase/fetch-all'
+import { AI_AGENT_EMAIL } from '@/lib/inbox-ai-agent/contract'
 
 /**
  * Storekeeper › Assign day. Orders of the chosen day with no rider, grouped by
@@ -35,7 +36,7 @@ export default async function AssignDayPage({ searchParams }: { searchParams: Pr
   }
 
   const [dayOrders, { data: localities }, { data: routes }, { data: contractors }, { data: riders }, { data: exceptions }] = await Promise.all([
-    fetchAll((from, to) => db.from('deliveries').select(`id, order_code, customer_name, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, products, qty, amount, rte, rider_id, stock_out, manual_unassigned_on, ${ROUND_DISPATCH_FIELDS}`).eq('active_date', date).in('status', ROUND_ASSIGNABLE_STATUSES).order('id').range(from, to)),
+    fetchAll((from, to) => db.from('deliveries').select(`id, order_code, customer_name, locality, delivery_verified_addresses(detail, locality, verified_at), address_pin_recheck, products, qty, amount, rte, rider_id, stock_out, manual_unassigned_on, created_at, contact_1, riders(name), stock_out_at, replacement_from_van, reschedule_stock_mode, delivery_date, rescheduled_to, ${ROUND_DISPATCH_FIELDS}`).eq('active_date', date).in('status', ROUND_ASSIGNABLE_STATUSES).order('id').range(from, to)),
     db.from('localities').select('id, name, route_id, contractor_id'),
     db.from('delivery_routes').select('id, name, sort_order').eq('is_active', true).order('sort_order'),
     db.from('contractors').select('id, name').eq('is_active', true),
@@ -90,16 +91,17 @@ export default async function AssignDayPage({ searchParams }: { searchParams: Pr
       date={date}
       today={today}
       tomorrow={tomorrow}
-      groups={[...groups.values()].map((g) => ({ ...g, manuallyUnassigned: (g.orders ?? []).filter((o) => o.manual_unassigned_on === date).length, orders: (g.orders ?? []).map((o) => ({ ...o, qty: Number(o.qty ?? 1), amount: Number(o.amount ?? 0) })) })).sort((a, b) => b.orders.length - a.orders.length)}
+      groups={[...groups.values()].map((g) => ({ ...g, manuallyUnassigned: (g.orders ?? []).filter((o) => o.manual_unassigned_on === date).length, orders: (g.orders ?? []).map((o) => ({
+        id: o.id, order_code: o.order_code, customer_name: o.customer_name, locality: o.locality, delivery_verified_addresses: o.delivery_verified_addresses,
+        address_pin_recheck: o.address_pin_recheck, products: o.products, rte: o.rte, qty: Number(o.qty ?? 1), amount: Number(o.amount ?? 0),
+      })) })).sort((a, b) => b.orders.length - a.orders.length)}
       riders={(riders ?? []).map((r) => ({ id: r.id, name: r.name, contractor: contractorName.get(r.contractor_id) ?? '', load: loadByRider.get(r.id) ?? 0 })).sort((a, b) => b.load - a.load || a.name.localeCompare(b.name))}
       alreadyAssigned={assignedRows.length}
-      callSummary={addressReviews && <>
-        <RoundCallSummary db={db} date={date} canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />
-        {addressReviews.holds.size > 0 && <p role="status" className="rounded-xl border border-amber-500/40 p-3 text-sm font-medium text-amber-700 dark:text-amber-400">
-          {addressReviews.holds.size} {addressReviews.holds.size === 1 ? 'confirmed order is' : 'confirmed orders are'} off new rider sheets until Lead Desk verifies the exact locality and landmark in Confirmation calls.
-        </p>}
-        {addressReviews.unavailable && <p role="status" className="text-sm text-amber-700 dark:text-amber-400">Some address checks could not be completed. Check with Lead Desk before printing.</p>}
-      </>}
+      excludedCount={dayOrders.length - eligible.length}
+      callSummary={addressReviews && <RoundCallSummary db={db} date={date}
+        assignment={{ orders: dayOrders, reviews: addressReviews }}
+        showExceptions={user.email?.toLowerCase() !== AI_AGENT_EMAIL && (profile.role === 'admin' || profile.approved === true)}
+        canReview={profile.role === 'admin' || (profile.role === 'manager' && profile.approved === true)} />}
       offRiderIds={(daysOff ?? []).map((o) => o.rider_id as string)}
       localityInfo={Object.fromEntries((localities ?? []).map((l) => [l.name.toLowerCase(), { route: (routes ?? []).find((r) => r.id === l.route_id)?.name ?? 'No route', routeOrder: (routes ?? []).find((r) => r.id === l.route_id)?.sort_order ?? 999, scenario: contractorName.get(exceptionByLocality.get(l.id) ?? l.contractor_id ?? '') ?? null }]))}
       assigned={(assignedRows ?? []).map((o) => ({ id: o.id, order_code: o.order_code, customer_name: o.customer_name, locality: o.locality, delivery_verified_addresses: o.delivery_verified_addresses, address_pin_recheck: o.address_pin_recheck, products: o.products, qty: Number(o.qty ?? 1), amount: Number(o.amount ?? 0), rte: o.rte, rider_id: o.rider_id as string, loaded: !!o.stock_out }))}

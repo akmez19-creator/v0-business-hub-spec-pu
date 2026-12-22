@@ -1,4 +1,5 @@
 import 'server-only'
+import { isCancellationRequest, latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
 import { reviewMatches } from '@/lib/inbox/address-review'
 import { findCachedCustomerConversations, listCachedMessages } from '@/lib/messenger/cache'
 import { markMessengerRead } from '@/lib/messenger/store'
@@ -265,6 +266,17 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
   let attempted = false
   try {
     if (automatic && !(await claimProviderRetry(automatic))) { skip('claimed'); return }
+    // No AI action cancels a delivery. Keep this turn with staff before any
+    // sales draft, order creation or amendment, including a recovered turn.
+    const cancellation = thread.channel === 'comment'
+      ? isCancellationRequest(inbound.text)
+      : latestRunRequestsCancellation(transcript.messages)
+    if (cancellation) {
+      await settleAction(actionId, { decision: 'held', reason: 'complaint_or_after_sales',
+        reasonDetail: 'Possible cancellation. Check the exact order and any handover with Dispatch before confirming cancellation to the customer.' })
+      tally.held++
+      return
+    }
     if (thread.channel === 'whatsapp') {
       const identityWa = whatsappIdentity({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId })
       if (identityWa) {

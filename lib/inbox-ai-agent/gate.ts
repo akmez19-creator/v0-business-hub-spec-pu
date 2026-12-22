@@ -7,6 +7,7 @@
  * Pure: every reason is pinned in scripts/check-ai-agent.ts.
  */
 import { containsConfirmationTemplate, containsExchangeTemplate, isOrderConfirmationMessage, statesOrderAddition } from '@/lib/inbox/assist-prompt'
+import { hasCancellationClaim } from '@/lib/inbox/cancellation-review'
 import { words } from '@/lib/inbox/reply-audit'
 import { localContactDigits } from '@/lib/orders/quick-order'
 import { MAX_REPLY_CHARS, type AgentChannel, type BusinessCode, type HoldReason, type OrderPlan } from './contract'
@@ -71,6 +72,11 @@ export function decide(input: GateInput): GateVerdict {
     return hold('no_draft', assist.error ?? 'The draft route answered without a reply.')
   }
   const reply = (assist.reply ?? '').trim()
+  // A non-booking reply normally goes straight out. Never let the model
+  // report a cancellation as completed or promise one on its own.
+  if (hasCancellationClaim(reply)) {
+    return hold('complaint_or_after_sales', 'The draft promises a cancellation. Check the order status and any handover with Dispatch before replying.')
+  }
   if (assist.deliveryPinCheck?.state === 'review') return hold('locality_unmatched', assist.deliveryPinCheck.detail, reply || null)
   if (assist.addressReview?.status === 'unresolved' && (!reply || assist.unmatched?.locality || isOrderConfirmationMessage(reply))) {
     return hold('locality_unmatched', assist.addressReview.reason, reply || null)

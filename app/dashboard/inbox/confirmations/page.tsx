@@ -19,7 +19,7 @@ const ROLES = ['admin', 'manager', 'marketing_agent', 'marketing_back_office', '
  * Lead Desk includes new or postponed bookings and unresolved call retries for still-open orders,
  * even when the original delivery day passed before the retry became due.
  */
-export default async function ConfirmationsPage({ searchParams }: { searchParams: Promise<{ day?: string | string[] }> }) {
+export default async function ConfirmationsPage({ searchParams }: { searchParams: Promise<{ day?: string | string[]; focus?: string | string[] }> }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth/login')
@@ -29,7 +29,8 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
 
   const loadedAt = Date.now()
   const { today, earliestDay, filter } = confirmationQueueScope(loadedAt)
-  const { day } = await searchParams
+  const { day, focus } = await searchParams
+  const focusId = focus === undefined ? undefined : typeof focus === 'string' && /^[a-f0-9-]{36}$/i.test(focus) ? focus.toLowerCase() : ''
   const roundDay = typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && new Date(`${day}T00:00:00Z`).toJSON()?.slice(0, 10) === day ? day : null
   const query = db
     .from('deliveries')
@@ -137,5 +138,5 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
 
   const holidays: Holiday[] = Array.isArray(settings?.holidays) ? settings.holidays : []
   const deliveryDays = upcomingDeliveryDates(mauritiusNow(), settings?.cutoff_time ?? '20:00', settings?.delivery_day_scheme ?? {}, holidays, 4, settings?.pinned_delivery_date)
-  return <ConfirmationCalls addressCheckUnavailable={addressReviews.unavailable} orders={rows} roundDay={roundDay} agentName={(profile.name as string | null) ?? 'the team'} catalogue={(catalogueRows ?? []) as QuickOrderProduct[]} today={today} loadedAt={loadedAt} holidays={holidays} deliveryDays={deliveryDays} />
+  return <ConfirmationCalls key={focusId} focusId={focusId} addressCheckUnavailable={addressReviews.unavailable} orders={rows} roundDay={roundDay} agentName={(profile.name as string | null) ?? 'the team'} catalogue={(catalogueRows ?? []) as QuickOrderProduct[]} today={today} loadedAt={loadedAt} holidays={holidays} deliveryDays={deliveryDays} />
 }
