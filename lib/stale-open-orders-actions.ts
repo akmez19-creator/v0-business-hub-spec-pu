@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { checkAddressShortcuts, loadAddressReviews, ADDRESS_CHECK_UNAVAILABLE, ADDRESS_CHECK_REQUIRED, type AddressCandidate } from '@/lib/dispatch-address'
+import { checkConfirmationShortcuts } from '@/lib/stock/confirmation-shortcut-review'
 import { muToday } from '@/lib/business-date'
 import { isNonWorkingDay, nextWorkingDay, type Holiday } from '@/lib/orders/quick-order'
 import { ALREADY_CALLED_REASON, isEarlierRoundConfirmation, scheduledCallRetry, type RetryCall } from '@/lib/confirmation-calls'
@@ -137,7 +138,7 @@ export async function loadStaleOpenOrders(): Promise<StaleOpenOrders | { error: 
   }
 }
 
-type OpenOrderBatchResult = { ok: true; processed: number; moved: number; skipped: number; toCall: number } | { ok: false; error: string }
+type OpenOrderBatchResult = { ok: true; processed: number; moved: number; skipped: number; toCall: number } | { ok: false; error: string; blockedIds?: string[] }
 const isYmd = (day: unknown): day is string => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && new Date(`${day}T00:00:00Z`).toJSON()?.slice(0, 10) === day
 const isRevisionTime = (value: unknown) => value === null || (typeof value === 'string' && value.length <= 40 && Number.isFinite(Date.parse(value)))
 
@@ -159,6 +160,8 @@ export async function scheduleOpenOrderBatch(input: { orders: OpenOrderRevision[
     const review = await checkAddressShortcuts(staff.admin, [...revisions.keys()])
     if (review.unavailable) return { ok: false, error: ADDRESS_CHECK_UNAVAILABLE }
     if (review.holds.size) return { ok: false, error: `${review.holds.size} selected order(s) need an address check. Refresh the list and exclude them from this batch. ${ADDRESS_CHECK_REQUIRED}` }
+    const conflict = await checkConfirmationShortcuts(staff.admin, [...revisions.keys()], 'batch')
+    if (conflict) return { ok: false, ...conflict }
   }
   const { data, error } = await staff.admin.rpc('schedule_storekeeper_call_batch', {
     p_actor: staff.user.id, p_day: input.target, p_already_called: input.mode === 'confirm', p_orders: [...revisions.values()],

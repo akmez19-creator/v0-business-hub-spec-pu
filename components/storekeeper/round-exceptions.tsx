@@ -2,9 +2,10 @@ import Link from 'next/link'
 import { Suspense } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { roundCall } from '@/lib/confirmation-calls'
+import { productLabel } from '@/lib/product-label'
 import { loadAddressReviews } from '@/lib/dispatch-address'
 import { canDispatchOrder } from '@/lib/stock/live-opening-rows'
-import { loadRoundChatReview } from '@/lib/stock/round-chat-review'
+import { loadDispatchReview } from '@/lib/stock/dispatch-review'
 import { explainReview, reviewRound, type ChatFlag, type ReviewOrder } from '@/lib/stock/round-review'
 
 type Props = {
@@ -62,14 +63,53 @@ export function ExceptionList({ date, canReview, review, holds, flags }: ListPro
   )
 }
 
-async function WithChatHints({ db, ...props }: ListProps & { db: SupabaseClient }) {
-  const { flags, unavailable } = await loadRoundChatReview(db, props.review.excluded.map(order => {
+export function InPlanReview({ orders, flags, questions, date, canReview }: Pick<Props, 'orders' | 'date' | 'canReview'> & {
+  flags: ReadonlyMap<string, ChatFlag>; questions: ReadonlyMap<string, string>
+}) {
+  const flagged = orders.filter(o => flags.has(o.id) && canDispatchOrder(o) && o.sales_type !== 'refund')
+  if (!flagged.length) return null
+  return (
+    <details open className="rounded-xl border border-destructive/40 bg-destructive/5 text-sm">
+      <summary className="cursor-pointer rounded-xl px-3 py-2.5 font-semibold text-destructive focus-visible:outline-2 focus-visible:outline-primary">
+        Check before handover · {flagged.length} already in Opening stock
+      </summary>
+      <div className="px-3 pb-2">
+        <p className="text-xs">These orders are still counted. Check the latest agreement with Lead Desk before packing. Saving a correction updates the live total.</p>
+        <ul className="divide-y divide-border">
+          {flagged.map(o => {
+            const rider = Array.isArray(o.riders) ? o.riders[0] : o.riders
+            const { reasons, action, issued } = explainReview(o, date, false, flags.get(o.id))
+            const focus = encodeURIComponent(o.id)
+            const href = canReview ? `/dashboard/inbox/confirmations?day=${date}&focus=${focus}` : `/dashboard/storekeeper/open-orders?focus=${focus}`
+            return <li key={o.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+              <div className="min-w-0 flex-1 basis-60 space-y-1 break-words">
+                <p className="font-medium">{o.customer_name || 'Customer'} · {o.order_code} · {rider?.name || 'Unassigned'}</p>
+                <p className="text-xs">{o.qty} × {productLabel(o)} · {o.locality}</p>
+                <p className="text-xs font-semibold text-destructive">{reasons.join(' · ')}</p>
+                <p className="text-xs">{issued ? 'Contact the rider before any further issue.' : action}</p>
+                {questions.has(o.id) && <p className="text-xs">{questions.get(o.id)}</p>}
+              </div>
+              <Link prefetch={false} href={href} aria-label={`Review ${o.order_code || o.customer_name}`} className="inline-flex min-h-11 items-center text-xs font-medium underline underline-offset-4">
+                {canReview ? 'Review call' : 'Calls & scheduling'}
+              </Link>
+            </li>
+          })}
+        </ul>
+      </div>
+    </details>
+  )
+}
+
+async function WithChatHints({ db, orders, ...props }: ListProps & Pick<Props, 'db' | 'orders'>) {
+  const { flags, questions, unavailable } = await loadDispatchReview(db, orders.filter(o => o.sales_type !== 'refund').map(order => {
     const call = roundCall(order)
-    return { id: order.id, created_at: order.created_at, contact_1: order.contact_1, wrongNumberAt: call?.outcome === 'wrong_number' ? call.called_at : null }
+    return { ...order, wrongNumberAt: call?.outcome === 'wrong_number' ? call.called_at : null }
   }))
+  const excludedIds = new Set(props.review.excluded.map(o => o.id))
   return <>
+    <InPlanReview orders={orders.filter(o => !excludedIds.has(o.id))} date={props.date} canReview={props.canReview} flags={flags} questions={questions} />
     <ExceptionList {...props} flags={flags} />
-    {unavailable && <p role="status" className="text-xs">Some linked messages could not be checked. Review the original chats with Lead Desk.</p>}
+    {unavailable && <p role="status" className="text-xs">Some linked chats or packs could not be checked. Review them with Lead Desk before loading.</p>}
   </>
 }
 
@@ -82,10 +122,10 @@ export async function RoundExceptions({ db, orders, date, canReview, readyReview
   const review = reviewRound(orders, date, holds)
   const props = { review, date, canReview, holds }
   return <>
-    <p className="text-xs font-medium">{review.assigned} ready with a rider · {review.toAssign} ready to assign · {review.excluded.length} outside assignment</p>
+    <p className="text-xs font-medium">{review.assigned} assigned · {review.toAssign} ready to assign · {review.excluded.length} outside assignment</p>
     {(readyReviews?.unavailable || extra.unavailable) && <p role="status" className="text-xs text-amber-800 dark:text-amber-300">Address checks incomplete. Check with Lead Desk before printing.</p>}
-    {review.excluded.length > 0 && <Suspense fallback={<><ExceptionList {...props} /><p className="text-xs">Checking linked chats…</p></>}>
-      <WithChatHints db={db} {...props} />
+    {orders.length > 0 && <Suspense fallback={<><ExceptionList {...props} /><p role="status" className="text-xs">Checking linked chats and pack totals…</p></>}>
+      <WithChatHints db={db} orders={orders} {...props} />
     </Suspense>}
   </>
 }

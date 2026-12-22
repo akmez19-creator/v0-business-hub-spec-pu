@@ -1,5 +1,6 @@
 import { customerReplyUrl } from '@/lib/customer-brand'
 import { productFieldsFor, productFieldsForRows } from '@/lib/orders/product-identity'
+import { creationSetQuantity } from '@/lib/orders/creation-set-quantity'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
@@ -509,10 +510,11 @@ export async function POST(request: NextRequest) {
       : []
     const splitPerProduct = validLines.length > 0 && orderSalesType !== 'exchange' && orderSalesType !== 'trade_in'
 
-    // STOCK COUNTS SETS, NOT PIECES (owner, 4 Nov): the AI prices a "Set of 3" by pieces (qty 3 -> one set, Rs 475),
-    // but a rider loads ONE set. Jugoo Shyam / Shab Ozr Whd / Fran Ddem were printed as 3, 3 and 2 units at the
-    // single-set price. The price is already right; the stored qty becomes the number of sets.
-    const { data: setProducts } = await supabase.from('products').select('name, price, bundle_prices').eq('is_active', true).or('price.eq.0,price.is.null').not('bundle_prices', 'is', null)
+    // Preserve the legacy packaging rules for other offers. Plain single-tier
+    // sales are checked against the original input once the product ID is known.
+    const { data: setProducts, error: setError } = await supabase.from('products')
+      .select('id, name, price, bundle_prices, is_b1g1, has_variants, promo_price, product_variants(id)')
+      .eq('is_active', true).or('price.eq.0,price.is.null').not('bundle_prices', 'is', null)
     const setSizeByName = new Map<string, number>()
     for (const p of setProducts ?? []) {
       const sizes = Object.keys((p.bundle_prices as Record<string, unknown>) ?? {}).map((k) => Number.parseInt(k, 10)).filter((n) => n > 1)
@@ -588,7 +590,22 @@ export async function POST(request: NextRequest) {
       const fields = await productFieldsForRows(writeClient, rows.map((row, i) => ({
         products: row.products, productId: splitPerProduct ? validLines[i].productId : undefined,
       })))
-      rows.forEach((row, i) => Object.assign(row, fields[i]))
+      for (const [i, row] of rows.entries()) {
+        Object.assign(row, fields[i])
+        if (orderSalesType !== 'sale') continue
+        if (setError && /\bset of \d+\b/i.test(fields[i].list_product ?? row.products)) {
+          return NextResponse.json({ success: false, error: 'Could not verify the set price. Refresh Quick Order and try again.' }, { status: 503, headers: corsHeaders })
+        }
+        const product = setProducts?.find(p => p.id === fields[i].product_id)
+        const checked = creationSetQuantity(product, {
+          name: row.products, quantity: (splitPerProduct ? validLines[i].qty : qty) ?? 1,
+          amount: row.amount, salesType: orderSalesType,
+        })
+        if (checked && 'error' in checked) {
+          return NextResponse.json({ success: false, error: checked.error }, { status: 409, headers: corsHeaders })
+        }
+        if (checked) row.qty = checked.qty
+      }
     }
     let pinFields: { client_lat: number; client_lng: number; location_source: string } | undefined
     const scope = body.whatsappOrderContext

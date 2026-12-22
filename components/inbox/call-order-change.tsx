@@ -7,7 +7,8 @@ import { CallAddProduct } from './call-add-product'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { deliveryDayLabel, isNonWorkingDay, MAX_QUICK_ORDER_QTY, offerLabel, priceFor, type Holiday, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { deliveryDayLabel, isNonWorkingDay, MAX_QUICK_ORDER_QTY, offerLabel, priceFor, setSize, type Holiday, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { cmsQuote } from '@/lib/cms/quote'
 import { OrderProductSelect } from './order-product-select'
 
 export type CallOrderChangeOrder = {
@@ -28,6 +29,25 @@ export type CallOrderChangeOrder = {
 
 type Props = { order: CallOrderChangeOrder; catalogue: QuickOrderProduct[]; today: string; holidays: Holiday[]; deliveryDays: string[] }
 const rs = (n: number) => `Rs ${n.toLocaleString('en-GB')}`
+
+/** The quantity sent to the amendment route counts paid offers or sets. */
+export function callItemPreview(product: QuickOrderProduct, count: number) {
+  const size = setSize(product)
+  const label = size ? `Sets of ${size}` : product.is_b1g1 ? 'Paid offers' : 'Quantity'
+  if (!Number.isInteger(count) || count < 1 || count > MAX_QUICK_ORDER_QTY) {
+    return { label, amount: null, offer: '', error: `Enter a whole quantity from 1 to ${MAX_QUICK_ORDER_QTY}.` }
+  }
+  if (product.sold_out) return { label, amount: null, offer: '', error: 'This product is sold out. Check with Dispatch.' }
+  if (size) {
+    const quote = cmsQuote(product, count)
+    if ('error' in quote) return { label, amount: null, offer: '', error: quote.error }
+    return { label, amount: quote.amount, offer: quote.offer, error: null }
+  }
+  const offer = product.is_b1g1
+    ? `B1G1 · ${count} paid ${count === 1 ? 'offer' : 'offers'} = ${count * 2} pieces (${count} paid + ${count} free)`
+    : offerLabel(product, count)
+  return { label, amount: priceFor(product, count), offer, error: null }
+}
 
 export function CallOrderChange(props: Props) {
   const [mode, setMode] = useState<'add' | 'change' | null>(null)
@@ -76,10 +96,10 @@ function OrderChangeForm({ order, catalogue, today, holidays, deliveryDays, onCl
   const dateError = !date ? 'Choose a delivery date.' : date < today ? 'Choose today or a later day.'
     : isNonWorkingDay(selectedDay, holidays) ? 'No deliveries on this day. Choose a working day.'
     : deliveryDays[0] && date < deliveryDays[0] ? `The earliest available date is ${deliveryDayLabel(deliveryDays[0])}.` : null
-  const newAmount = itemChanged && canChangeItem && product && !product.sold_out && validQty ? priceFor(product, count) : null
+  const preview = canChangeItem && product ? callItemPreview(product, count) : null
+  const newAmount = itemChanged ? preview?.amount ?? null : null
   const itemInvalid = itemChanged && (!canChangeItem || !product || !validQty || newAmount == null || newAmount <= 0)
   const canSave = !pending && Boolean(order.phone || order.phone2) && !itemInvalid && !(dateChanged && dateError) && (itemChanged || dateChanged || Boolean(extraNote.trim()))
-  const offer = offerLabel(product, validQty ? count : undefined)
 
   const save = () => {
     if (!canSave) return
@@ -119,14 +139,14 @@ function OrderChangeForm({ order, catalogue, today, holidays, deliveryDays, onCl
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`prod-${order.id}`}>Product</Label>
           <OrderProductSelect id={`prod-${order.id}`} products={catalogue} value={productId} onChange={setProductId} disabled={pending} />
-          {offer && <p className="text-xs font-medium text-primary">{offer}</p>}
+          {preview?.offer && <p id={`offer-${order.id}`} aria-live="polite" className="text-xs font-medium text-primary">{preview.offer}</p>}
           {!product && <p className="text-xs text-muted-foreground">The booked item isn&apos;t in the active catalogue. Select a product to change the item or quantity.</p>}
         </div>
       ) : <p className="rounded-lg border bg-background px-3 py-2 text-sm text-muted-foreground">{order.itemLocked ? 'Item and quantity are locked because the order is loaded or already paid. Ask dispatch to change them.' : 'For exchanges and other non-sale orders, change the item or quantity with dispatch.'}</p>}
       <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-[6rem_minmax(0,1fr)]">
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`qty-${order.id}`}>Quantity</Label>
-          <Input id={`qty-${order.id}`} type="number" inputMode="numeric" min={1} max={MAX_QUICK_ORDER_QTY} value={qty} onChange={(e) => setQty(e.target.value)} disabled={!canChangeItem || pending} aria-invalid={itemChanged && !validQty} />
+          <Label htmlFor={`qty-${order.id}`}>{preview?.label ?? 'Quantity'}</Label>
+          <Input id={`qty-${order.id}`} type="number" inputMode="numeric" min={1} max={MAX_QUICK_ORDER_QTY} value={qty} onChange={(e) => setQty(e.target.value)} disabled={!canChangeItem || pending} aria-invalid={itemChanged && !validQty} aria-describedby={preview?.offer ? `offer-${order.id}` : undefined} />
         </div>
         <div className="flex min-w-0 flex-col gap-1.5">
           <Label htmlFor={`day-${order.id}`}>Delivery date</Label>
@@ -146,7 +166,7 @@ function OrderChangeForm({ order, catalogue, today, holidays, deliveryDays, onCl
         <div><p className="text-sm font-medium">{itemChanged ? 'Catalogue total' : 'Booked total'}</p><p className="text-xs text-muted-foreground">{itemChanged ? 'Fixed by the catalogue, not editable' : 'Unchanged for date or note edits'}</p></div>
         <p className="text-lg font-semibold tabular-nums">{itemChanged ? newAmount != null && newAmount > 0 ? rs(newAmount) : '—' : rs(order.amount)}</p>
       </div>
-      {itemInvalid && <p role="alert" className="text-xs text-destructive">{!validQty ? `Enter a whole quantity from 1 to ${MAX_QUICK_ORDER_QTY}.` : 'Select a catalogue product with a valid price to save this change.'}</p>}
+      {itemInvalid && <p role="alert" className="text-xs text-destructive">{preview?.error ?? 'Select a catalogue product with a valid price to save this change.'}</p>}
       {!(order.phone || order.phone2) && <p className="text-xs text-destructive">A customer number is required to change this order.</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <Button type="button" className="h-11" disabled={!canSave} onClick={save}>

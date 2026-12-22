@@ -7,6 +7,9 @@ export type ReviewOrder = RoundDispatchOrder & AddressCandidate & {
   order_code: string | null
   customer_name: string | null
   products: string | null
+  product_id?: string | null
+  list_product?: string | null
+  amount?: number | string | null
   qty: number | null
   rider_id: string | null
   manual_unassigned_on: string | null
@@ -15,7 +18,7 @@ export type ReviewOrder = RoundDispatchOrder & AddressCandidate & {
   riders: { name: string } | { name: string }[] | null
 }
 
-export type ChatFlag = 'number' | 'cancellation'
+export type ChatFlag = 'number' | 'cancellation' | 'quantity' | 'pack'
 
 // This is a read-only explanation of the existing dispatch filters. A
 // confirmed address hold can still be in Opening stock. Never add it twice.
@@ -39,6 +42,8 @@ export function explainReview(order: ReviewOrder, date: string, address: boolean
   const call = roundCall(order)
   const reasons: string[] = []
   if (hint === 'cancellation') reasons.push('Possible cancellation in chat')
+  if (hint === 'quantity') reasons.push('Quantity change in chat')
+  if (hint === 'pack') reasons.push('Pack count and total differ')
   if (call?.outcome === 'cancelled') reasons.push('Cancelled on call')
   if (call?.outcome === 'wrong_number') {
     reasons.push(call.result_reason === 'different_person' ? 'Wrong person reached'
@@ -58,6 +63,8 @@ export function explainReview(order: ReviewOrder, date: string, address: boolean
 
   const cancel = hint === 'cancellation' || call?.outcome === 'cancelled'
   const action = cancel ? 'Check the exact order with Dispatch before delivery.'
+    : hint === 'quantity' ? 'Compare the latest agreement with the saved packs and total before packing.'
+    : hint === 'pack' ? 'Check the number of paid sets with Lead Desk.'
     : call?.outcome === 'wrong_number' ? hint === 'number'
       ? 'Verify the new number with Lead Desk and reopen the call.'
       : 'Ask the customer for the correct number in the original chat.'
@@ -65,5 +72,5 @@ export function explainReview(order: ReviewOrder, date: string, address: boolean
     : address ? 'Verify the locality and street or landmark on the call.'
     : call?.outcome === 'callback' || call?.outcome === 'no_answer' ? 'Check the scheduled retry before calling.'
     : 'Confirm the delivery for this date by phone.'
-  return { reasons, action, urgent: cancel || issued || hint === 'number', issued, inPlan: canPlanRoundStock(order) }
+  return { reasons, action, urgent: cancel || issued || !!hint, issued, inPlan: canPlanRoundStock(order) }
 }

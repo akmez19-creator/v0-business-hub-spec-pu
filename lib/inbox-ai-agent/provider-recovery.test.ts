@@ -6,7 +6,7 @@ import { runAiAgentPass } from './runtime'
 import { holdKey } from './provider-retry'
 
 const io = vi.hoisted(() => ({
-  draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
+  record: vi.fn(), amend: vi.fn(), draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
   read: vi.fn(), markRead: vi.fn(), release: vi.fn(),
   forbidden: vi.fn(() => { throw new Error('No network, fresh orders or unrelated business operations in recovery checks') }),
 }))
@@ -41,7 +41,7 @@ vi.mock('./client', async importOriginal => ({
   }),
   fetchExtensionSettings: async () => ({ ok: true, body: { regions: [] } }),
   requestAssist: io.draft, sendReply: io.send,
-  amendOrder: io.forbidden, createOrder: io.forbidden, fetchCustomerRecord: io.forbidden,
+  amendOrder: io.amend, createOrder: io.forbidden, fetchCustomerRecord: io.record,
 }))
 vi.mock('./store', () => ({
   loadConfigs: async () => ({ MBM: { ...defaultConfig('MBM'), mode: live ? 'live' : 'off' }, DBM: defaultConfig('DBM') }),
@@ -85,6 +85,8 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-21T05:00:00Z'))
   vi.resetAllMocks()
   vi.stubGlobal('fetch', io.forbidden)
+  io.record.mockImplementation(io.forbidden)
+  io.amend.mockImplementation(io.forbidden)
   live = true
   turns = [customer(1)]
   io.read.mockImplementation(async (_page: string, psid: string) => [...turns.find(t => t.psid === psid)!.messages])
@@ -229,6 +231,15 @@ it('hands an unanswered cancellation to staff before redrafting, even with a sec
   expect(io.markRead).not.toHaveBeenCalled()
 })
 
+it('does not turn an interview acceptance into a sale on retry', async () => {
+  turns[0].messages.unshift({ id: 'invite', text: 'You are kindly requested to attend a recruitment interview at our office.', createdTime: ago(65), fromPage: true })
+  turns[0].messages[1].text = 'I will be present'
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ decision: 'held', reason: 'agent_has_it' }))
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
 it('holds a cancellation claim that the AI invents on a normal question', async () => {
   const draft = response('openai')
   draft.body.reply = 'Order cancelled as requested.'
@@ -237,4 +248,50 @@ it('holds a cancellation claim that the AI invents on a normal question', async 
   expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ decision: 'held', reason: 'complaint_or_after_sales', replyText: null }))
   expect(io.send).not.toHaveBeenCalled()
   expect(io.markRead).not.toHaveBeenCalled()
+})
+
+it.each([
+  'Noted, we will change your order to 1 Multi-Function Camping Lamp.',
+  "Noted, 6 Hair Towels all in Nude Pink. We'll update your order accordingly.",
+])('holds an unsupported quantity promise before any write or send: %s', async reply => {
+  const draft = response('openai')
+  draft.body.reply = reply
+  io.draft.mockResolvedValueOnce(draft)
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'open_order_change', replyText: null }))
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
+})
+
+function draftReduction(reply: string) {
+  const draft = response('openai')
+  const order = {
+    customerName: 'Example', contact1: '57000000', contact2: '', productId: 'p1', productName: 'Camping Lamp',
+    amount: 875, qty: 1, deliveryDate: '2026-12-22', region: 'Phoenix', salesType: 'sale', notes: '',
+  }
+  io.draft.mockResolvedValueOnce({ ...draft, body: { ...draft.body, reply, order } })
+  io.record.mockResolvedValueOnce({ ok: true, body: { openOrders: [{
+    id: 'lamp', products: order.productName, qty: 2, business: 'MBM', locality: order.region, notes: '',
+    deliveryDate: order.deliveryDate, createdAt: ago(120), parentDeliveryId: null,
+  }] } })
+}
+
+it('leaves an unconfirmed proposed quantity alone, even with an open order', async () => {
+  draftReduction('We will change your order to 1 Camping Lamp.')
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'open_order_change' }))
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('only sends after the amendment reports the actual quantity change (saved=%s)', async saved => {
+  draftReduction('We will change your order to 1 x Camping Lamp.')
+  io.amend.mockResolvedValueOnce({ ok: true, body: { success: true, changed: saved ? ['quantity to 1'] : ['notes to "red"'] } })
+  const result = await pass()
+  expect(io.amend).toHaveBeenCalledWith(expect.anything(), { id: 'lamp', contact1: '57000000', qty: 1 })
+  expect(result.sent).toBe(Number(saved))
+  expect(io.send).toHaveBeenCalledTimes(Number(saved))
+  if (saved) expect(io.amend.mock.invocationCallOrder[0]).toBeLessThan(io.send.mock.invocationCallOrder[0])
+  else expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'order_amend_failed', replyText: null }))
 })

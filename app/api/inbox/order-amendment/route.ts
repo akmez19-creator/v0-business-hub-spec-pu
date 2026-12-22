@@ -21,7 +21,8 @@
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
-import { MAX_QUICK_ORDER_QTY, priceFor, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { MAX_QUICK_ORDER_QTY, priceFor, setSize, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { cmsQuote } from '@/lib/cms/quote'
 import { exactProductId, productFieldsFor } from '@/lib/orders/product-identity'
 import { listNamesFor } from '@/lib/list-labels'
 import { resolveRegionAllocation } from '@/lib/allocation/resolve'
@@ -73,7 +74,7 @@ export async function POST(request: Request) {
 
     const { data: order } = await admin
       .from('deliveries')
-      .select('id, status, contact_1, contact_2, delivery_date, locality, products, qty, amount, sales_type, parent_delivery_id, notes, stock_out, active_date, rider_id, rescheduled_to, product_id, payment_method, payment_status, updated_at')
+      .select('id, status, contact_1, contact_2, delivery_date, locality, products, qty, amount, sales_type, parent_delivery_id, notes, stock_out, active_date, rider_id, rescheduled_to, product_id, payment_method, payment_status, payment_cash, payment_juice, payment_bank, payment_proof_url, payment_ref_confirmed, picked_up_at, updated_at')
       .eq('id', id)
       .maybeSingle()
     if (!order) return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 })
@@ -106,6 +107,10 @@ export async function POST(request: Request) {
     const changesRegion = !!requestedLocality && requestedLocality.toLowerCase() !== oldLocality.toLowerCase()
     const changesDay = typeof body.deliveryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.deliveryDate) && body.deliveryDate !== (amendmentDay || '').slice(0, 10)
     const changesContact = typeof body.newContact1 === 'string' && !!body.newContact1.trim()
+    const changesSaleItem = !forCall && (order.sales_type || 'sale') === 'sale' && (
+      (typeof body.products === 'string' && !!body.products.trim() && body.products.trim().toLowerCase() !== (order.products || '').trim().toLowerCase()) ||
+      (typeof body.qty === 'number' && Number.isInteger(body.qty) && body.qty > 0 && body.qty !== (Number(order.qty) || 1))
+    )
     // An unreadable AI profile must never turn an automated editor into staff.
     // Check once, before any postponement, history entry or other write.
     let byAi = false
@@ -144,11 +149,18 @@ export async function POST(request: Request) {
       if (error || !data) return NextResponse.json({ success: false, error: 'Could not check the linked orders. Try again.' }, { status: 503 })
       siblings = data
     }
-    const where = changesRegion || changesDay || (forCall && body.productId)
+    const where = changesRegion || changesDay || (forCall && body.productId) || changesSaleItem
       ? await amendmentCommitment(admin, [order, ...siblings])
       : 'uncommitted'
     if (!where) return NextResponse.json({ success: false, error: 'Could not verify the rider’s sheet. Please try again before changing the order.' }, { status: 503 })
     const committed = where !== 'uncommitted'
+    if ((changesSaleItem || (forCall && body.productId)) && (
+      committed || order.stock_out || order.picked_up_at || order.payment_method === 'already_paid' ||
+      !['unpaid', 'pending'].includes(order.payment_status ?? 'unpaid') || order.payment_proof_url || order.payment_ref_confirmed ||
+      [order.payment_cash, order.payment_juice, order.payment_bank].some(value => Number(value ?? 0) !== 0)
+    )) {
+      return NextResponse.json({ success: false, error: 'This order has a rider sheet, a handover or a payment record. Ask Dispatch to check it before changing the item or quantity.' }, { status: 409 })
+    }
     if (committed && siblings.some(row => row.rider_id !== riderOnRound || row.active_date !== round)) {
       return NextResponse.json({ success: false, error: 'Linked items are on different rounds. Ask dispatch to check them before changing the drop.' }, { status: 409 })
     }
@@ -163,8 +175,8 @@ export async function POST(request: Request) {
         typeof body.qty !== 'number' || !Number.isInteger(body.qty) || body.qty < 1 || body.qty > MAX_QUICK_ORDER_QTY ||
         typeof body.expectedAmount !== 'number' || !Number.isFinite(body.expectedAmount)
       )) return NextResponse.json({ success: false, error: 'Choose a catalogue product and a valid quantity.' }, { status: 400 })
-      if (body.productId && (committed || order.stock_out || order.payment_status === 'paid' || order.payment_method === 'already_paid' || (order.sales_type || 'sale') !== 'sale')) {
-        return NextResponse.json({ success: false, error: 'This item or quantity cannot be changed from a call. Ask dispatch to review the printed, loaded, paid or non-sale order.' }, { status: 409 })
+      if (body.productId && (order.sales_type || 'sale') !== 'sale') {
+        return NextResponse.json({ success: false, error: 'Ask Dispatch to change the item or quantity on this non-sale order.' }, { status: 409 })
       }
       if (body.deliveryDate !== undefined && (typeof body.deliveryDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.deliveryDate) || body.deliveryDate < todayInMauritius() || new Date(`${body.deliveryDate}T00:00:00Z`).toJSON()?.slice(0, 10) !== body.deliveryDate)) {
         return NextResponse.json({ success: false, error: 'Choose a valid upcoming delivery date.' }, { status: 400 })
@@ -297,7 +309,15 @@ export async function POST(request: Request) {
       if (productError) return NextResponse.json({ success: false, error: 'Could not check catalogue pricing. Try again.' }, { status: 503 })
       if (!picked || picked.sold_out) return NextResponse.json({ success: false, error: 'Choose an available product from the catalogue.' }, { status: 409 })
       const nextQty = body.qty!
-      const amount = priceFor(picked as QuickOrderProduct, nextQty)
+      // The call form starts from the stored quantity of paid packs. The
+      // catalogue prices pieces, so use the same pack calculation as CMS.
+      const packSize = setSize(picked)
+      const quote = packSize ? cmsQuote(picked, nextQty) : null
+      if (quote && 'error' in quote) return NextResponse.json({ success: false, error: quote.error }, { status: 409 })
+      const amount = quote?.amount ?? priceFor(picked as QuickOrderProduct, nextQty)
+      if (quote && Math.abs(amount - body.expectedAmount!) > 0.005) {
+        return NextResponse.json({ success: false, error: `Check the number of sets. The catalogue total for ${quote.offer} is Rs ${amount.toLocaleString('en-GB')}. Refresh and verify the total with the customer.` }, { status: 409 })
+      }
       if (amount <= 0 || Math.abs(amount - body.expectedAmount!) > 0.005) return NextResponse.json({ success: false, error: 'The catalogue price is missing or has changed. Refresh before quoting the order.' }, { status: 409 })
       const same = !!exactProductId(products, [picked]) && (!order.product_id || order.product_id === picked.id)
       if (!same && order.product_id === picked.id) {
@@ -340,7 +360,23 @@ export async function POST(request: Request) {
           { status: 409 },
         )
       }
-      updates.amount = priceFor(catalogue as QuickOrderProduct, qty)
+      // A chat count and a matching draft can both mean six pieces, while
+      // the booking needs three paid offers. Require a verified pack quote.
+      if (catalogue.is_b1g1 && (updates.qty !== undefined || qty > 1)) {
+        return NextResponse.json({ success: false, error: 'For Buy 1 Get 1 Free, use Change order in Confirmation calls to enter paid offers and check the total including free pieces.' }, { status: 409 })
+      }
+      // Chat amendments can describe loose pieces OR sets and do not carry
+      // a verified pack count or total. Never persist that number as packs.
+      if (setSize(catalogue) > 0) {
+        if (qty > 1) {
+          return NextResponse.json({ success: false, error: 'This item is sold in sets. Confirm how many complete sets the customer wants. Use Change order in Confirmation calls to check the total before saving.' }, { status: 409 })
+        }
+        const quote = cmsQuote(catalogue, qty)
+        if ('error' in quote) return NextResponse.json({ success: false, error: quote.error }, { status: 409 })
+        updates.amount = quote.amount
+      } else {
+        updates.amount = priceFor(catalogue as QuickOrderProduct, qty)
+      }
     }
 
     // --- Notes (this row only) ----------------------------------------------
@@ -383,13 +419,13 @@ export async function POST(request: Request) {
 
     const stamp = { updated_at: new Date().toISOString() }
     const write = admin.from('deliveries').update({ ...updates, ...dropUpdates, ...stamp }).eq('id', id)
-    if (forCall) {
+    if (forCall || changesSaleItem) {
       write.in('status', ['pending', 'assigned'])
       if (order.updated_at) write.eq('updated_at', order.updated_at)
       else write.is('updated_at', null)
     }
-    const { error, data: saved } = await (forCall ? write.select('id').maybeSingle() : write)
-    if (forCall && !error && !saved) return NextResponse.json({ success: false, error: 'The order changed while it was open. Refresh before saving.' }, { status: 409 })
+    const { error, data: saved } = await (forCall || changesSaleItem ? write.select('id').maybeSingle() : write)
+    if ((forCall || changesSaleItem) && !error && !saved) return NextResponse.json({ success: false, error: 'The order changed while it was open. Refresh before saving.' }, { status: 409 })
     if (error) {
       console.log('[v0] order amendment failed:', error.message)
       return NextResponse.json({ success: false, error: 'The order could not be changed, so nothing was sent.' }, { status: 500 })

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { reviewRound, type ReviewOrder } from '@/lib/stock/round-review'
-import { ExceptionList } from './round-exceptions'
+import { ExceptionList, InPlanReview } from './round-exceptions'
 
 const day = '2026-12-23'
 const base: ReviewOrder = {
@@ -15,6 +15,23 @@ const other = { ...base, id: 'b', order_code: 'TEST-2', order_confirmation_calls
 } }
 const holds = new Map([['a', 'Verify address']])
 const review = reviewRound([base, other], day, holds)
+
+it('shows a confirmed order in stock even if there are no excluded orders', () => {
+  const assigned = { ...base, status: 'assigned', rider_id: 'r', riders: { name: 'Test rider' }, list_product: 'Old product',
+    order_confirmation_calls: { called_at: '2026-12-22T15:00:00Z', outcome: 'confirmed', result_reason: 'already_called' } }
+  expect(reviewRound([assigned], day, new Map()).excluded).toHaveLength(0)
+  const html = renderToStaticMarkup(<InPlanReview date={day} canReview={false} orders={[assigned, other]}
+    flags={new Map([['a', 'cancellation'], ['b', 'cancellation']])} questions={new Map([['a', 'Verify pack size']])} />)
+  expect(html).toContain('1 already in Opening stock')
+  expect(html).toContain('Possible cancellation in chat')
+  expect(html).toContain('Check the exact order with Dispatch')
+  expect(html).toContain('Verify pack size')
+  expect(html).toContain('Lamp')
+  expect(html).not.toContain('Old product')
+  expect(html).toContain('Test rider')
+  expect(html).toContain('/dashboard/storekeeper/open-orders?focus=a')
+  expect(html).not.toMatch(/50000001|TEST-2|dashboard\/inbox/)
+})
 
 it('shows overlapping reasons within one row per order and links storekeepers only to their own workflow', () => {
   const html = renderToStaticMarkup(<ExceptionList review={review} date={day} holds={holds} canReview={false}

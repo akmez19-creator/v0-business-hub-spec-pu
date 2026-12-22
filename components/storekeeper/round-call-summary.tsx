@@ -19,7 +19,7 @@ type SummaryProps = {
 export async function RoundCallSummary({ db, date, canReview, showExceptions, assignment }: SummaryProps) {
   const all: ReviewOrder[] = assignment?.orders ?? []
   for (let offset = 0; !assignment; offset += 500) {
-    const { data, error } = await db.from('deliveries').select(`id, order_code, customer_name, products, locality, delivery_verified_addresses(detail, locality, verified_at), created_at, contact_1, manual_unassigned_on, qty, rider_id, riders(name), stock_out, stock_out_at, replacement_from_van, reschedule_stock_mode, delivery_date, rescheduled_to, ${ROUND_DISPATCH_FIELDS}`)
+    const { data, error } = await db.from('deliveries').select(`id, order_code, customer_name, products, product_id, list_product, amount, locality, delivery_verified_addresses(detail, locality, verified_at), created_at, contact_1, manual_unassigned_on, qty, rider_id, riders(name), stock_out, stock_out_at, replacement_from_van, reschedule_stock_mode, delivery_date, rescheduled_to, ${ROUND_DISPATCH_FIELDS}`)
       .eq('active_date', date).in('status', ROUND_ASSIGNABLE_STATUSES)
       .order('id').range(offset, offset + 499)
     if (error) {
