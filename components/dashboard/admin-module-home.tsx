@@ -1,8 +1,8 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowLeft, ArrowUpRight, ChevronRight, Search, Star, Truck, Tv } from 'lucide-react'
-import { adminModules, getAdminNavigationDestinations } from './admin-navigation-model'
+import { ArrowLeft, ArrowUpRight, ChevronRight, Search, Star, Tv } from 'lucide-react'
+import { adminModules, adminTvDestinations, getAdminNavigationDestinations } from './admin-navigation-model'
 import styles from './admin-module-home.module.css'
 import { AdminHomeLink } from './admin-home-link'
 
@@ -67,7 +67,11 @@ export function AdminModuleHome({ name, moduleId, pins = everydayPages, onToggle
     <AdminModuleBrowser moduleId={moduleId} pins={pins} onTogglePin={onTogglePin} />
     {!active && <section className={styles.displays} aria-label="TV displays">
       <div><span className={styles.displaySymbol}><Tv aria-hidden="true" /></span><div><h2>The bigger picture</h2><p>Open your sales or delivery display.</p></div></div>
-      <div className={styles.displayActions}><Link href="/dashboard/deliveries/tv" prefetch={false}><Truck aria-hidden="true" />Operations TV<ArrowUpRight aria-hidden="true" /></Link><Link href="/dashboard/ads?view=tv" prefetch={false}><Tv aria-hidden="true" />Sales TV<ArrowUpRight aria-hidden="true" /></Link></div>
+      <div className={styles.displayActions}>
+        {adminTvDestinations.map(page => <Link key={page.href} href={page.href} prefetch={false}>
+          <page.icon aria-hidden="true" />{page.label}<ArrowUpRight aria-hidden="true" />
+        </Link>)}
+      </div>
     </section>}
   </div>
 }

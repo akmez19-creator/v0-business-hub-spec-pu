@@ -1,4 +1,6 @@
 import { Boxes, LayoutDashboard, Megaphone, Settings2, ShoppingBag, Truck, Tv, Users, Wallet } from 'lucide-react'
+import type { UserRole } from '@/lib/types'
+import { navItems } from './navigation-config'
 import { findCurrentDestination, getNavigationDestinations, type NavigationDestination, type NavigationGroup } from './navigation-model'
 
 /** Shared by the admin home, navigator and page switcher. Permissions still come from navigation-config. */
@@ -17,9 +19,21 @@ export const adminNavigationGroups = [
   ...adminModules,
 ]
 
+export const salesTv2: NavigationDestination = {
+  href: '/dashboard/ads/tv2', label: 'Sales TV 2.0', icon: Tv, section: 'Live displays', group: 'intelligence',
+  purpose: 'Compare campaign spend, sales and delivery results in a read-only view.',
+}
+
+// Keep shortcuts aligned with Ads Manager, including when previewing a role.
+const adsPage = navItems.find(page => page.href === '/dashboard/ads')
+export function canOpenSalesTv(role: UserRole) {
+  return adsPage?.roles.includes(role) ?? false
+}
+
 export const adminTvDestinations: NavigationDestination[] = [
   { href: '/dashboard/deliveries/tv', label: 'Operations TV', icon: Truck, section: 'Live displays', group: 'operations', purpose: 'Live delivery rounds, confirmations, rider progress and dues.' },
   { href: '/dashboard/ads?view=tv', label: 'Sales TV', icon: Tv, section: 'Live displays', group: 'intelligence', purpose: 'Campaign performance, clients, spend and advertising actions.' },
+  salesTv2,
 ]
 
 const groupOverrides: Record<string, NavigationGroup> = {

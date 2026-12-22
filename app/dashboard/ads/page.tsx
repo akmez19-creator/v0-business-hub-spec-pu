@@ -1,7 +1,10 @@
 'use client'
 
 import { useState, useEffect, useRef, useCallback, useMemo, Fragment, Suspense } from 'react'
+import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
+import { useEffectiveRole } from '@/components/dashboard/role-switcher-context'
+import { canOpenSalesTv, salesTv2 } from '@/components/dashboard/admin-navigation-model'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -168,6 +171,7 @@ export default function AdsManagerPage() {
 
 function AdsManagerContent() {
   const searchParams = useSearchParams()
+  const effectiveRole = useEffectiveRole()
   const [accounts, setAccounts] = useState<AdAccount[]>([])
   const [selectedAccount, setSelectedAccount] = useState<string>('all')
   // Multi-select account filter (empty = all accounts). Persisted so the
@@ -1543,6 +1547,13 @@ function AdsManagerContent() {
             <Tv className="w-4 h-4 mr-2" />
             TV Mode
           </Button>
+          {canOpenSalesTv(effectiveRole) && (
+            <Button asChild variant="outline" size="sm" className="bg-card">
+              <Link href={salesTv2.href} prefetch={false}>
+                <Tv aria-hidden="true" className="size-4" />{salesTv2.label}
+              </Link>
+            </Button>
+          )}
           
           <AdvertisedPriceList products={advertisedProducts} />
 
