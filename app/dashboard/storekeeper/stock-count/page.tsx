@@ -1,11 +1,14 @@
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { StockCountContent } from '@/components/storekeeper/stock-count-content'
+import { fetchAll } from '@/lib/supabase/fetch-all'
+import { countReferences } from '@/lib/stock/count-reference-server'
+import { setSize } from '@/lib/orders/quick-order'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
 
-export default async function StockCountPage() {
+export default async function StockCountPage({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
   const supabase = await createClient()
   const adminDb = createAdminClient()
 
@@ -16,11 +19,12 @@ export default async function StockCountPage() {
 
   // Catalogue for the search-and-add picker. Selected narrowly (not select('*'))
   // because this list is sent to the client on every load.
-  const { data: products } = await adminDb
-    .from('products')
-    .select('id, name, category, quantity, image_url, last_counted_at, has_variants, shelf_code, zone')
-    .order('name')
-    .limit(1000)
+  const { data: actor } = await adminDb.from('profiles').select('role').eq('id', user.id).single()
+  if (!actor || !['storekeeper','admin'].includes(actor.role)) redirect('/dashboard')
+  const products = await fetchAll((from,to) => adminDb.from('products')
+    .select('id, name, category, quantity, image_url, last_counted_at, has_variants, shelf_code, zone, price, bundle_prices, is_b1g1')
+    .order('name').order('id').range(from,to))
+  const references = countReferences(adminDb, products, (await searchParams).date)
 
   // Resume the agent's open draft rather than starting a fresh session, so a
   // half-finished shelf count survives closing the phone.
@@ -33,13 +37,13 @@ export default async function StockCountPage() {
     .limit(1)
     .maybeSingle()
 
-  const { data: items } = draft
-    ? await adminDb
+  const items = draft
+    ? await fetchAll((from,to) => adminDb
         .from('stock_count_items')
         .select('id, product_id, counted_qty, system_qty, is_baseline, variance, notes')
         .eq('count_id', draft.id)
-        .order('created_at', { ascending: false })
-    : { data: [] }
+        .order('created_at', { ascending: false }).order('id').range(from,to))
+    : []
 
   // Recent submissions give the agent feedback on what the admin did with
   // earlier counts.
@@ -53,7 +57,10 @@ export default async function StockCountPage() {
 
   return (
     <StockCountContent
-      products={products || []}
+      products={products.map(({ price, bundle_prices, ...p }) => ({
+        ...p, setSize: setSize({ id: p.id, name: p.name, price, bundle_prices }),
+      }))}
+      references={await references}
       draft={draft || null}
       draftItems={items || []}
       recentCounts={recent || []}

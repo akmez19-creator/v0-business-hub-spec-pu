@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { approveCount, rejectCount } from '@/lib/stock-count-actions'
+import type { CountWarning } from '@/lib/stock/count-drift'
 
 interface Session {
   id: string
@@ -71,6 +72,7 @@ export function StockCountReview({
   const [error, setError] = useState<string | null>(null)
   const [rejecting, setRejecting] = useState<string | null>(null)
   const [rejectNotes, setRejectNotes] = useState('')
+  const [recheck, setRecheck] = useState<{ id: string; warning: CountWarning; checked: boolean } | null>(null)
 
   const linesBySession = useMemo(() => {
     const m = new Map<string, Line[]>()
@@ -91,13 +93,26 @@ export function StockCountReview({
   async function handleApprove(id: string) {
     setBusyId(id)
     setError(null)
-    const res = await approveCount(id)
-    setBusyId(null)
-    if (!res.ok) {
-      setError(res.error)
-      return
+    const token = recheck?.id === id && recheck.checked ? recheck.warning.token : undefined
+    try {
+      const res = await approveCount(id, undefined, token)
+      if (!res.ok) {
+        if (res.warning) {
+          setRecheck({ id, warning: res.warning, checked: false })
+        } else {
+          setRecheck(null)
+          setError(res.error)
+        }
+        return
+      }
+      setRecheck(null)
+      startTransition(() => router.refresh())
+    } catch {
+      setRecheck(null)
+      setError('The approval result could not be confirmed. Refresh before trying again.')
+    } finally {
+      setBusyId(null)
     }
-    startTransition(() => router.refresh())
   }
 
   async function handleReject(id: string) {
@@ -165,6 +180,7 @@ export function StockCountReview({
             const sessionLines = linesBySession.get(s.id) || []
             const isOpen = expanded === s.id
             const busy = busyId === s.id
+            const review = recheck?.id === s.id ? recheck : null
             return (
               <li key={s.id} className="overflow-hidden rounded-xl border border-border bg-card">
                 <button
@@ -294,6 +310,33 @@ export function StockCountReview({
 
                     {s.status === 'submitted' && canApprove && (
                       <div className="flex flex-col gap-2 border-t border-border p-4">
+                        {review && rejecting !== s.id && (
+                          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-foreground">
+                            <div role="alert">
+                              <p className="font-semibold">Recheck these products before approval</p>
+                              <p className="mt-1">Stock activity was recorded after counting began. Approval replaces the current shelf quantity with the submitted number.</p>
+                            </div>
+                            <ul className="my-3 max-h-52 space-y-2 overflow-y-auto">
+                              {review.warning.items.map(item => (
+                                <li key={item.id}>
+                                  <strong>{item.name}</strong> · Counted {item.counted}
+                                  <p className="text-xs text-muted-foreground">{item.reasons.join(' · ')}</p>
+                                </li>
+                              ))}
+                            </ul>
+                            <p className="mb-2 text-xs">If any quantity is wrong, reject the count and request a fresh count.</p>
+                            <label className="flex items-start gap-2 font-medium">
+                              <input
+                                type="checkbox"
+                                checked={review.checked}
+                                disabled={busyId !== null || isPending}
+                                onChange={e => setRecheck({ ...review, checked: e.target.checked })}
+                                className="mt-1"
+                              />
+                              I rechecked these products and the submitted quantities are still correct.
+                            </label>
+                          </div>
+                        )}
                         {rejecting === s.id ? (
                           <>
                             <label
@@ -322,7 +365,7 @@ export function StockCountReview({
                               </button>
                               <button
                                 onClick={() => handleReject(s.id)}
-                                disabled={busy}
+                                disabled={busyId !== null || isPending}
                                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-rose-500/90 py-2 text-sm font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                               >
                                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" />}
@@ -333,8 +376,8 @@ export function StockCountReview({
                         ) : (
                           <div className="flex flex-col gap-2 sm:flex-row">
                             <button
-                              onClick={() => setRejecting(s.id)}
-                              disabled={busy || isPending}
+                              onClick={() => { setRecheck(null); setRejecting(s.id) }}
+                              disabled={busyId !== null || isPending}
                               className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-border py-2.5 text-sm font-medium text-foreground hover:bg-muted/50 disabled:opacity-50"
                             >
                               <X className="h-4 w-4" />
@@ -342,7 +385,7 @@ export function StockCountReview({
                             </button>
                             <button
                               onClick={() => handleApprove(s.id)}
-                              disabled={busy || isPending}
+                              disabled={busyId !== null || isPending || !!(review && !review.checked)}
                               className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-primary py-2.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
                             >
                               {busy ? (
@@ -350,7 +393,7 @@ export function StockCountReview({
                               ) : (
                                 <Check className="h-4 w-4" />
                               )}
-                              Approve &amp; update stock
+                              {review ? 'Approve rechecked quantities' : 'Approve & update stock'}
                             </button>
                           </div>
                         )}

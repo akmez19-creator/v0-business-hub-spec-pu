@@ -2,6 +2,7 @@ import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { StockCountReview } from '@/components/deliveries/stock-count-review'
 import { UnidentifiedCaptures } from '@/components/deliveries/unidentified-captures'
+import { fetchAll } from '@/lib/supabase/fetch-all'
 
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
@@ -42,12 +43,15 @@ export default async function StockCountsPage() {
 
   // Line detail for every non-draft session, joined to product names.
   const ids = sessions.map((s: { id: string }) => s.id)
-  const { data: lines } = ids.length
-    ? await adminDb
-        .from('stock_count_items')
-        .select('id, count_id, product_id, counted_qty, system_qty, is_baseline, variance, products(name)')
-        .in('count_id', ids)
-    : { data: [] }
+  // Keep the review table complete even when old counts exceed a response
+  // page. Limit the IDs in each URL as the history grows.
+  const lines = []
+  for (let i = 0; i < ids.length; i += 100) {
+    const page = await fetchAll((a,b) => adminDb.from('stock_count_items')
+      .select('id, count_id, product_id, counted_qty, system_qty, is_baseline, variance, products(name)')
+      .in('count_id', ids.slice(i,i+100)).order('id').range(a,b))
+    lines.push(...page)
+  }
 
   // Photos counted on the shelf that nobody has matched to a product yet.
   // Deliberately NOT filtered by session status: an unresolved capture holds a

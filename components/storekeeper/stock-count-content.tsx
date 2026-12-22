@@ -8,6 +8,8 @@
 // admin approves the submitted session.
 import { useState, useMemo, useTransition, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
+import { CountContext, CountGuide } from './count-guide'
+import { shelfTotal, type CountReferences } from '@/lib/stock/count-reference'
 import {
   ClipboardList,
   Search,
@@ -42,6 +44,8 @@ interface CountProduct {
   image_url: string | null
   last_counted_at: string | null
   has_variants: boolean
+  is_b1g1: boolean | null
+  setSize: number
   // Shelf label like "E1"; `zone` is its derived letter prefix ("E").
   shelf_code: string | null
   zone: string | null
@@ -100,11 +104,13 @@ export function StockCountContent({
   draft,
   draftItems,
   recentCounts,
+  references,
 }: {
   products: CountProduct[]
   draft: { id: string; count_date: string; notes: string | null } | null
   draftItems: CountItem[]
   recentCounts: RecentCount[]
+  references: CountReferences
 }) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
@@ -114,6 +120,13 @@ export function StockCountContent({
   const [search, setSearch] = useState('')
   const [activeProduct, setActiveProduct] = useState<CountProduct | null>(null)
   const [qtyInput, setQtyInput] = useState('')
+  const [adding, setAdding] = useState(false)
+  const existingLine = activeProduct && items.find(i => i.product_id === activeProduct.id)
+  const totalInput = shelfTotal(qtyInput, adding && existingLine ? existingLine.counted_qty : undefined)
+  // Refreshes after a photo match also change the priority list and draft totals.
+  useEffect(() => {
+    if (draft?.id && draft.id === countId) setItems(draftItems)
+  }, [draft?.id, draftItems, countId])
   // Shelf the agent is standing at. Prefilled from the product, and remembered
   // between products so counting a whole shelf does not mean retyping "E1" every
   // time - that retyping is exactly what leads to the field being left blank.
@@ -163,7 +176,9 @@ export function StockCountContent({
   }, [items])
 
   function openProduct(p: CountProduct) {
+    if (savingId) return
     const existing = items.find((i) => i.product_id === p.id)
+    setAdding(false)
     setActiveProduct(p)
     setQtyInput(existing ? String(existing.counted_qty) : '')
     // The product's own shelf wins; otherwise carry over the last one entered,
@@ -193,10 +208,10 @@ export function StockCountContent({
   }
 
   async function handleSave() {
-    if (!activeProduct) return
-    const qty = Number(qtyInput)
-    if (qtyInput.trim() === '' || !Number.isInteger(qty) || qty < 0) {
-      setError('Enter a whole number of 0 or more')
+    if (!activeProduct || savingId) return
+    const qty = totalInput
+    if (qty === null || (adding && (!existingLine || Number(qtyInput) <= 0))) {
+      setError(adding ? 'Check the extra shelf quantity and draft total.' : 'Enter a whole number from 0 to 1,000,000.')
       return
     }
 
@@ -221,6 +236,7 @@ export function StockCountContent({
       countId: id,
       productId: activeProduct.id,
       countedQty: qty,
+      addTo: adding && existingLine ? { id: existingLine.id, countedQty: existingLine.counted_qty } : undefined,
     })
 
     if (!res.ok) {
@@ -234,7 +250,7 @@ export function StockCountContent({
     // quantity is the valuable data, a shelf label is metadata.
     const shelfTrimmed = shelfInput.trim().replace(/\s+/g, '').toUpperCase()
     const shelfChanged = shelfTrimmed !== (activeProduct.shelf_code || '')
-    if (shelfChanged) {
+    if (shelfChanged && !adding) {
       const shelfRes = await setProductShelf(activeProduct.id, shelfTrimmed || null)
       if (shelfRes.ok) {
         // `products` is a server-provided prop, so the refreshed shelf arrives
@@ -244,32 +260,12 @@ export function StockCountContent({
         // Surfaced, not swallowed - but the count still stands.
         setError(shelfRes.error)
       }
-    } else if (shelfTrimmed) {
+    } else if (shelfTrimmed && !adding) {
       setLastShelf(shelfTrimmed)
     }
 
-    // Must mirror the server's baseline rule exactly (see stock-count-actions):
-    // only a product with no book stock at all is a true baseline. The server is
-    // authoritative; this is purely so the row reads correctly before the next
-    // round-trip.
-    const isBaseline = !activeProduct.last_counted_at && !activeProduct.quantity
-    const systemQty = activeProduct.quantity || 0
-
-    setItems((prev) => {
-      const rest = prev.filter((i) => i.product_id !== activeProduct.id)
-      return [
-        {
-          id: prev.find((i) => i.product_id === activeProduct.id)?.id || `tmp-${activeProduct.id}`,
-          product_id: activeProduct.id,
-          counted_qty: qty,
-          system_qty: systemQty,
-          is_baseline: isBaseline,
-          variance: qty - systemQty,
-          notes: null,
-        },
-        ...rest,
-      ]
-    })
+    const saved = res.data!
+    setItems(prev => [saved, ...prev.filter(i => i.product_id !== saved.product_id)])
 
     setSavingId(null)
     setActiveProduct(null)
@@ -279,11 +275,6 @@ export function StockCountContent({
   }
 
   async function handleRemove(item: CountItem) {
-    if (item.id.startsWith('tmp-')) {
-      setItems((prev) => prev.filter((i) => i.product_id !== item.product_id))
-      startTransition(() => router.refresh())
-      return
-    }
     setSavingId(item.product_id)
     const res = await removeCountItem(item.id)
     setSavingId(null)
@@ -323,7 +314,7 @@ export function StockCountContent({
           </div>
           <div>
             <h1 className="text-base font-semibold leading-tight text-foreground">Physical Count</h1>
-            <p className="text-xs text-muted-foreground">Warehouse stocktake</p>
+            <p className="text-xs text-muted-foreground">{draft ? 'Draft started '+draft.count_date : 'Warehouse stocktake'}</p>
           </div>
         </div>
         {items.length > 0 && (
@@ -424,6 +415,8 @@ export function StockCountContent({
           No product matches &ldquo;{search.trim()}&rdquo;
         </p>
       )}
+
+      {!search.trim() && <CountGuide refs={references} products={products} counted={countedIds} onPick={openProduct} />}
 
       {/* Counted lines */}
       {items.length > 0 ? (
@@ -576,7 +569,7 @@ export function StockCountContent({
       {/* Quantity entry sheet */}
       {activeProduct && (
         <div className="fixed inset-0 z-50 flex items-end bg-black/70 backdrop-blur-sm">
-          <div className="w-full rounded-t-2xl border-t border-border bg-card p-4 pb-8">
+          <div role="dialog" aria-modal="true" aria-label="Record shelf count" className="max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl border-t border-border bg-card p-4 pb-8">
             <div className="mb-4 flex items-start gap-3">
               {/* Tap to enlarge - the picture is the fastest way to confirm
                   the thing in your hand is the thing on the screen. */}
@@ -601,12 +594,32 @@ export function StockCountContent({
                   setActiveProduct(null)
                   setError(null)
                 }}
+                disabled={!!savingId}
                 aria-label="Cancel"
                 className="rounded-md p-1 text-muted-foreground hover:text-foreground"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            <CountContext refs={references} id={activeProduct.id} />
+            {(activeProduct.is_b1g1 || activeProduct.setSize > 1) && (
+              <p className="mb-2 rounded-md bg-muted p-2 text-xs">
+                {activeProduct.setSize > 1 && <>One set contains {activeProduct.setSize} pieces. </>}
+                {activeProduct.is_b1g1 && <>Buy one, get one free is one offer on the sheet. </>}
+                Check the stock unit before entering a total. No pack multiplier is applied.
+              </p>
+            )}
+            {existingLine && <div className="mb-3 space-y-2">
+              <p className="text-xs font-medium">In this draft · {existingLine.counted_qty}</p>
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1 text-xs">
+                {[false,true].map(add => <button type="button" key={String(add)} aria-pressed={adding===add}
+                  disabled={!!savingId} className={cn('rounded-md px-1 py-2', adding===add && 'bg-background font-medium shadow-sm')}
+                  onClick={() => {setAdding(add); setQtyInput(add ? '' : String(existingLine.counted_qty)); setError(null)}}>
+                  {add ? 'Add another shelf' : 'Replace total'}
+                </button>)}
+              </div>
+            </div>}
 
             {activeProduct.has_variants && (
               <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2">
@@ -618,7 +631,7 @@ export function StockCountContent({
             )}
 
             <label htmlFor="counted-qty" className="mb-1.5 block text-xs font-medium text-muted-foreground">
-              Physical quantity counted
+              {adding ? 'Extra units on this shelf' : 'Total physical quantity on shelves'}
             </label>
             <input
               id="counted-qty"
@@ -639,9 +652,10 @@ export function StockCountContent({
               className="w-full rounded-xl border border-border bg-background px-4 py-3 text-2xl font-semibold text-foreground focus:border-primary/50 focus:outline-none"
             />
 
+            {adding && <p className="mt-2 text-sm font-medium" aria-live="polite">New draft total · {totalInput ?? '—'}</p>}
             {/* Shelf location, captured while the agent is physically at the
                 shelf - the only moment the true location is known. */}
-            <div className="mt-3">
+            {!adding && <div className="mt-3">
               <label htmlFor="shelf-code" className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <MapPin className="h-3 w-3" />
                 Shelf
@@ -676,14 +690,13 @@ export function StockCountContent({
                   )}
                 </p>
               )}
-            </div>
+            </div>}
 
             {/* Live variance preview, so a mistyped digit is obvious before saving. */}
-            {qtyInput.trim() !== '' &&
-              Number.isInteger(Number(qtyInput)) &&
+            {totalInput !== null &&
               activeProduct.last_counted_at && (
                 <p className="mt-2 text-xs text-muted-foreground">
-                  {Number(qtyInput) === (activeProduct.quantity || 0) ? (
+                  {totalInput === (activeProduct.quantity || 0) ? (
                     'Matches system stock'
                   ) : (
                     <>
@@ -691,13 +704,13 @@ export function StockCountContent({
                       <span
                         className={cn(
                           'font-medium',
-                          Number(qtyInput) > (activeProduct.quantity || 0)
+                          totalInput > (activeProduct.quantity || 0)
                             ? 'text-emerald-400'
                             : 'text-rose-400',
                         )}
                       >
-                        {Number(qtyInput) > (activeProduct.quantity || 0) ? '+' : ''}
-                        {Number(qtyInput) - (activeProduct.quantity || 0)}
+                        {totalInput > (activeProduct.quantity || 0) ? '+' : ''}
+                        {totalInput - (activeProduct.quantity || 0)}
                       </span>
                     </>
                   )}
@@ -716,7 +729,7 @@ export function StockCountContent({
               ) : (
                 <Check className="h-4 w-4" />
               )}
-              Save count
+              {adding ? 'Add to draft total' : 'Save count'}
             </button>
           </div>
         </div>
@@ -770,6 +783,7 @@ export function StockCountContent({
         <PhotoCountSheet
           countId={countId}
           products={products}
+          counted={countedIds}
           onCounted={() => {
             // The count line was written server-side, so pull the authoritative
             // rows rather than trying to reconstruct them here.
