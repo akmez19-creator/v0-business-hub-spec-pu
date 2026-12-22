@@ -1,6 +1,7 @@
 import 'server-only'
 import { isCancellationRequest, latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
 import { reviewMatches } from '@/lib/inbox/address-review'
+import { claimedOrderQuantity } from '@/lib/inbox/quantity-change-review'
 import { findCachedCustomerConversations, listCachedMessages } from '@/lib/messenger/cache'
 import { markMessengerRead } from '@/lib/messenger/store'
 import { listContactsForScopes, listMessages, markRead } from '@/lib/whatsapp/store'
@@ -277,6 +278,14 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
       tally.held++
       return
     }
+    // A reply accepting an interview can include a full delivery address,
+    // phone and an affirmative answer. It must never create a sale.
+    if (thread.channel !== 'comment' && /\b(?:recruitment interview|job interview|entretien d['’]embauche|joining (?:the |our )?(?:made by moris )?delivery team)\b/i.test(lastOurs?.text ?? '')) {
+      await settleAction(actionId, { decision: 'held', reason: 'agent_has_it',
+        reasonDetail: 'The previous message was about recruitment. Check the applicant’s reply separately from sales.' })
+      tally.held++
+      return
+    }
     if (thread.channel === 'whatsapp') {
       const identityWa = whatsappIdentity({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId })
       if (identityWa) {
@@ -371,6 +380,16 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
     ? await openOrderPlan(http, assist.order, verdict.reply, c.business.code, today, regions, transcript.messages)
     : null
 
+  // A natural-language quantity promise can outlive a missing order lookup
+  // or refer to individual pieces of a bundle. It must never authorise a
+  // write. Only the existing amendment planner can choose an order and qty.
+  const promisedQty = claimedOrderQuantity(verdict.reply)
+  if (promisedQty !== null && !(amendPlan?.target && amendPlan.apply.some(a => a.field === 'qty' && a.value === promisedQty))) {
+    await settleAction(actionId, { decision: 'held', reason: 'open_order_change', reasonDetail: `The draft promises a quantity change to ${promisedQty}. Verify the exact order, pieces per offer and total before replying.`, replyText: null, assist: snapshot })
+    tally.held++
+    return
+  }
+
   // The prose of a draft cannot authorize a different delivery destination.
   const move = amendPlan?.apply.find(change => change.field === 'region')
   if (move && (assist.addressReview?.status !== 'verified' || assist.addressReview.source !== 'customer' ||
@@ -456,6 +475,11 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
     const amended = await amendOrder(http, amendmentBody(amendPlan.target, assist.order.contact1, applied))
     if (!amended.ok || !amended.body?.success) {
       await settleAction(actionId, { decision: 'held', reason: 'order_amend_failed', reasonDetail: `${amended.body?.error ?? `HTTP ${amended.status}`} (${describeAmendmentPlan(amendPlan, false)})`, replyText: verdict.reply, assist: snapshot })
+      tally.held++
+      return
+    }
+    if (promisedQty !== null && !amended.body.changed?.includes(`quantity to ${promisedQty}`)) {
+      await settleAction(actionId, { decision: 'held', reason: 'order_amend_failed', reasonDetail: 'The update did not confirm the promised quantity. Check the saved order before replying.', replyText: null, assist: snapshot, deliveryId: amendPlan.target.id })
       tally.held++
       return
     }

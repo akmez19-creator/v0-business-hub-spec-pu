@@ -19,6 +19,7 @@ function fixture(tables: Record<string, object[] | Error>) {
       queries.push(name)
       return {
         select() { return this }, order() { return this }, gt() { return this },
+        like(key: string, value: string) { queries.push(key, value); return this },
         or(condition: string) { queries.push(condition); return this },
         in(_key: string, ids: string[]) { queries.push(ids.join(',')); return this },
         async limit(n: number) {
@@ -37,7 +38,16 @@ async function check(messages: object[], order: Parameters<typeof loadRoundChatR
   return (await loadRoundChatReview(db, [order])).flags.get(order.id)
 }
 
-describe('chat hints for orders outside the round', () => {
+describe('chat hints for scheduled and excluded orders', () => {
+  it('flags unsaved promises without interpreting free pieces or packs as extra orders', async () => {
+    const lamp = { ...wa, direction: 'out', body: 'Noted, we will change your order to 1 Multi-Function Camping Lamp.' }
+    const towels = { ...wa, direction: 'out', body: "Noted, 6 Hair Towels all in Nude Pink. We'll update your order and deliver to Bambous on Monday as planned." }
+    expect(await check([lamp], { ...line, qty: 2 })).toBe('quantity')
+    expect(await check([lamp], { ...line, qty: 1 })).toBeUndefined()
+    expect(await check([towels], { ...line, qty: 2, list_product: 'Hair Towel - B1G1' })).toBe('quantity')
+    expect(await check([towels], { ...line, qty: 3, list_product: 'Hair Towel - B1G1' })).toBeUndefined()
+    expect(await check([lamp, { ...wa, body: 'Please cancel' }], { ...line, qty: 2 })).toBe('cancellation')
+  })
   it('looks up exact booking pairs and returns no phone or message data', async () => {
     const { db, queries } = fixture({
       inbox_ai_agent_actions: [{ ...link, region: null, thread_key: other.thread_key }, link, other],
@@ -109,9 +119,89 @@ describe('chat hints for orders outside the round', () => {
       inbox_ai_agent_actions: [link, other], whatsapp_messages: new Error('network'),
       messenger_messages: [{ ...msg, body: '50000002' }],
     })
-    expect(await loadRoundChatReview(db, [line, second])).toEqual({ flags: new Map([['second', 'number']]), unavailable: true })
+    const incomplete = new Set<string>()
+    expect(await loadRoundChatReview(db, [line, second], incomplete)).toEqual({ flags: new Map([['second', 'number']]), unavailable: true })
+    expect([...incomplete]).toEqual([line.id])
     expect((await loadRoundChatReview(fixture({}).db, [line])).unavailable).toBe(true)
-    const limited = fixture({ inbox_ai_agent_actions: [link], whatsapp_messages: Array(401).fill(wa) })
-    expect((await loadRoundChatReview(limited.db, [line])).unavailable).toBe(true)
+    const limited = fixture({ inbox_ai_agent_actions: [link, { ...link, delivery_id: second.id }], whatsapp_messages: Array(401).fill(wa) })
+    const truncated = new Set<string>()
+    expect((await loadRoundChatReview(limited.db, [line, { ...second, created_at: after }], truncated)).unavailable).toBe(true)
+    expect([...truncated]).toEqual([line.id])
+  })
+})
+
+const manual = { id: line.id, created_by: 'agent', created_at: booked, medium: 'MBM', reply_token: '12345678-1234-1234-1234-1234567890ab' }
+const audit = {
+  thread_key: link.thread_key, created_at: '2026-01-06T03:00:03Z', business: 'MBM', user_id: 'agent',
+  sent_text: 'Here is your order confirmation: https://www.madebymoris.co/reply/' + manual.reply_token,
+}
+const stopped = { ...wa, body: 'Pas grave cancel it', created_at: '2026-01-06T02:53:20Z' }
+const agreed = { ...wa, direction: 'out', body: 'Ok, your order is cancelled as requested.', created_at: '2026-01-06T02:53:40Z' }
+
+async function fromStaff(messages: object[], audits: object[] = [audit]) {
+  const { db, queries } = fixture({
+    inbox_ai_agent_actions: [], deliveries: [manual], inbox_reply_audits: audits, whatsapp_messages: messages,
+  })
+  const result = await loadRoundChatReview(db, [line])
+  return { result, queries }
+}
+
+describe('manual Quick Order links', () => {
+  it('matches only an exact proforma link without returning its contents or putting it in filters', async () => {
+    const { result, queries } = await fromStaff([{ ...wa, body: 'Cancel' }])
+    expect(result).toEqual({ flags: new Map([['item', 'cancellation']]), unavailable: false })
+    expect(queries.join(' ')).not.toContain(manual.reply_token)
+    expect(queries).toContain('and(created_at.gte.2026-01-06T03:00:00.000Z,created_at.lte.2026-01-06T03:10:00.000Z)')
+    expect(queries).toContain('and(phone_number_id.eq.11111,wa_id.eq.22222)')
+  })
+
+  it('skips unrelated, late, ambiguous and forged links before loading a conversation', async () => {
+    for (const audits of [
+      [audit, { ...audit, thread_key: other.thread_key }],
+      [{ ...audit, user_id: 'other' }], [{ ...audit, business: 'DBM' }],
+      [{ ...audit, created_at: after }], [{ ...audit, created_at: stopped.created_at }],
+      [{ ...audit, sent_text: audit.sent_text + 'a' }],
+      [{ ...audit, sent_text: audit.sent_text + ' ' + audit.sent_text }],
+      [{ ...audit, sent_text: audit.sent_text.replace('www.madebymoris.co', 'foreign.invalid') }],
+      [{ ...audit, sent_text: 'Order for 50000001' }],
+      [{ ...audit, thread_key: 'whatsapp:11111:22222,or(true)' }],
+    ]) {
+      const { result, queries } = await fromStaff([{ ...wa, body: 'Cancel' }], audits)
+      expect(result.flags.size).toBe(0)
+      expect(queries).not.toContain('whatsapp_messages')
+    }
+  })
+
+  it('detects a cancellation approved just before manual creation, never from a single earlier turn', async () => {
+    const revoked = { ...wa, created_at: '2026-01-06T02:54:00Z', type: 'revoke', body: '' }
+    expect((await fromStaff([revoked, agreed, stopped])).result.flags.get(line.id)).toBe('cancellation')
+    for (const messages of [
+      [agreed], [stopped], [agreed, { ...stopped, created_at: '2026-01-06T02:30:00Z' }],
+      [{ ...revoked, type: 'text', body: 'Actually I would like it after all.' }, agreed, stopped],
+      [{ ...wa, body: 'I changed my mind, please deliver it.' }, agreed, stopped],
+      [agreed, { ...stopped, imported: 'true' }], [{ ...agreed, type: 'external' }, stopped],
+    ]) expect((await fromStaff(messages)).result.flags.size).toBe(0)
+    expect(await check([agreed, stopped])).toBeUndefined()
+  })
+
+  it('still reports the AI-linked cancellation if the manual-order query fails', async () => {
+    const { db } = fixture({
+      inbox_ai_agent_actions: [link], deliveries: new Error('offline'), whatsapp_messages: [{ ...wa, body: 'Cancel' }],
+    })
+    const incomplete = new Set<string>()
+    expect(await loadRoundChatReview(db, [line, second], incomplete)).toEqual({ flags: new Map([['item', 'cancellation']]), unavailable: true })
+    expect([...incomplete]).toEqual([second.id])
+  })
+
+  it('does not trust partial proforma audits or infer an order from a matching phone', async () => {
+    const oversized = await fromStaff([{ ...wa, body: 'Cancel' }], Array(401).fill(audit))
+    expect(oversized.result).toEqual({ flags: new Map(), unavailable: true })
+    expect(oversized.queries).not.toContain('whatsapp_messages')
+    const { db, queries } = fixture({
+      inbox_ai_agent_actions: [], deliveries: [{ ...manual, reply_token: null }],
+      inbox_reply_audits: [{ ...audit, sent_order: { contact1: line.contact_1 } }], whatsapp_messages: [{ ...wa, body: 'Cancel' }],
+    })
+    expect(await loadRoundChatReview(db, [line])).toEqual({ flags: new Map(), unavailable: false })
+    expect(queries).not.toContain('whatsapp_messages')
   })
 })

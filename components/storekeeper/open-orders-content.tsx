@@ -44,7 +44,7 @@ export function OpenOrdersContent({ data, focusId }: { data: StaleOpenOrders; fo
   const [review, setReview] = useState<BatchReview | null>(null)
   const [agreed, setAgreed] = useState(false)
   const focusReview = useCallback((node: HTMLHeadingElement | null) => node?.focus(), [])
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [result, setResult] = useState<{ ok: boolean; text: string; blockedIds?: string[] } | null>(null)
 
   const counts = useMemo(() => {
     const total = { all: data.orders.length, to_call: 0, scheduled: 0, confirmed: 0, review: 0, not_required: 0 }
@@ -80,7 +80,7 @@ export function OpenOrdersContent({ data, focusId }: { data: StaleOpenOrders; fo
       const { mode, target, orders } = review
       try {
         const res = await scheduleOpenOrderBatch({ orders: orders.map((o) => o.revision), target, mode })
-        if (!res.ok) return setResult({ ok: false, text: res.error })
+        if (!res.ok) return setResult({ ok: false, text: res.error, blockedIds: res.blockedIds })
         setReview(null)
         toggle(orders.map((o) => o.id), false)
         const summary = mode === 'confirm'
@@ -217,6 +217,16 @@ export function OpenOrdersContent({ data, focusId }: { data: StaleOpenOrders; fo
       {(picked.length > 0 || result) && (
         <section aria-label="Batch scheduling" className="sticky bottom-20 z-30 flex flex-col gap-2 rounded-2xl border border-border bg-background p-3 shadow-xl">
           {result && <p role="status" className={cn('text-sm font-medium', !result.ok && 'text-destructive')}>{result.text}</p>}
+          {review && !!result?.blockedIds?.length && (
+            <Button type="button" variant="outline" className="min-h-11" disabled={pending} onClick={() => {
+              const omit = new Set(result.blockedIds)
+              const rest = review.orders.filter(o => !omit.has(o.id))
+              toggle([...omit], false)
+              setAgreed(false)
+              setReview(rest.length ? { ...review, orders: rest } : null)
+              setResult({ ok: true, text: `${omit.size} left out for review. No changes saved.` })
+            }}>Exclude {result.blockedIds.length} from this batch</Button>
+          )}
           {review ? (
             <>
               <h2 tabIndex={-1} ref={focusReview} className="text-sm font-semibold">{review.mode === 'confirm' ? 'Confirm delivery for' : 'Postpone to'} {longDayLabel(review.target)}</h2>

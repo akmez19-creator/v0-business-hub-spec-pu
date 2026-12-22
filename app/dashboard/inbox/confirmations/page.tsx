@@ -2,7 +2,8 @@ import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { exactProductId } from '@/lib/orders/product-identity'
 import { mauritiusNow } from '@/lib/business-date'
-import { priceFor, upcomingDeliveryDates, type Holiday, type QuickOrderProduct } from '@/lib/orders/quick-order'
+import { cmsQuote } from '@/lib/cms/quote'
+import { upcomingDeliveryDates, type Holiday, type QuickOrderProduct } from '@/lib/orders/quick-order'
 import { hhmm, windowLabel } from '@/lib/time-windows'
 import { confirmationQueueScope, HOTLINE, isEarlierRoundConfirmation, type ConfirmCallRecord, type ConfirmOutcome } from '@/lib/confirmation-calls'
 import { ConfirmationCalls, type ConfirmOrder } from '@/components/inbox/confirmation-calls'
@@ -97,7 +98,8 @@ export default async function ConfirmationsPage({ searchParams }: { searchParams
     const qty = Math.max(1, Number(o.qty) || 1)
     const amount = Number(o.amount) || 0
     // One more unit, priced with the catalogue's own bundle tiers - the offer the agent can make on the call.
-    const plusOne = product && (o.sales_type ?? 'sale') === 'sale' ? priceFor(product, qty + 1) - amount : 0
+    const quote = product && (o.sales_type ?? 'sale') === 'sale' ? cmsQuote(product, qty + 1) : null
+    const plusOne = quote && 'amount' in quote ? quote.amount - amount : 0
     const medium = (o.medium as string | null) ?? ''
     const previousCall = callOf.get(o.id as string) ?? null
     const earlierRound = isEarlierRoundConfirmation(previousCall, o.reschedule_at)

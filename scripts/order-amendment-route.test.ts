@@ -191,3 +191,107 @@ it('still rejects stale staff call edits before moving linked orders', async () 
   expect(tables.deliveries.every(row => row.locality === 'Bassin')).toBe(true)
   expect(tables.delivery_change_log).toEqual([])
 })
+
+const itemId = '20000000-0000-4000-8000-000000000001'
+function prepareItem(product: Row = {}) {
+  tables.rider_sheet_issues = []
+  const item = { id: itemId, name: 'Ice Tray Mold', is_active: true, price: 0, bundle_prices: { 3: 475 }, ...product }
+  tables.products = [item]
+  Object.assign(tables.deliveries[0], {
+    products: item.name, product_id: itemId, qty: 1, amount: 475, sales_type: 'sale',
+    payment_status: 'unpaid', payment_cash: 0, payment_juice: 0, payment_bank: 0,
+  })
+}
+const callQty = (qty: number, expectedAmount: number) => ({ source: 'call', productId: itemId, qty, expectedAmount })
+
+it('prices two whole sets of three and stores two packing units, then restores one set at Rs 475', async () => {
+  prepareItem()
+  const result = await amend(callQty(2, 950))
+  expect(result.status).toBe(200)
+  expect(await result.json()).toMatchObject({ success: true, amount: 950 })
+  expect(tables.deliveries[0]).toMatchObject({ qty: 2, amount: 950, rider_id: 'old-rider', stock_out: false, payment_cash: 0 })
+  expect(tables.delivery_change_log).toEqual(expect.arrayContaining([
+    expect.objectContaining({ field: 'qty', old_value: '1', new_value: '2' }),
+    expect.objectContaining({ field: 'amount', old_value: '475', new_value: '950' }),
+  ]))
+  expect((await amend(callQty(1, 475))).status).toBe(200)
+  expect(tables.deliveries[0]).toMatchObject({ qty: 1, amount: 475 })
+  expect(tables.deliveries[1].qty).toBeUndefined()
+})
+it('rejects the old piece-based quote for two paid sets without changing the booking', async () => {
+  prepareItem()
+  const result = await amend(callQty(2, 475))
+  expect(result.status).toBe(409)
+  expect((await result.json()).error).toMatch(/sets.*Rs 950/i)
+  expect(writes).toEqual([])
+})
+it.each([2, 3, 6])('asks staff to resolve a chat count of %i before writing it as paid sets', async qty => {
+  prepareItem()
+  editor = 'ai'
+  const result = await amend({ qty, notes: 'New instruction' })
+  expect(result.status).toBe(409)
+  expect((await result.json()).error).toMatch(/complete sets.*Confirmation calls/)
+  expect(writes).toEqual([])
+})
+it('keeps a single set from chat and a 200-piece set as one stock unit', async () => {
+  prepareItem({ bundle_prices: { 200: 475 } })
+  Object.assign(tables.deliveries[0], { qty: 2, amount: 950 })
+  expect((await amend({ qty: 1 })).status).toBe(200)
+  expect(tables.deliveries[0]).toMatchObject({ qty: 1, amount: 475 })
+})
+it.each(['ai', 'staff'])('keeps an ambiguous B1G1 chat count from %s out of paid quantities', async who => {
+  prepareItem({ name: 'Hair Towel', price: 475, bundle_prices: {}, is_b1g1: true })
+  Object.assign(tables.deliveries[0], { qty: 2, amount: 950 })
+  editor = who
+  const result = await amend({ qty: 6, notes: 'Six pieces' })
+  expect(result.status).toBe(409)
+  expect((await result.json()).error).toMatch(/paid offers/)
+  expect(writes).toEqual([])
+  expect(tables.deliveries[0]).toMatchObject({ qty: 2, amount: 950 })
+})
+it('counts six B1G1 towels as three paid offers with their matching quote', async () => {
+  prepareItem({ name: 'Hair Towel', price: 475, bundle_prices: {}, is_b1g1: true })
+  await expectBlocked(409, callQty(6, 1425))
+  expect((await amend(callQty(3, 1425))).status).toBe(200)
+  expect(tables.deliveries[0]).toMatchObject({ qty: 3, amount: 1425 })
+})
+it('preserves standard promotional tiers for calls and chat', async () => {
+  prepareItem({ name: 'Camping Lamp', price: 875, bundle_prices: { 2: 1500 } })
+  expect((await amend(callQty(2, 1500))).status).toBe(200)
+  expect(tables.deliveries[0]).toMatchObject({ qty: 2, amount: 1500 })
+  expect((await amend({ qty: 1 })).status).toBe(200)
+  expect(tables.deliveries[0]).toMatchObject({ qty: 1, amount: 875 })
+})
+it('keeps paid, loaded, printed and payment-proof orders unchanged in both entry paths', async () => {
+  prepareItem()
+  tables.deliveries[0].qty = 2
+  const initial = { ...tables.deliveries[0] }
+  for (const lock of [
+    { payment_status: 'paid' }, { payment_method: 'already_paid' }, { payment_cash: 200 },
+    { payment_juice: '475.00' }, { payment_bank: 1 }, { payment_proof_url: 'present' },
+    { payment_ref_confirmed: true }, { stock_out: true }, { picked_up_at: '2026-12-21T06:00:00Z' },
+  ]) {
+    tables.deliveries[0] = { ...initial, ...lock }
+    await expectBlocked(409, callQty(1, 475))
+    await expectBlocked(409, { qty: 1 })
+  }
+  tables.deliveries[0] = initial
+  tables.rider_sheet_issues = [{ sheet_date: day, rider_id: 'old-rider', orders: [{ id: root }] }]
+  await expectBlocked(409, callQty(1, 475))
+  await expectBlocked(409, { qty: 1, deliveryDate: '2026-12-22' })
+})
+it('preserves the non-sale, linked gift and stale order safeguards', async () => {
+  prepareItem()
+  for (const sales_type of ['refund', 'exchange', 'trade_in', 'free_item']) {
+    tables.deliveries[0].sales_type = sales_type
+    await expectBlocked(409, callQty(2, 950))
+  }
+  tables.deliveries[0].sales_type = 'sale'
+  tables.deliveries.push({ id: 'gift', source_delivery_id: root, sales_type: 'free_item', status: 'pending', locality: 'Bassin' })
+  await expectBlocked(409, callQty(2, 950))
+  tables.deliveries.pop()
+  errorAt = 'stale'
+  expect((await amend(callQty(2, 950))).status).toBe(409)
+  expect(tables.deliveries[0]).toMatchObject({ qty: 1, amount: 475 })
+  expect(tables.delivery_change_log).toHaveLength(0)
+})
