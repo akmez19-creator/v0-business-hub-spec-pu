@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge'
 import { Bike, Building2, Check, DollarSign, MapPin, X } from 'lucide-react'
 import { MAURITIUS_TZ } from '@/lib/business-date'
 import { CmsReviewActions } from '@/components/admin/cms-review-actions'
+import type { PriceReviewInfo } from '@/lib/cms/price-policy'
 
 /**
  * PRICE ADJUSTMENTS RAISED FROM A CMS.
@@ -18,6 +19,7 @@ import { CmsReviewActions } from '@/components/admin/cms-review-actions'
 // structurally compatible with what CmsReviewActions requires.
 export type CmsPriceModification = {
   id: string
+  priceReview?: PriceReviewInfo
   target_delivery_id: string
   product_name: string
   qty: number
@@ -68,7 +70,7 @@ export function CmsPriceReview({
               Price Adjustments Pending Review ({pending.length})
             </CardTitle>
             <CardDescription>
-              Riders have made price adjustments that need your approval
+              Decide the price of the remaining items. This keeps the current quantities and stock records unchanged.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -97,7 +99,7 @@ export function CmsPriceReview({
                       <div className="mb-3 p-2 rounded-md bg-muted/50">
                         <p className="text-sm font-medium">{mod.qty}x {mod.product_name}</p>
                         <p className="text-xs text-muted-foreground mt-1">
-                          CMS Reason: <span className="font-medium">{mod.notes}</span>
+                          CMS reason · <span className="font-medium">{mod.notes}</span>
                         </p>
                       </div>
 
@@ -122,8 +124,8 @@ export function CmsPriceReview({
                     </div>
 
                     {/* Review Actions */}
-                    <div className="lg:w-64 shrink-0">
-                      <CmsReviewActions modification={mod} />
+                    <div className="lg:w-80 shrink-0">
+                      <CmsReviewActions key={mod.priceReview && 'version' in mod.priceReview ? mod.priceReview.version : mod.id} modification={mod} />
                     </div>
                   </div>
                 </div>

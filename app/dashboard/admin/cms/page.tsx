@@ -9,6 +9,7 @@ import { fetchAll } from '@/lib/supabase/fetch-all'
 import { CmsRefresh } from '@/components/admin/cms-refresh'
 import { CmsStageSection } from '@/components/admin/cms-stage-section'
 import { CmsVanStock } from '@/components/admin/cms-van-stock'
+import { CmsCorrections } from '@/components/admin/cms-corrections'
 import { CmsPriceReview } from '@/components/admin/cms-price-review'
 
 const path = '/dashboard/admin/cms'
@@ -43,7 +44,7 @@ export default async function CMSAdminPage({ searchParams }: {
   const query = () => supabase.from('deliveries').select(`
     id, order_code, customer_name, contact_1, contact_2, locality, products, qty, amount, status,
     delivery_notes, delivery_date, rescheduled_to, reschedule_requested_to, reschedule_reason,
-    reschedule_validated_at, reschedule_declined_at, reschedule_at, status_updated_at, created_at, rider_id
+    reschedule_validated_at, reschedule_declined_at, reschedule_at, status_updated_at, created_at, updated_at, rider_id, contractor_id, sales_type
   `, { count: history ? 'exact' : undefined }).eq('status', 'cms')
     .order('status_updated_at', { ascending: false, nullsFirst: false }).order('id')
 
@@ -88,14 +89,14 @@ export default async function CMSAdminPage({ searchParams }: {
       .select('id, customer_name, products, qty, status, delivery_date, rider_id')
       .eq('status', 'nwd').not('stock_verified', 'is', true)
       .order('delivery_date', { ascending: false }).order('id').range(from, to)),
-    adminDb.from('riders').select('id, name, first_name, surname, phone').eq('is_active', true).order('name'),
-    adminDb.from('deliveries').select('locality').not('locality', 'is', null),
-    adminDb.from('products').select('name').eq('is_active', true).order('name'),
+    adminDb.from('riders').select('id, name, first_name, surname').eq('is_active', true).order('name'),
+    adminDb.from('localities').select('name').eq('is_active', true).order('name'),
+    adminDb.from('products').select('id,name,price,bundle_prices,sold_out,is_b1g1,has_variants').eq('is_active', true).order('name'),
   ])
   const pendingModifications = prices.modifications.filter(m => m.status === 'pending')
   const reviewedModifications = prices.modifications.filter(m => m.status !== 'pending')
-  const uniqueRegions = [...new Set((regions ?? []).map(r => r.locality).filter(Boolean))].sort()
-  const allProducts = (productsData ?? []).map(p => p.name)
+  const uniqueRegions = [...new Set((regions ?? []).map(r => r.name).filter(Boolean))].sort()
+  const allProducts = productsData ?? []
   const riderMap: Record<string, string> = {}
   
   // Build rider map from riders table
@@ -104,11 +105,10 @@ export default async function CMSAdminPage({ searchParams }: {
     riderMap[r.id] = displayName
   }
   
-  // All riders for dropdown
+  // Only display names are needed to request a change.
   const allRiders = (allRidersData || []).map(r => ({
     id: r.id,
     name: r.name || (r.first_name && r.surname ? `${r.first_name} ${r.surname}` : r.first_name || r.surname) || 'Unnamed Rider',
-    email: r.phone || '',
     role: 'rider' as const
   }))
   
@@ -212,6 +212,7 @@ export default async function CMSAdminPage({ searchParams }: {
           : 'Open cases from the last 48 hours. Older cases stay in History.'}
       </p>
       {prices.error && <p role="alert" className="text-sm text-destructive">Price reviews could not be loaded. Refresh to retry.</p>}
+      {page === 1 && !treated && <CmsCorrections history={history} />}
       {paging('top')}
       <CmsStageSection title="Postponements to validate" icon={<ShieldCheck className="size-5 text-amber-500" />}
         rows={toValidate} rowProps={rowProps} cardClassName="border-amber-500/40" />

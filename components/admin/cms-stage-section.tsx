@@ -48,7 +48,7 @@ export function CmsStageSection({
   const list = (
     <div className="space-y-3">
       {rows.map(({ d }) => (
-        <CmsDeliveryRow key={d.id} delivery={d} {...rowProps} />
+        <CmsDeliveryRow key={[d.id, d.updated_at, d.status_updated_at, d.rescheduled_to, d.reschedule_requested_to].join('/')} delivery={d} {...rowProps} />
       ))}
     </div>
   )

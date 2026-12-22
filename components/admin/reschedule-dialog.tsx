@@ -18,8 +18,13 @@ import {
 } from '@/components/ui/dialog'
 import { CalendarClock, Undo2, AlertTriangle } from 'lucide-react'
 import { rescheduleDelivery, clearReschedule } from '@/lib/reschedule-actions'
+import { todayInMauritius } from '@/lib/business-date'
+import { saveCmsSchedule } from '@/lib/cms/schedule-actions'
+import type { CmsScheduleRevision } from '@/lib/cms/schedule'
 
 interface RescheduleDialogProps {
+  /** Only the CMS Review screen passes a revision. A missing value there fails closed. */
+  cmsRevision?: CmsScheduleRevision
   delivery: {
     id: string
     customer_name: string
@@ -40,13 +45,13 @@ function fmt(d?: string | null) {
   return dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
 }
 
-export function RescheduleDialog({ delivery, children }: RescheduleDialogProps) {
+export function RescheduleDialog({ delivery, children, cmsRevision }: RescheduleDialogProps) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const today = new Date().toISOString().split('T')[0]
+  const today = cmsRevision === undefined ? new Date().toISOString().split('T')[0] : todayInMauritius()
   // Pre-fills a rider's proposal when there is one, so confirming it is one
   // click and the admin cannot mistype the day the rider actually asked for.
   const [date, setDate] = useState(
@@ -54,30 +59,26 @@ export function RescheduleDialog({ delivery, children }: RescheduleDialogProps) 
   )
   const [reason, setReason] = useState(delivery.reschedule_reason || '')
 
-  async function submit() {
+  async function save(undo: boolean) {
     setBusy(true)
     setError(null)
-    const res = await rescheduleDelivery(delivery.id, date, reason)
-    setBusy(false)
-    if (res?.error) {
-      setError(res.error)
-      return
+    try {
+      const res = cmsRevision !== undefined
+        ? await saveCmsSchedule(delivery.id, cmsRevision, undo
+          ? { kind: 'undo', bookedDate: delivery.rescheduled_to ?? null }
+          : { kind: 'apply', date, reason, proposal: delivery.reschedule_requested_to ?? null })
+        : undo ? await clearReschedule(delivery.id) : await rescheduleDelivery(delivery.id, date, reason)
+      if (res?.error) {
+        setError(res.error)
+        return
+      }
+      setOpen(false)
+      router.refresh()
+    } catch {
+      setError('Could not confirm the result. Refresh the page before trying again.')
+    } finally {
+      setBusy(false)
     }
-    setOpen(false)
-    router.refresh()
-  }
-
-  async function undo() {
-    setBusy(true)
-    setError(null)
-    const res = await clearReschedule(delivery.id)
-    setBusy(false)
-    if (res?.error) {
-      setError(res.error)
-      return
-    }
-    setOpen(false)
-    router.refresh()
   }
 
   return (
@@ -100,6 +101,7 @@ export function RescheduleDialog({ delivery, children }: RescheduleDialogProps) 
           <DialogDescription>
             {delivery.customer_name}
             {delivery.products ? ` - ${delivery.products}` : ''}
+            {cmsRevision && ' · Matching add-ons and free gifts move with the main order. The original round stays on record.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -158,8 +160,7 @@ export function RescheduleDialog({ delivery, children }: RescheduleDialogProps) 
           </div>
 
           <p className="text-xs text-muted-foreground/80 border-t border-border pt-3">
-            The original day stays on the record, so van stock, returns and the
-            day&apos;s cash figures are unaffected.
+            The original delivery date stays on the record. Check the next round’s load after saving.
           </p>
 
           {error && (
@@ -171,7 +172,7 @@ export function RescheduleDialog({ delivery, children }: RescheduleDialogProps) 
           {delivery.rescheduled_to && (
             <Button
               variant="ghost"
-              onClick={undo}
+              onClick={() => save(true)}
               disabled={busy}
               className="gap-2 mr-auto text-muted-foreground"
             >
@@ -182,7 +183,7 @@ export function RescheduleDialog({ delivery, children }: RescheduleDialogProps) 
           <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
             Cancel
           </Button>
-          <Button onClick={submit} disabled={busy || !date || !reason.trim()}>
+          <Button onClick={() => save(false)} disabled={busy || !date || !reason.trim()}>
             {busy ? 'Saving...' : 'Apply'}
           </Button>
         </DialogFooter>

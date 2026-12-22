@@ -1037,93 +1037,16 @@ export async function saveContractorAvatar(contractorId: string, photoUrl: strin
   return { success: true }
 }
 
-// ── Review a CMS modification (approve/reject/adjust price) ──
-export async function reviewCmsModification(params: {
-  modificationId: string
-  deliveryId: string
-  action: 'approve' | 'reject'
-  adjustedPrice?: number
-}) {
-  const { error: authError, authorized } = await checkAdminOrManagerAccess()
-  if (!authorized) return { error: authError }
-
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  
-  const { createAdminClient } = await import('@/lib/supabase/server')
-  const admin = createAdminClient()
-
-  const { modificationId, deliveryId, action, adjustedPrice } = params
-
-  // Get the modification
-  const { data: modification, error: modError } = await admin
-    .from('order_modifications')
-    .select('*')
-    .eq('id', modificationId)
-    .single()
-
-  if (modError || !modification) {
-    return { error: 'Modification not found' }
+// One transaction for an exact, still-pending request and its linked delivery.
+export async function reviewCmsModification(params: import('./cms/price-policy').PriceDecision) {
+  const { withCmsTransaction, cmsErrorMessage } = await import('./cms/transaction')
+  try {
+    const { decideCmsPrice } = await import('./cms/price')
+    await withCmsTransaction((db, actorId) => decideCmsPrice(db, actorId, params))
+  } catch (error) {
+    return { error: cmsErrorMessage(error) }
   }
-
-  if (modification.status !== 'pending') {
-    return { error: 'Modification already reviewed' }
-  }
-
-  // Update the modification status
-  const { error: updateModError } = await admin
-    .from('order_modifications')
-    .update({
-      status: action === 'approve' ? 'approved' : 'rejected',
-      reviewed_by: user?.id,
-      reviewed_at: new Date().toISOString(),
-      new_price: adjustedPrice ?? modification.new_price,
-    })
-    .eq('id', modificationId)
-
-  if (updateModError) {
-    return { error: `Failed to update modification: ${updateModError.message}` }
-  }
-
-  // If approved, update delivery amount and clear pending_modification_id
-  if (action === 'approve') {
-    const finalPrice = adjustedPrice ?? modification.new_price
-    
-    const updateData: { amount?: number; pending_modification_id: null } = {
-      pending_modification_id: null, // Always clear the pending flag on approve
-    }
-    
-    if (finalPrice !== null && finalPrice !== undefined) {
-      updateData.amount = finalPrice
-    }
-    
-    const { error: updateDeliveryError } = await admin
-      .from('deliveries')
-      .update(updateData)
-      .eq('id', deliveryId)
-
-    if (updateDeliveryError) {
-      return { error: `Failed to update delivery: ${updateDeliveryError.message}` }
-    }
-  }
-
-  // If rejected, restore original values and clear pending_modification_id
-  if (action === 'reject') {
-    const { error: updateDeliveryError } = await admin
-      .from('deliveries')
-      .update({
-        qty: modification.original_qty,
-        amount: modification.original_price,
-        pending_modification_id: null,
-      })
-      .eq('id', deliveryId)
-
-    if (updateDeliveryError) {
-      return { error: `Failed to restore delivery: ${updateDeliveryError.message}` }
-    }
-  }
-
-  revalidatePath('/dashboard/admin/cms')
+  for (const path of ['/dashboard/admin/cms', '/dashboard/contractors/map', '/dashboard/riders/results', '/dashboard/contractors/close-round', '/dashboard/storekeeper/round']) revalidatePath(path)
   return { success: true }
 }
 
@@ -1187,17 +1110,19 @@ export async function getPendingCmsModifications(window?: { cutoff: string; midn
     admin.from('profiles').select('id, name, email').in('id', batch)))
   const [deliveriesResult, ridersResult, contractorsResult] = await Promise.all([
     Promise.all(batches(modifications.map(m => m.target_delivery_id)).map(batch =>
-      admin.from('deliveries').select('id, customer_name, locality, products, order_code').in('id', batch))),
+      admin.from('deliveries').select('id, customer_name, locality, products, order_code, qty, amount, status, updated_at, active_date, pending_modification_id, rider_id, contractor_id').in('id', batch))),
     profiles(modifications.map(m => m.rider_id)),
     profiles(modifications.map(m => m.contractor_id)),
   ])
 
-  const deliveryMap: Record<string, { customer_name: string; locality: string; products: string; order_code: string | null }> = {}
+  if (deliveriesResult.some(batch => batch.error)) return { error: 'Could not verify the linked orders for price review.', modifications: [] }
+  const { priceReview } = await import('./cms/price-policy')
+  const deliveryMap: Record<string, import('./cms/price-policy').PriceOrder & { customer_name: string; locality: string; order_code: string | null }> = {}
   const riderMap: Record<string, string> = {}
   const contractorMap: Record<string, string> = {}
 
   for (const d of deliveriesResult.flatMap(batch => batch.data ?? [])) {
-    deliveryMap[d.id] = { customer_name: d.customer_name, locality: d.locality, products: d.products, order_code: d.order_code }
+    deliveryMap[d.id] = d
   }
   for (const r of ridersResult.flatMap(batch => batch.data ?? [])) {
     riderMap[r.id] = r.name || r.email
@@ -1209,6 +1134,7 @@ export async function getPendingCmsModifications(window?: { cutoff: string; midn
   // Enrich modifications with delivery/rider/contractor info
   const enrichedModifications = modifications.map(m => ({
     ...m,
+    priceReview: m.status === 'pending' ? priceReview(m, deliveryMap[m.target_delivery_id]) : undefined,
     customer_name: deliveryMap[m.target_delivery_id]?.customer_name || 'Unknown',
     locality: deliveryMap[m.target_delivery_id]?.locality || 'Unknown',
     // Left NULL when absent rather than defaulted to a placeholder: a made-up
