@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { TabletWall } from './tablet-wall'
 import { useRoleSwitcher } from '@/components/dashboard/role-switcher-context'
 import tvStyles from '@/components/dashboard/admin-tv-layout.module.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -134,7 +135,15 @@ export interface TvRider {
   target?: number | null
 }
 
-interface TvDashboardProps {
+export interface TvDashboardProps {
+  version?: 'v2'
+  onShowReport?: () => void
+  reportOpen?: boolean
+  waiting?: boolean
+  warning?: string | null
+  blockEdits?: boolean
+  adsRequestedAt?: number
+  accountNames?: string[]
   groups: TvGroup[]
   campaignCount: number
   totalSpend: number
@@ -306,7 +315,9 @@ const DENSITY = {
   tight: { row: 'pl-1.5 pr-2 py-0.5', name: 'text-xs', num: 'text-xs', cac: 'text-sm' },
 } as const
 
-export function TvDashboard({
+export function TvDashboard(props: TvDashboardProps) {
+  const tablet = props.version === 'v2'
+  const {
   groups,
   campaignCount,
   totalSpend,
@@ -336,7 +347,7 @@ export function TvDashboard({
   onRefresh,
   refreshing,
   onExit,
-}: TvDashboardProps) {
+  } = props
   const { actualRole, viewAsRole } = useRoleSwitcher()
   const adminLayout = actualRole === 'admin' && (!viewAsRole || viewAsRole === 'admin')
   // Riders panel: show/hide each rider's region coverage (default hidden so
@@ -346,9 +357,29 @@ export function TvDashboard({
   // Rider daily targets adjusted from TV mode: optimistic local override,
   // synced to the riders table via PATCH so Regions admin sees the same value
   const [targetOverrides, setTargetOverrides] = useState<Record<string, number>>({})
-  const adjustTarget = (r: TvRider, delta: number) => {
+  const [savingTarget, setSavingTarget] = useState(false)
+  useEffect(() => {
+    if (tablet && riders.length) setTargetOverrides(prev => Object.keys(prev).length ? {} : prev)
+  }, [tablet, riders])
+  const adjustTarget = async (r: TvRider, delta: number) => {
     const current = targetOverrides[r.id] ?? r.target ?? 0
     const next = Math.max(0, current + delta)
+    if (tablet) {
+      if (savingTarget || next === current || next > 500 ||
+        !window.confirm(`Change the daily target for ${r.name} from ${current} to ${next} clients?`)) return
+      setSavingTarget(true)
+      try {
+        const response = await fetch('/api/ads/rider-targets', {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ riderName: r.name, target: next, singleRider: true }),
+        })
+        const result = await response.json()
+        if (!response.ok || !result.success) { alert(result.error || 'Could not save this target.'); return }
+        setTargetOverrides(prev => ({ ...prev, [r.id]: result.target }))
+      } catch { alert('Could not verify the target. Refresh to check the saved value.') }
+      finally { setSavingTarget(false) }
+      return
+    }
     setTargetOverrides((prev) => ({ ...prev, [r.id]: next }))
     fetch('/api/ads/rider-targets', {
       method: 'PATCH',
@@ -381,6 +412,8 @@ export function TvDashboard({
   const TOGGLE_COOLDOWN_MS = 8_000
   const [toggleLockedUntil, setToggleLockedUntil] = useState<Record<string, number>>({})
 
+  const lastEdit = useRef({ at:0, snapshot:0 })
+  const touched = () => { if (tablet) lastEdit.current = { at:Date.now(), snapshot:lastRefresh.getTime() } }
   const toggleCampaign = async (campaignId: string, currentStatus: string) => {
     const next = currentStatus === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'
     setTogglingId(campaignId)
@@ -392,6 +425,7 @@ export function TvDashboard({
       })
       const json = await res.json()
       if (res.ok && json.success) {
+        touched()
         setStatusOverrides((m) => ({ ...m, [campaignId]: next }))
         const until = Date.now() + TOGGLE_COOLDOWN_MS
         setToggleLockedUntil((m) => ({ ...m, [campaignId]: until }))
@@ -443,12 +477,18 @@ export function TvDashboard({
         current.capped ? current.cap.toFixed(2) : current.costPerConversation3d !== null ? current.costPerConversation3d.toFixed(2) : '',
       )
       if (answer === null) return
-      const dollars = Number.parseFloat(answer.replace(',', '.'))
+      const decimal = answer.trim().replace(',', '.')
+      if (tablet && !/^(?:\d+|\d*\.\d{1,2})$/.test(decimal)) {
+        alert('Enter a dollar amount with up to two decimal places.')
+        return
+      }
+      const dollars = Number.parseFloat(decimal)
       if (!Number.isFinite(dollars) || dollars < 0) {
         alert('Please type an amount like 1.00, or 0 to remove the cap')
         return
       }
       const capCents = Math.round(dollars * 100)
+      if (tablet && !window.confirm(capCents ? `Set the cost cap for ${name} to US$${dollars.toFixed(2)}?` : `Remove the cost cap for ${name}?`)) return
       const res = await fetch('/api/facebook-ads/cost-cap', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -456,6 +496,7 @@ export function TvDashboard({
       })
       const json = await res.json()
       if (res.ok && json.success) {
+        touched()
         setCapNotes((m) => ({ ...m, [campaignId]: capCents === 0 ? 'cap removed' : `cap $${(capCents / 100).toFixed(2)}/client` }))
       } else {
         alert(json.error || 'Facebook rejected the cap')
@@ -483,7 +524,7 @@ export function TvDashboard({
         const insist = window.confirm(
           `${json.error}\n\nFacebook settles at ${settles}. Change it anyway and restart learning again?`,
         )
-        if (insist) return boostBudget(campaignId, percent, true)
+        if (insist) return await boostBudget(campaignId, percent, true)
         return
       }
       if (res.ok && json.success) {
@@ -502,15 +543,18 @@ export function TvDashboard({
           typeof json.paceBefore === 'number' && typeof json.paceAfter === 'number'
             ? ` \u00b7 $${json.paceBefore}\u2192$${json.paceAfter}/day${json.daysLeft ? ` for ${json.daysLeft}d` : ''}`
             : ''
+        touched()
         setBoostedNotes((m) => ({
           ...m,
           [campaignId]: `${label} \u2192 $${json.next.toLocaleString()} total${pace}`,
         }))
       } else {
+        if (tablet && res.status >= 500) markUncertain(campaignId)
         alert(json.error || 'Facebook rejected the budget change')
       }
     } catch {
-      alert('Network error - could not reach Facebook')
+      if (tablet) markUncertain(campaignId)
+      alert(tablet ? 'Check the budget in Meta before trying again.' : 'Network error - could not reach Facebook')
     } finally {
       setBoostingKey(null)
     }
@@ -524,6 +568,25 @@ export function TvDashboard({
   // Confirmed new end dates (campaign id -> ISO) so an extended campaign drops
   // out of the red zone at once instead of waiting for the next cache pull.
   const [stopTimeOverrides, setStopTimeOverrides] = useState<Record<string, string>>({})
+  // Only a complete Today request that STARTED after our last write may
+  // supersede local values. Historical views and in-flight snapshots cannot.
+  useEffect(() => {
+    const edit = lastEdit.current
+    if (!tablet || !showTodayOnly || props.waiting || props.blockEdits || !edit.at ||
+      (props.adsRequestedAt ?? 0) <= edit.at || lastRefresh.getTime() <= edit.snapshot) return
+    lastEdit.current = { at:0, snapshot:0 }
+    setBoostedNotes({})
+    setStopTimeOverrides({})
+    setStatusOverrides({})
+    setCapNotes({})
+  }, [tablet, showTodayOnly, props.waiting, props.blockEdits, props.adsRequestedAt, lastRefresh])
+  function recordBudget(id:string, note:string) {
+    touched()
+    setBoostedNotes(m => ({ ...m, [id]:note }))
+  }
+  function markUncertain(id:string) {
+    recordBudget(id, 'Check the budget and end date in Meta before making another change.')
+  }
   const stopTimeOf = (c: TvCampaign) => stopTimeOverrides[c.id] ?? c.stop_time
   const withLiveStop = (c: TvCampaign): TvCampaign =>
     stopTimeOverrides[c.id] ? { ...c, stop_time: stopTimeOverrides[c.id] } : c
@@ -542,13 +605,17 @@ export function TvDashboard({
   const extendableCampaigns = groups.flatMap((g) =>
     g.campaigns.filter((c) => {
       const status = statusOverrides[c.id] ?? c.status
+      if (tablet && boostedNotes[c.id]) return false
       return status === 'ACTIVE' && Boolean(stopTimeOf(c)) && (Number.parseInt(c.lifetime_budget || '0', 10) || 0) > 0
     }).map(withLiveStop),
   )
   const extender = useCampaignExtender({
+    tablet,
+    blocked:tablet && (!showTodayOnly || !!props.blockEdits || !!props.waiting),
+    onUncertain:tablet ? markUncertain : undefined,
     candidates: extendableCampaigns.map(toExtendTarget),
     onExtended: (id, r) => {
-      setBoostedNotes((m) => ({ ...m, [id]: r.note }))
+      recordBudget(id, r.note)
       const stop = r.newStopTime
       if (stop) setStopTimeOverrides((m) => ({ ...m, [id]: stop }))
     },
@@ -556,6 +623,7 @@ export function TvDashboard({
 
   const extendCampaign = (c0: TvCampaign) => {
     const c = withLiveStop(c0)
+    if (tablet && (boostedNotes[c.id] || props.blockEdits || props.waiting || !showTodayOnly)) return
     if (!c.stop_time) {
       alert('This campaign has no end date - nothing to extend')
       return
@@ -568,7 +636,7 @@ export function TvDashboard({
   const endingCampaigns = groups.flatMap((g) =>
     g.campaigns.filter((c) => {
       const status = statusOverrides[c.id] ?? c.status
-      if (status !== 'ACTIVE') return false
+      if (status !== 'ACTIVE' || (tablet && boostedNotes[c.id])) return false
       if ((Number.parseInt(c.lifetime_budget || '0', 10) || 0) <= 0) return false
       const left = daysUntilEnd(stopTimeOf(c))
       return left !== null && left <= 2
@@ -602,6 +670,10 @@ export function TvDashboard({
     .map((g) => `${g.key}:${g.cac ?? 'x'}:${g.clients}`)
     .join('|')
   useEffect(() => {
+    if (tablet && (!showTodayOnly || props.waiting || props.warning)) {
+      setEditBaselines({})
+      return
+    }
     const edited = groups.filter((g) => g.todayEdit && !g.isUnlinked)
     if (edited.length === 0) return
     const entries = edited.map((g) => ({
@@ -610,6 +682,27 @@ export function TvDashboard({
       spendRs: g.totalSpend,
       clients: g.clients,
     }))
+    // TV 2.0 reads the first observation from Classic when available.
+    // Otherwise remember a device-local first observation for this day only.
+    if (tablet) {
+      let current = true
+      const day = new Date(Date.now() + 14400000).toISOString().slice(0,10)
+      const key = 'tv2-baselines-' + day
+      const local: typeof editBaselines = {}
+      try {
+        const stored = JSON.parse(localStorage.getItem('tv2-baselines') || 'null')
+        if (stored?.key === key) Object.assign(local, stored.rows)
+      } catch {}
+      for (const row of entries) local[row.productKey] ??= {
+        cac: row.cac, spendRs: row.spendRs * USD_TO_RS, clients: row.clients, createdAt: new Date().toISOString(),
+      }
+      try { localStorage.setItem('tv2-baselines', JSON.stringify({ key, rows:local })) } catch {}
+      setEditBaselines(local)
+      fetch('/api/facebook-ads/edit-baselines', {cache:'no-store'}).then(res => res.json()).then(data => {
+        if (current && data?.success) setEditBaselines({ ...local, ...data.baselines })
+      }).catch(() => {})
+      return () => { current = false }
+    }
     // POST first (server keeps only the first-of-day baseline), then GET
     fetch('/api/facebook-ads/edit-baselines', {
       method: 'POST',
@@ -623,7 +716,7 @@ export function TvDashboard({
       })
       .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editedSignature])
+  }, [editedSignature, tablet, tablet && showTodayOnly, props.waiting, props.warning])
   // ONE continuous league ranked by cost-per-client (best first), flowing
   // across balanced columns with no per-zone gaps. Zone colors stay on each
   // row so green/yellow/red reads at a glance.
@@ -684,17 +777,18 @@ export function TvDashboard({
 
   // Exit on Escape for convenience
   useEffect(() => {
+    if (tablet) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onExit()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onExit])
+  }, [onExit, tablet])
 
   // All of the product's campaigns are switched off (paused/archived): the
   // ad is no longer spending, which itself is the strongest decrease action
   const isGroupOff = (g: TvGroup) =>
-    g.campaigns.length > 0 && g.campaigns.every((c) => c.status !== 'ACTIVE')
+    g.campaigns.length > 0 && g.campaigns.every((c) => (tablet ? statusOverrides[c.id] ?? c.status : c.status) !== 'ACTIVE')
 
   // Today's edits (from the FB activity feed) belonging to a product's
   // campaigns: matched by campaign id first, then by object name containing a
@@ -1539,6 +1633,7 @@ export function TvDashboard({
                       {showRiderRegions && (r.target != null || targetOverrides[r.id] != null) && (
                         <span className="flex items-center gap-0.5">
                           <button
+                            disabled={tablet && savingTarget}
                             onClick={() => adjustTarget(r, -7)}
                             className="flex h-4 w-4 items-center justify-center rounded bg-red-500/15 text-[11px] font-bold leading-none text-red-400 hover:bg-red-500/30"
                             aria-label={`Decrease ${r.name} target by 7`}
@@ -1547,6 +1642,7 @@ export function TvDashboard({
                             {'\u2212'}
                           </button>
                           <button
+                            disabled={tablet && savingTarget}
                             onClick={() => adjustTarget(r, 7)}
                             className="flex h-4 w-4 items-center justify-center rounded bg-emerald-500/15 text-[11px] font-bold leading-none text-emerald-400 hover:bg-emerald-500/30"
                             aria-label={`Increase ${r.name} target by 7`}
@@ -1942,6 +2038,31 @@ export function TvDashboard({
   )
   const editedUp = groups.filter((g) => g.todayEdit?.direction === 'increase').length
   const editedDown = groups.filter((g) => g.todayEdit?.direction === 'decrease').length
+
+  if (tablet) {
+    const alerts = [...stalledItems.map(x => x.g), ...tickerItems]
+    const items = ranked.map((g, index) => {
+      const campaigns = rankByCostPerResult(g.campaigns).map(original => {
+        const c = withLiveStop(original)
+        return {
+          ...c, status: statusOverrides[c.id] ?? c.status, revenue: campaignRevenue(c, adRevenue),
+          daysLeft: daysUntilEnd(c.stop_time), learning: settleChip(c.last_sig_edit),
+          locked: (toggleLockedUntil[c.id] ?? 0) > Date.now(), budgetNote: boostedNotes[c.id], capNote: capNotes[c.id],
+        }
+      })
+      return { ...g, rank: index + 1, campaigns, zone:zoneFor(g.cac), ending:endingSoon(g), off:isGroupOff(g),
+        priority:alerts.indexOf(g), stalled:stalledInfo(g), baseline:editBaselines[g.key]?.cac,
+        edits:editsForGroup(g), }
+    })
+    return <TabletWall board={props} items={items} totalClients={totalClients} average={avgCac}
+      up={editedUp} down={editedDown} zones={zoneStats}
+      riders={ridersPanel} edits={editsPanel} attribution={attributionPanel}
+      snapshot={getWallSnapshot} ending={endingCampaigns.length}
+      actions={{ busy:!!(extender.busy || boostingKey || cappingId || togglingId),
+        extend:extendCampaign, extendEnding:extendAllEnding, dialog:extender.dialog,
+        cap:capCampaign, boost:boostBudget, toggle:toggleCampaign, recordBudget, refresh:onRefresh }}
+    />
+  }
 
   return (
     <div className={`fixed inset-0 z-50 flex flex-col overflow-hidden bg-background px-5 py-3 text-foreground ${adminLayout ? tvStyles.sales : ''}`}>

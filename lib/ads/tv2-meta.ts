@@ -43,7 +43,7 @@ async function sharedSnapshot() {
   const warnings: string[] = []
   for (const [key, account] of accounts) {
     const accountId = 'act_' + key
-    if (!data.accounts?.some((a: { id: string; currency: string }) => a.id === accountId && a.currency === 'USD')) return null
+    if (!data.accounts?.some((a: { id: string; currency: string; tvPartial?: boolean }) => a.id === accountId && a.currency === 'USD' && !a.tvPartial)) return null
     let sum = 0
     for (const row of data.campaigns as CachedRow[]) {
       if (row.accountId !== accountId) continue

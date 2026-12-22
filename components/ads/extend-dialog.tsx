@@ -1,12 +1,15 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { CalendarDays, Loader2 } from 'lucide-react'
+import { AlertTriangle, ArrowRight, CalendarDays, Loader2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Calendar } from '@/components/ui/calendar'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { MAX_EXTEND_DAYS, MIN_EXTEND_DAYS, planExtension } from '@/lib/ads/extension-plan'
 import { USD_TO_RS } from '@/lib/ads/currency'
+import { MAURITIUS_TZ } from '@/lib/business-date'
+import { mruToday } from '@/lib/ads/tv-period'
+import s from './extend-tablet.module.css'
 
 export type ExtendTarget = {
   id: string
@@ -22,6 +25,7 @@ const DAY_MS = 86_400_000
 
 const rs = (minor: number) => `Rs ${Math.round((minor / 100) * USD_TO_RS).toLocaleString('en-US')}`
 const usd = (minor: number) => `$${(minor / 100).toFixed(2)}`
+const muDate = new Intl.DateTimeFormat('en-GB', { timeZone: MAURITIUS_TZ, day: 'numeric', month: 'short', year: 'numeric' })
 const dayLabel = (d: Date) => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
 const startOfDay = (t: number) => {
   const d = new Date(t)
@@ -38,6 +42,8 @@ const startOfDay = (t: number) => {
  *    that gets exactly the shortfall ("catch-up"), shown before confirming.
  */
 export function ExtendDialog({
+  tablet = false,
+  blocked: stale = false,
   candidates,
   initialSelected,
   open,
@@ -47,6 +53,9 @@ export function ExtendDialog({
   onOpenChange,
   onConfirm,
 }: {
+  tablet?: boolean
+  /** Ad data is no longer current. An already accepted batch still runs. */
+  blocked?: boolean
   /** Every campaign that can be extended; the ticked ones are extended. */
   candidates: ExtendTarget[]
   initialSelected: string[]
@@ -62,6 +71,7 @@ export function ExtendDialog({
   const [addBudget, setAddBudget] = useState(true)
   const [selected, setSelected] = useState<Set<string>>(() => new Set(initialSelected))
   const [showAll, setShowAll] = useState(false)
+  const [dayDraft, setDayDraft] = useState<string | null>(null)
   const now = Date.now()
 
   // Ticked first, then the rest by soonest end; the list is short by default.
@@ -73,8 +83,8 @@ export function ExtendDialog({
   const visible = showAll ? ordered : ordered.filter((c, i) => selected.has(c.id) || i < Math.max(8, initialSelected.length + 4))
   const targets = ordered.filter((c) => selected.has(c.id))
 
-  // The calendar counts from the LATEST current end date among the ticked
-  // campaigns, so the picked day is every one's end date once extended.
+  // The calendar uses the latest end as its anchor. Every campaign gets
+  // the same number of days, so their individual end dates can differ.
   const anchor = useMemo(() => {
     const ends = targets.map((t) => new Date(t.stopTime).getTime()).filter((t) => !Number.isNaN(t))
     return startOfDay(Math.max(now, ...(ends.length ? ends : [now])))
@@ -101,6 +111,172 @@ export function ExtendDialog({
     if (!d) return
     const n = Math.round((startOfDay(d.getTime()).getTime() - anchor.getTime()) / DAY_MS)
     setDays(Math.min(MAX_EXTEND_DAYS, Math.max(MIN_EXTEND_DAYS, n)))
+  }
+
+  if (tablet) {
+    const latest = Math.max(now, ...targets.map(t => Date.parse(t.stopTime)).filter(Number.isFinite))
+    const endDay = (n: number) => mruToday(new Date(latest + n * DAY_MS))
+    const chooseDays = (n: number) => {
+      setDayDraft(null)
+      setDays(n)
+    }
+    const allShown = visible.length > 0 && visible.every(c => selected.has(c.id))
+    const floor = targets.reduce((sum, t) => sum + (plans.get(t.id)?.topUp ?? 0), 0)
+    const minRates = targets.filter(t => plans.get(t.id)?.minRate).length
+    // Same absolute target limit as the server. Do not submit a batch
+    // that is already known to be only partly applicable.
+    const invalidPlan = (t: ExtendTarget) => {
+      const plan = plans.get(t.id)
+      if (!plan || !Number.isFinite(plan.next)) return 'Budget or date unavailable'
+      if (Date.parse(plan.newEnd) > now + (MAX_EXTEND_DAYS + 1) * DAY_MS) return 'New end exceeds the date limit'
+      return null
+    }
+    const invalid = targets.some(t => invalidPlan(t))
+    const invalidDays = dayDraft !== null && (!/^\d+$/.test(dayDraft) || Number(dayDraft) < MIN_EXTEND_DAYS || Number(dayDraft) > MAX_EXTEND_DAYS)
+    const blocked = !targets.length || invalid || invalidDays || (stale && !busy)
+
+    return (
+      <Dialog open={open} onOpenChange={v => !busy && onOpenChange(v)}>
+        <DialogContent className={s.dialog} showCloseButton={false}>
+          <header className={s.header}>
+            <CalendarDays aria-hidden="true" size={24}/>
+            <div>
+              <DialogTitle className={s.title}>Extend campaigns</DialogTitle>
+              <DialogDescription className={s.description}>
+                Each selected campaign gets the same number of extra days. Dates use Mauritius time.
+              </DialogDescription>
+            </div>
+            <button type="button" disabled={busy} className={s.close} onClick={() => onOpenChange(false)} aria-label="Close">
+              <X aria-hidden="true" size={21}/>
+            </button>
+          </header>
+
+          <div className={s.body}>
+            <fieldset className={s.controls} disabled={busy}>
+              <legend>Duration</legend>
+              <div className={s.days} role="group" aria-label="Days to add">
+                {QUICK_DAYS.map(n => (
+                  <button key={n} type="button" onClick={() => chooseDays(n)} aria-pressed={!invalidDays && days === n}>
+                    +{n}d
+                  </button>
+                ))}
+              </div>
+              <div className={s.inputs}>
+                <label>Days to add
+                  <input type="number" inputMode="numeric" min={MIN_EXTEND_DAYS} max={MAX_EXTEND_DAYS}
+                    value={dayDraft ?? days} aria-invalid={invalidDays}
+                    onChange={e => {
+                      const value = e.target.value
+                      setDayDraft(value)
+                      const n = Number(value)
+                      if (/^\d+$/.test(value) && n >= MIN_EXTEND_DAYS && n <= MAX_EXTEND_DAYS) setDays(n)
+                    }}/>
+                </label>
+                <label>{single ? 'New end date' : 'Latest new end'}
+                  <input type="date" value={endDay(days)} min={endDay(MIN_EXTEND_DAYS)} max={endDay(MAX_EXTEND_DAYS)}
+                    onChange={e => {
+                      const n = (Date.parse(e.target.value) - Date.parse(endDay(0))) / DAY_MS
+                      if (n >= MIN_EXTEND_DAYS && n <= MAX_EXTEND_DAYS) chooseDays(n)
+                    }}/>
+                </label>
+              </div>
+              {invalidDays && <p role="alert" className={s.error}>Enter {MIN_EXTEND_DAYS} to {MAX_EXTEND_DAYS} whole days.</p>}
+              <fieldset className={s.funding}>
+                <legend>Budget for extra days</legend>
+                {[true, false].map(add => (
+                  <label key={String(add)} data-selected={addBudget === add}>
+                    <input type="radio" name="extension-budget" aria-label={add ? 'Fund extra days' : 'Keep budget'}
+                      checked={addBudget === add} onChange={() => setAddBudget(add)}/>
+                    <span><strong>{add ? 'Fund extra days' : 'Keep budget'}</strong>
+                      {add ? 'Add funds at the current pace, at least $1 per extra day.'
+                        : 'Spread the balance over more days. Only add funds to meet Meta’s $1 daily minimum.'}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <p className={s.note}>Meta checks the remaining balance again when you confirm. Amounts may change.</p>
+            </fieldset>
+
+            <section className={s.review} aria-label="Campaigns to extend">
+              <div className={s.listHeader}>
+                <strong>{targets.length} of {ordered.length} selected</strong>
+                <label><input type="checkbox" checked={allShown} disabled={busy || !visible.length}
+                  onChange={e => {
+                    const checked = e.target.checked
+                    setSelected(prev => {
+                      const next = new Set(prev)
+                      for (const c of visible) if (checked) next.add(c.id); else next.delete(c.id)
+                      return next
+                    })
+                  }}/> Select all shown</label>
+              </div>
+              {visible.map(t => {
+                const plan = plans.get(t.id)
+                const problem = invalidPlan(t)
+                const checked = selected.has(t.id)
+                return (
+                  <label key={t.id} className={s.campaign} data-selected={checked}>
+                    <input type="checkbox" checked={checked} disabled={busy} onChange={() => toggle(t.id)} aria-label={'Extend ' + t.name}/>
+                    <span className={s.campaignBody}>
+                      <strong className={s.name}>{t.name}</strong>
+                      {plan && <>
+                        <span className={s.dates}>
+                          <span>Current end<b>{muDate.format(new Date(t.stopTime))}</b></span>
+                          <ArrowRight size={18} aria-hidden="true"/>
+                          <span>New end<b>{muDate.format(new Date(plan.newEnd))}</b></span>
+                        </span>
+                        <span className={s.detail}>
+                          {plan.daysLeft === 0 ? 'Ended · extends from now' : plan.daysLeft + 'd left'} · {usd(plan.remaining)} remaining
+                        </span>
+                        <span className={s.budget}>
+                          <span>Lifetime budget<b>{usd(plan.lifetime)} → {usd(plan.next)}</b></span>
+                          <span>Increase<b>+{usd(plan.added)} · {rs(plan.added)}</b></span>
+                        </span>
+                        <span className={s.detail}>
+                          {addBudget
+                            ? usd(plan.forNewDays) + ' for ' + days + ' extra days at ' + usd(plan.perDay) + '/day' + (plan.minRate ? ' minimum' : '')
+                            : 'Balance spread over ' + (plan.daysLeft + days) + ' days at ' + usd((plan.remaining + plan.topUp) / (plan.daysLeft + days)) + '/day'}
+                        </span>
+                        {plan.topUp > 0 && <span className={s.warning}>
+                          Includes {usd(plan.topUp)} · {rs(plan.topUp)} to meet the daily minimum
+                        </span>}
+                      </>}
+                      {problem && <span className={s.error}>{problem}</span>}
+                    </span>
+                  </label>
+                )
+              })}
+              {(ordered.length > visible.length || showAll) && <button className={s.more} type="button" disabled={busy} onClick={() => setShowAll(v => !v)}>
+                {showAll ? 'Show fewer' : 'Show all ' + ordered.length + ' campaigns'}
+              </button>}
+            </section>
+          </div>
+
+          <footer className={s.footer}>
+            {busy && status ? <div className={s.notice} role="status">{status}</div>
+              : stale && !busy ? <div className={s.error} role="alert">Ad data is out of date. Close this window and refresh before extending campaigns.</div>
+              : invalid ? <div className={s.error} role="alert">Check the flagged campaigns before confirming.</div>
+              : floor > 0 && <div className={s.notice} role="status">
+                <AlertTriangle size={16} aria-hidden="true"/>Includes {usd(floor)} · {rs(floor)} minimum top-up for {needFloor} {needFloor === 1 ? 'campaign' : 'campaigns'}.
+              </div>}
+            <div className={s.summary} aria-live="polite">
+              <span>{targets.length} {single ? 'campaign' : 'campaigns'} · {addBudget ? 'Estimated increase' : 'Required minimum top-up'}</span>
+              <strong>{blocked ? '—' : usd(total) + ' · ' + rs(total)}</strong>
+              {minRates > 0 && !blocked && <span>{minRates} at the $1/day minimum</span>}
+            </div>
+            <div className={s.actions}>
+              <button type="button" className={s.cancel} onClick={() => onOpenChange(false)} disabled={busy}>Cancel</button>
+              <button type="button" className={s.confirm} disabled={busy || blocked}
+                onClick={() => onConfirm(days, targets.map(t => t.id), addBudget)}>
+                {busy && <Loader2 className="animate-spin" size={18} aria-hidden="true"/>}
+                {busy && progress ? 'Extending ' + progress.done + '/' + progress.total + '…'
+                  : invalidDays ? 'Choose days' : 'Extend by ' + days + ' days'}
+              </button>
+            </div>
+          </footer>
+        </DialogContent>
+      </Dialog>
+    )
   }
 
   return (

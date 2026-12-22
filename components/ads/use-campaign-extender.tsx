@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { ExtendDialog, type ExtendTarget } from '@/components/ads/extend-dialog'
 import { planExtension } from '@/lib/ads/extension-plan'
 
@@ -23,7 +23,16 @@ export type ExtendResult = { note: string; newStopTime: string | null }
 export function useCampaignExtender({
   candidates,
   onExtended,
+  onUncertain,
+  blocked = false,
+  tablet = false,
 }: {
+  /** Use the touch layout on Sales TV 2.0 only. */
+  tablet?: boolean
+  /** Stop new confirmations if the displayed ad information has gone stale. */
+  blocked?: boolean
+  /** Lock this campaign pending fresh data after a partial or unconfirmed write. */
+  onUncertain?: (campaignId: string) => void
   /** Every campaign that can be extended (running, lifetime budget, end date). */
   candidates: ExtendTarget[]
   /** Called once per campaign Facebook confirmed. */
@@ -36,6 +45,7 @@ export function useCampaignExtender({
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [status, setStatus] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const running = useRef(false)
 
   const request = async (c: ExtendTarget, extraDays: number, targetEnd: string, dateOnly: boolean, keepBudget: boolean): Promise<ExtendFailure | null> => {
     try {
@@ -48,13 +58,27 @@ export function useCampaignExtender({
       const json = await res.json().catch(() => null)
       if (!json) return { error: `Facebook took too long to answer (HTTP ${res.status})`, budgetRaised: false, rateLimited: false, lost: true, paused: false }
       if (!res.ok || !json.success) {
-        return { error: json.error || 'Facebook rejected the budget change', budgetRaised: json.budgetRaised === true || dateOnly, rateLimited: json.rateLimited === true, lost: false, paused: json.paused === true }
+        // A gateway error or a timed-out Meta write may arrive as JSON. Even
+        // budgetRaised:false cannot prove that a timed-out write was rejected.
+        const noWrite = json.budgetRaised === false && /nothing was changed/i.test(json.error)
+        const timeout = res.status === 408 || res.status === 504 ||
+          /no connection|did not answer|timed? ?out|unknown outcome/i.test(json.error)
+        const lost = tablet && !noWrite && (timeout || (res.ok && json.success !== false) ||
+          (json.budgetRaised === undefined && (res.status >= 500 || json.rateLimited === true)))
+        return { error: json.error || 'Facebook rejected the budget change', budgetRaised: json.budgetRaised === true || dateOnly, rateLimited: json.rateLimited === true, lost, paused: json.paused === true }
       }
-      const ends = json.newStopTime ? new Date(json.newStopTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : null
-      onExtended?.(c.id, {
-        note: json.alreadyExtended
+      if (tablet && (json.success !== true || json.campaignId !== c.id || !Number.isFinite(Date.parse(json.newStopTime)) ||
+        Date.parse(json.newStopTime) < Date.parse(targetEnd) - 60_000)) {
+        return { error: 'Meta did not confirm the requested end date.', budgetRaised: false, rateLimited: false, lost: true, paused: false }
+      }
+      const ends = json.newStopTime ? new Date(json.newStopTime).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: tablet ? 'Indian/Mauritius' : undefined }) : null
+      const note = json.alreadyExtended
           ? `Already extended${ends ? ` \u00b7 ends ${ends}` : ''}`
-          : `+${json.extendDays ?? extraDays}d${json.added ? ` \u2192 $${Number(json.next).toLocaleString()}` : ' \u00b7 same budget'}${ends ? ` \u00b7 ends ${ends}` : ''}`,
+          : `+${json.extendDays ?? extraDays}d${json.added ? ` \u2192 $${Number(json.next).toLocaleString()}` : ' \u00b7 same budget'}${ends ? ` \u00b7 ends ${ends}` : ''}`
+      onExtended?.(c.id, {
+        // The route rounds amounts to whole dollars. A small top-up can read
+        // as zero, and a repaired date says nothing about the first charge.
+        note: tablet ? `End confirmed for ${ends}${dateOnly ? ' · check the budget in Meta' : ''}` : note,
         newStopTime: json.newStopTime ?? null,
       })
       return null
@@ -79,11 +103,15 @@ export function useCampaignExtender({
       setStatus(attempt === 0 ? `${c.name}: ${keepBudget ? 'moving the end date on Facebook…' : 'raising the budget, then moving the end date on Facebook…'}` : `${c.name}: checking Facebook again (try ${attempt + 1} of 3)…`)
       failure = await request(c, extraDays, targetEnd, dateOnly, keepBudget)
       if (!failure) { setStatus(null); return null }
-      if (failure.paused) break
       if (failure.budgetRaised || failure.lost) dateOnly = true
+      if (failure.paused) break
       if (!failure.rateLimited && !failure.budgetRaised && !failure.lost) break
     }
     setStatus(null)
+    if (failure && dateOnly) {
+      onUncertain?.(c.id)
+      if (tablet) return 'The budget or end date may have changed. Check Meta and refresh before trying again.'
+    }
     return failure ? failure.error : null
   }
 
@@ -95,33 +123,44 @@ export function useCampaignExtender({
   }
 
   const run = async (ids: string[], extraDays: number, addBudget: boolean) => {
+    // The ref also covers a second touch before React disables the button.
+    // A stale refresh during an accepted batch must not interrupt its repairs.
+    if (blocked || running.current) return
     const byId = new Map(pool.map((c) => [c.id, c]))
-    const targets = ids.map((id) => byId.get(id)).filter((c): c is ExtendTarget => Boolean(c))
+    const targets = Array.from(new Set(ids)).map((id) => byId.get(id)).filter((c): c is ExtendTarget => Boolean(c))
     if (!targets.length) return
     // Fixed now, from the dates the dialog showed.
     const targetEnds = new Map(targets.map((c) => [c.id, targetEndFor(c, extraDays)]))
+    running.current = true
     setProgress({ done: 0, total: targets.length })
     const failures: string[] = []
-    for (let i = 0; i < targets.length; i += 1) {
-      const c = targets[i]
-      // Breathing room: back-to-back writes trip Facebook's throttle (15 Oct).
-      if (i > 0) await new Promise((r) => setTimeout(r, 4_000))
-      setBusyId(c.id)
-      const error = await withRetry(c, extraDays, targetEnds.get(c.id)!, !addBudget)
-      if (error) failures.push(`${c.name}: ${error}`)
-      setProgress({ done: i + 1, total: targets.length })
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const c = targets[i]
+        // Breathing room: back-to-back writes trip Facebook's throttle (15 Oct).
+        if (i > 0) await new Promise((r) => setTimeout(r, 4_000))
+        setBusyId(c.id)
+        const error = await withRetry(c, extraDays, targetEnds.get(c.id)!, !addBudget)
+        if (error) failures.push(`${c.name}: ${error}`)
+        setProgress({ done: i + 1, total: targets.length })
+      }
+    } finally {
+      running.current = false
+      setBusyId(null)
+      setProgress(null)
+      setOpenWith(null)
     }
-    setBusyId(null)
-    setProgress(null)
-    setOpenWith(null)
     if (failures.length) {
-      alert(targets.length === 1 ? failures[0] : `${targets.length - failures.length}/${targets.length} extended.\n\nNot extended:\n${failures.join('\n')}`)
+      const heading = tablet ? 'Could not confirm' : 'Not extended'
+      alert(targets.length === 1 ? failures[0] : `${targets.length - failures.length}/${targets.length} extended.\n\n${heading}:\n${failures.join('\n')}`)
     }
   }
 
   const dialog: ReactNode = openWith ? (
     <ExtendDialog
       key={openWith.join(',')}
+      tablet={tablet}
+      blocked={blocked}
       candidates={pool}
       initialSelected={openWith}
       open

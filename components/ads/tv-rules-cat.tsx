@@ -1,8 +1,9 @@
 'use client'
 
 import Image from 'next/image'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { X, ChevronLeft, ChevronRight } from 'lucide-react'
+import dock from './tv-vision-dock.module.css'
 
 // ============================================================================
 // VISION 2030 cat: free-standing mascot (no circle), always playing.
@@ -113,10 +114,12 @@ function TodayByHour({
   day,
   vsYesterday,
   vsRecordDay,
+  docked,
 }: {
   day: AgentFeed['day']
   vsYesterday: number | null
   vsRecordDay: number | null
+  docked?: boolean
 }) {
   if (!day) {
     return (
@@ -135,7 +138,7 @@ function TodayByHour({
     </div>
   )
   return (
-    <div className="mt-5 flex flex-1 flex-col gap-4">
+    <div className={docked ? dock.hours : 'mt-5 flex flex-1 flex-col gap-4'}>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {stat('Entries today', `${day.entries}`, 'text-cyan-50')}
         {stat(
@@ -337,12 +340,95 @@ function parseBriefing(text: string): { icon: string; title: string; lines: stri
   return sections.length > 0 ? sections : [{ icon: '', title: '', lines: [cleaned] }]
 }
 
+type VisionView = 'briefing' | 'guide' | 'today' | 'agents'
+
+function VisionLayer({ docked, close, children }: { docked: boolean; close: () => void; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const el = dialog.current
+    if (!el) return
+    el.showModal()
+    return () => el.close()
+  }, [])
+  // The native modal traps focus and stays above the wall in browser fullscreen.
+  if (docked) return (
+    <dialog ref={dialog} className={dock.modal} aria-label="Vision guide"
+      onCancel={e => { e.preventDefault(); close() }}
+      onClick={e => { if (e.target === e.currentTarget) close() }}>
+      {children}
+    </dialog>
+  )
+  return <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 backdrop-blur-md"
+    onClick={close} role="dialog" aria-modal="true" aria-label="Vision guide">{children}</div>
+}
+
+function VisionDock({ mode, alertCount, feed, failed, fresh, last, open, rotation }: {
+  mode: IdleMode; alertCount: number; feed: AgentFeed | null; failed: boolean; fresh: boolean
+  last: string | null; open: (view: VisionView) => void; rotation: number
+}) {
+  const day = feed?.day
+  const messages = [
+    alertCount ? `${alertCount} ${alertCount === 1 ? 'alert needs' : 'alerts need'} a look. Check the list above.` : null,
+    day?.currentHour?.breaking ? `New record this hour! ${day.currentHour.today} entries so far.` : null,
+    day ? `${day.entries} entries today. Yesterday at this time we had ${day.yesterdaySameTime.entries}.` : null,
+    day?.bestWindow ? `Our busiest window is usually ${fmtHour(day.bestWindow.from)} to ${fmtHour(day.bestWindow.to)}.` : null,
+    day ? `${day.lastHour} entries in the last hour. Tap the chart to see the day.` : null,
+  ].filter(Boolean)
+  const line = failed ? 'The entry feed is unavailable. I’ll retry shortly.' :
+    messages.length ? messages[rotation % messages.length] : 'Tap Vision for the rules or an AI update.'
+  const hours = day?.hourly.filter(h => h.hour >= 6 && h.hour <= 22) ?? []
+  const peak = Math.max(1, ...hours.map(h => Math.max(h.today, h.record)))
+  const empty = failed ? 'Unavailable' : 'Loading…'
+  return (
+    <section className={dock.band} aria-label="Vision and live entries">
+      <button className={dock.speaker} type="button" onClick={() => open('briefing')} aria-label="Open Vision guide and AI update">
+        <span className={dock.stage} data-duty={alertCount > 0}>
+          <span className={mode.cat} key={mode.cat}>
+            <Image src="/images/tv-cat-v3.png" alt="" fill sizes="84px" className="object-contain object-bottom" />
+          </span>
+          {alertCount > 0 && <b>{alertCount}</b>}
+        </span>
+        <span className={dock.copy}>
+          <strong>Vision <ChevronRight aria-hidden="true" />{fresh && <span>New update</span>}</strong>
+          <span>{line}</span>
+        </span>
+      </button>
+      <button className={dock.pulse} type="button" onClick={() => open('today')} aria-label="See today’s entries by hour">
+        <span className={dock.metric}>
+          <span>Entries today</span>
+          <strong>{day?.entries ?? '—'}</strong>
+          <span>{feed ? `+${feed.totalEntries} in 10 min` : empty}</span>
+        </span>
+        <span className={dock.trend}>
+          <span>{day?.currentHour ? `${day.currentHour.today} this hour` : 'By hour'}</span>
+          <span className={dock.bars} aria-hidden="true">{hours.map(h => (
+            <i key={h.hour} style={{ height: Math.max(2, Math.max(h.record, h.today) / peak * 100) + '%' }}>
+              <i style={{ height: h.today / Math.max(h.record, h.today, 1) * 100 + '%' }} />
+            </i>
+          ))}</span>
+          <span>{last ? `Last entry ${last} ago` : 'Today by hour'}</span>
+        </span>
+      </button>
+      <button className={dock.agents} type="button" onClick={() => open('agents')} aria-label="View all agents and products">
+        <strong>Agents <ChevronRight aria-hidden="true" /></strong>
+        {feed?.agents.length ? feed.agents.slice(0, 3).map(a => (
+          <span key={a.agent}><span>{a.agent}</span><b>{a.entries}</b>{a.entriesLive > 0 && <em>+{a.entriesLive}</em>}</span>
+        )) : <span>{feed ? 'No entries yet' : empty}</span>}
+      </button>
+    </section>
+  )
+}
+
 export function TvRulesCat({
   getSnapshot,
   alertCount = 0,
   clientsToday = null,
+  docked = false,
+  onGuideOpenChange,
 }: {
   getSnapshot?: () => unknown
+  docked?: boolean
+  onGuideOpenChange?: (open: boolean) => void
   // Live ACTION NEEDED count from the breaking-news ticker. > 0 flips the
   // cat into on-duty mode: red glow, urgent animations, count badge, and it
   // rides the ticker's top edge. 0 = playtime.
@@ -359,7 +445,16 @@ export function TvRulesCat({
   const [slide, setSlide] = useState(0)
   const onDuty = alertCount > 0
   // Overlay view: the AI briefing is the default, rules guide one tab away
-  const [view, setView] = useState<'briefing' | 'guide' | 'today'>('briefing')
+  const [view, setView] = useState<VisionView>('briefing')
+  const [autoBrief, setAutoBrief] = useState(false)
+  const [briefingFailed, setBriefingFailed] = useState(false)
+  const [feedFailed, setFeedFailed] = useState(false)
+  const requesting = useRef(false)
+  const setGuide = (open: boolean) => {
+    if (!open && docked && view === 'briefing') setHasFresh(false)
+    setGuideOpen(open)
+    onGuideOpenChange?.(open)
+  }
 
   // ---- The cat's AI briefing: a ChatGPT-written paragraph (with emojis)
   // covering everything on the wall. Refreshed on click and every 30 min.
@@ -375,6 +470,7 @@ export function TvRulesCat({
   // no pointer simply keeps the idle sway.
   const stageRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    if (docked) return
     let raf = 0
     const onMove = (e: PointerEvent) => {
       if (e.pointerType && e.pointerType !== 'mouse') return
@@ -394,44 +490,72 @@ export function TvRulesCat({
       cancelAnimationFrame(raf)
       window.removeEventListener('pointermove', onMove)
     }
-  }, [])
+  }, [docked])
 
   const fetchBriefing = useCallback(async () => {
-    if (!getSnapshot) return
+    if (!getSnapshot || (docked && requesting.current)) return
+    requesting.current = true
     setBriefingLoading(true)
+    const controller = docked ? new AbortController() : null
+    const timeout = controller ? setTimeout(() => controller.abort(), 60_000) : undefined
     try {
+      const snapshot = getSnapshot()
+      if (docked && (!snapshot || typeof snapshot !== 'object' || !agentFeedRef.current?.day)) {
+        throw new Error('Waiting for the wall data')
+      }
       const res = await fetch('/api/ads/ai-briefing', {
         method: 'POST',
+        signal: controller?.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...(getSnapshot() as Record<string, unknown>),
+          ...(snapshot as Record<string, unknown>),
           entriesToday: agentFeedRef.current?.day ?? null,
         }),
       })
       const json = await res.json()
+      if (docked && (!res.ok || !json.success || typeof json.briefing !== 'string' || !json.briefing.trim())) {
+        throw new Error('No briefing returned')
+      }
       if (json.success && json.briefing) {
         setBriefing(json.briefing)
         setBriefingAt(new Date())
         setHasFresh(true)
+        setBriefingFailed(false)
       }
     } catch {
-      // keep the previous briefing on failure
+      if (docked) {
+        setBriefingFailed(true)
+        setHasFresh(false)
+      }
     } finally {
+      clearTimeout(timeout)
+      requesting.current = false
       setBriefingLoading(false)
     }
-  }, [getSnapshot])
+  }, [getSnapshot, docked])
+
+  // A changing snapshot must not restart a tablet's half-hour schedule.
+  const latestBriefing = useRef(fetchBriefing)
+  useEffect(() => { latestBriefing.current = fetchBriefing }, [fetchBriefing])
+  useEffect(() => {
+    if (!docked || !autoBrief) return
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void latestBriefing.current()
+    }, 30 * 60_000)
+    return () => clearInterval(timer)
+  }, [docked, autoBrief, briefingAt])
 
   // Auto-brief: first one shortly after mount (lets wall data load), then
   // every 30 minutes so the wall always carries a current AI read
   useEffect(() => {
-    if (!getSnapshot) return
+    if (docked || !getSnapshot) return
     const first = setTimeout(fetchBriefing, 20_000)
     const loop = setInterval(fetchBriefing, 30 * 60 * 1000)
     return () => {
       clearTimeout(first)
       clearInterval(loop)
     }
-  }, [fetchBriefing, getSnapshot])
+  }, [fetchBriefing, getSnapshot, docked])
 
   // ---- The day's entry ledger: who is logging right now (last 10 min) AND
   // the whole day in Mauritius time - count, Rs, pace per hour, products,
@@ -445,24 +569,42 @@ export function TvRulesCat({
   useEffect(() => {
     let alive = true
     let inFlight = false
+    let controller: AbortController | undefined
     const load = async () => {
-      if (inFlight) return
+      if (!alive || inFlight || (docked && document.visibilityState === 'hidden')) return
       inFlight = true
+      controller = docked ? new AbortController() : undefined
+      const timeout = docked ? setTimeout(() => controller?.abort(), 12_000) : undefined
       try {
-        const res = await fetch('/api/ads/agent-activity', { cache: 'no-store' })
+        const res = await fetch('/api/ads/agent-activity', { cache: 'no-store', signal: controller?.signal })
         const json = await res.json()
+        if (docked && (!res.ok || !json.success || !Array.isArray(json.agents) ||
+          !json.agents.every((a: AgentFeed['agents'][number]) => typeof a?.agent === 'string' && Array.isArray(a.products)
+            && Number.isFinite(a.entries) && Number.isFinite(a.entriesLive)) ||
+          !Number.isFinite(json.totalEntries) || !Number.isFinite(json.day?.entries) ||
+          !Number.isFinite(json.day?.lastHour) || !Number.isFinite(json.day?.yesterdaySameTime?.entries) ||
+          !Array.isArray(json.day?.hourly))) {
+          throw new Error('Incomplete activity feed')
+        }
         if (alive && json.success) {
           const feed: AgentFeed = { totalEntries: json.totalEntries, agents: json.agents, day: json.day }
           agentFeedRef.current = feed
           setAgentFeed(feed)
+          if (docked) setFeedFailed(false)
         }
       } catch {
-        // keep last feed on failure
+        if (alive && docked) {
+          agentFeedRef.current = null
+          setAgentFeed(null)
+          setFeedFailed(true)
+        }
       } finally {
+        clearTimeout(timeout)
         inFlight = false
       }
     }
-    load()
+    if (docked) queueMicrotask(load)
+    else void load()
     const t = setInterval(load, 15_000)
     const clock = setInterval(() => setClockTick((n) => n + 1), 1000)
     const onVisible = () => {
@@ -472,12 +614,13 @@ export function TvRulesCat({
     window.addEventListener('focus', onVisible)
     return () => {
       alive = false
+      controller?.abort()
       clearInterval(t)
       clearInterval(clock)
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
     }
-  }, [])
+  }, [docked])
 
   // "last entry 42s ago" / "3m ago" - from the entry's own timestamp, so it
   // keeps counting between polls
@@ -510,17 +653,25 @@ export function TvRulesCat({
   const onKey = useCallback(
     (e: KeyboardEvent) => {
       if (!guideOpen) return
-      if (e.key === 'Escape') setGuideOpen(false)
+      if (e.key === 'Escape') {
+        if (docked) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          if (view === 'briefing') setHasFresh(false)
+          onGuideOpenChange?.(false)
+        }
+        setGuideOpen(false)
+      }
       if (view !== 'guide') return // arrows only page the rules slides
       if (e.key === 'ArrowRight') setSlide((s) => (s + 1) % GUIDE_SLIDES.length)
       if (e.key === 'ArrowLeft') setSlide((s) => (s - 1 + GUIDE_SLIDES.length) % GUIDE_SLIDES.length)
     },
-    [guideOpen, view],
+    [guideOpen, view, docked, onGuideOpenChange],
   )
   useEffect(() => {
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onKey])
+    window.addEventListener('keydown', onKey, docked)
+    return () => window.removeEventListener('keydown', onKey, docked)
+  }, [onKey, docked])
 
   const playlist = onDuty ? ALERT_MODES : IDLE_MODES
   const mode = playlist[modeIdx % playlist.length]
@@ -624,6 +775,15 @@ export function TvRulesCat({
           ticker's red, paces faster, points at the queue, and wears the same
           alert count the red bar shows. The rail is click-through; only the
           cat is interactive. Clicking it opens the AI briefing. */}
+      {docked ? (
+        <VisionDock mode={mode} alertCount={alertCount} feed={agentFeed} failed={feedFailed}
+          fresh={hasFresh} last={lastEntryAgo} rotation={modeIdx}
+          open={next => {
+            setView(next)
+            if (next === 'briefing') setHasFresh(false)
+            setGuide(true)
+          }} />
+      ) : (
       <div
         className={`${onDuty ? 'cat-wander-duty bottom-9' : 'cat-wander bottom-2'} pointer-events-none fixed left-[7.5rem] z-[60] select-none transition-[bottom] duration-700 [perspective:1100px]`}
       >
@@ -927,17 +1087,11 @@ export function TvRulesCat({
           </div>
         </div>
       </div>
-
+      )}
 
       {/* ================= Full-screen VISION 2030 guide ================= */}
       {guideOpen && (
-        <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 backdrop-blur-md"
-          onClick={() => setGuideOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Vision guide"
-        >
+        <VisionLayer docked={docked} close={() => setGuide(false)}>
           {/* Grid backdrop for the 2030 feel */}
           <div className="pointer-events-none absolute inset-0 opacity-[0.07] [background-image:linear-gradient(rgba(34,211,238,0.6)_1px,transparent_1px),linear-gradient(90deg,rgba(34,211,238,0.6)_1px,transparent_1px)] [background-size:48px_48px]" />
 
@@ -946,7 +1100,7 @@ export function TvRulesCat({
             onClick={(e) => e.stopPropagation()}
           >
             {/* Left: the cat presenting */}
-            <div className="relative hidden w-80 shrink-0 flex-col items-center justify-end overflow-hidden border-r border-cyan-400/15 pb-8 sm:flex">
+            <div className={docked ? dock.presenter : 'relative hidden w-80 shrink-0 flex-col items-center justify-end overflow-hidden border-r border-cyan-400/15 pb-8 sm:flex'}>
               <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_70%,rgba(34,211,238,0.14),transparent_65%)]" />
               <div className="guide-cat relative h-60 w-[18rem]">
                 <Image
@@ -959,17 +1113,18 @@ export function TvRulesCat({
               </div>
               <div className="cat-shadow mx-auto h-3 w-56 rounded-full bg-cyan-950 blur-md" />
               <p className="mt-4 text-lg font-semibold text-cyan-100/70">
-                {view === 'briefing' ? 'Your AI wall update' : view === 'today' ? 'The day, hour by hour' : 'The wall, explained'}
+                {view === 'briefing' ? 'Your AI wall update' : view === 'today' ? 'The day, hour by hour' : view === 'agents' ? 'Agent activity' : 'The wall, explained'}
               </p>
             </div>
 
             {/* Right: AI briefing (default) or the rules guide */}
-            <div className="flex min-h-[380px] flex-1 flex-col p-6 sm:p-8">
-              <div className="flex items-start justify-between gap-4">
+            <div className={docked ? dock.content : 'flex min-h-[380px] flex-1 flex-col p-6 sm:p-8'}>
+              <div className={docked ? dock.tabs : 'flex items-start justify-between gap-4'}>
                 {/* View tabs */}
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => setView('briefing')}
+                    onClick={() => { setView('briefing'); if (docked) setHasFresh(false) }}
+                    aria-pressed={docked ? view === 'briefing' : undefined}
                     className={`rounded-lg px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors ${
                       view === 'briefing'
                         ? 'bg-cyan-400 text-cyan-950'
@@ -980,6 +1135,7 @@ export function TvRulesCat({
                   </button>
                   <button
                     onClick={() => setView('guide')}
+                    aria-pressed={docked ? view === 'guide' : undefined}
                     className={`rounded-lg px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors ${
                       view === 'guide'
                         ? 'bg-cyan-400 text-cyan-950'
@@ -990,6 +1146,7 @@ export function TvRulesCat({
                   </button>
                   <button
                     onClick={() => setView('today')}
+                    aria-pressed={docked ? view === 'today' : undefined}
                     className={`rounded-lg px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors ${
                       view === 'today'
                         ? 'bg-cyan-400 text-cyan-950'
@@ -998,9 +1155,10 @@ export function TvRulesCat({
                   >
                     Today by hour
                   </button>
+                  {docked && <button type="button" aria-pressed={view === 'agents'} onClick={() => setView('agents')}>Agents</button>}
                 </div>
                 <button
-                  onClick={() => setGuideOpen(false)}
+                  onClick={() => setGuide(false)}
                   aria-label="Close"
                   className="rounded-lg border border-cyan-400/20 p-2 text-cyan-200/70 transition-colors hover:bg-cyan-400/10 hover:text-cyan-100"
                 >
@@ -1011,7 +1169,12 @@ export function TvRulesCat({
               {view === 'briefing' ? (
                 <>
                   {/* ---- The AI paragraph, refreshed on demand / every 30 min ---- */}
-                  <div className="mt-5 flex-1 overflow-y-auto">
+                  <div className={docked ? dock.brief : 'mt-5 flex-1 overflow-y-auto'}>
+                    {docked && briefingFailed && (
+                      <p role="alert" className={dock.warning}>
+                        {briefing ? 'Refresh failed. The previous update is shown below.' : 'AI update unavailable. Try again once sales and entry data have loaded.'}
+                      </p>
+                    )}
                     {briefingLoading && !briefing ? (
                       <div className="flex h-full flex-col items-center justify-center gap-3 text-cyan-200/70">
                         <span className="h-8 w-8 animate-spin rounded-full border-2 border-cyan-400/30 border-t-cyan-400" />
@@ -1043,6 +1206,13 @@ export function TvRulesCat({
                           </div>
                         ))}
                       </div>
+                    ) : docked ? (
+                      !briefingFailed && <div className={dock.intro}>
+                        <h2>Ask Vision about today’s sales</h2>
+                        <p>Get an AI summary of sales, ad costs and the team’s pace.</p>
+                        {!getSnapshot && <p role="status">A current sales snapshot is required for AI updates.</p>}
+                        {!agentFeed && <p role="status">{feedFailed ? 'Entry feed unavailable. Retrying shortly.' : 'Loading the entry feed…'}</p>}
+                      </div>
                     ) : (
                       <div className="flex h-full items-center justify-center">
                         <p className="text-sm text-cyan-200/60">
@@ -1051,26 +1221,49 @@ export function TvRulesCat({
                       </div>
                     )}
                   </div>
-                  <div className="mt-5 flex items-center justify-between gap-3">
-                    <p className="text-[11px] text-cyan-100/40">
+                  <div className={docked ? dock.briefControls : 'mt-5 flex items-center justify-between gap-3'}>
+                    {docked ? <div>
+                      <label>
+                        <input type="checkbox" checked={autoBrief} disabled={!getSnapshot}
+                          onChange={event => setAutoBrief(event.target.checked)} />
+                        Auto-update every 30 min
+                      </label>
+                      <p>{briefingAt ? 'Updated ' + briefingAt.toLocaleString('en-GB', {
+                        timeZone: 'Indian/Mauritius', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+                      }) + ' MU' : 'Each update uses OpenAI credit.'}</p>
+                    </div> : <p className="text-[11px] text-cyan-100/40">
                       {briefingAt
                         ? `Updated ${briefingAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })} \u00b7 auto every 30 min`
                         : 'Auto-updates every 30 min'}
-                    </p>
+                    </p>}
                     <button
                       onClick={fetchBriefing}
-                      disabled={briefingLoading}
+                      disabled={briefingLoading || (docked && (!getSnapshot || !day))}
                       className="flex h-10 items-center gap-2 rounded-lg bg-cyan-400 px-4 text-sm font-bold text-cyan-950 transition-opacity hover:opacity-90 disabled:opacity-50"
                     >
                       {briefingLoading && (
                         <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-cyan-950/30 border-t-cyan-950" />
                       )}
-                      Refresh
+                      {docked && !briefing ? 'Get AI update' : 'Refresh'}
                     </button>
                   </div>
                 </>
+              ) : view === 'agents' ? (
+                <div className={dock.agentList}>
+                  <h2>Entries by agent today</h2>
+                  {!agentFeed ? <p role="status">{feedFailed ? 'Entry feed unavailable. Retrying shortly.' : 'Loading activity…'}</p> : <>
+                    <p>{agentFeed.totalEntries} in the last 10 minutes{lastEntryAgo && ' · Last entry ' + lastEntryAgo + ' ago'}</p>
+                    {agentFeed.agents.length === 0 && <p>No entries yet today.</p>}
+                    {agentFeed.agents.map(a => <article key={a.agent}>
+                      <div><strong>{a.agent}</strong><span>{a.entries} today · {a.entriesLive} in 10 min</span></div>
+                      <p>{a.products.join(' · ')}</p>
+                    </article>)}
+                  </>}
+                </div>
               ) : view === 'today' ? (
-                <TodayByHour day={day} vsYesterday={vsYesterday} vsRecordDay={vsRecordDay} />
+                docked && (feedFailed || (day && !day.hourly.length))
+                  ? <p className={dock.warning} role="status">Hourly data unavailable. Retrying shortly.</p>
+                  : <TodayByHour docked={docked} day={day} vsYesterday={vsYesterday} vsRecordDay={vsRecordDay} />
               ) : (
                 <>
                   <div className="mt-5">
@@ -1098,7 +1291,7 @@ export function TvRulesCat({
                   </div>
 
                   {/* Navigation: prev / dots / next - plus arrow keys and Esc */}
-                  <div className="mt-6 flex items-center justify-between gap-3">
+                  <div className={docked ? dock.ruleControls : 'mt-6 flex items-center justify-between gap-3'}>
                     <button
                       onClick={() => setSlide((s) => (s - 1 + GUIDE_SLIDES.length) % GUIDE_SLIDES.length)}
                       aria-label="Previous rule"
@@ -1113,6 +1306,7 @@ export function TvRulesCat({
                           key={i}
                           onClick={() => setSlide(i)}
                           aria-label={`Go to rule ${i + 1}`}
+                          aria-pressed={docked ? i === slide : undefined}
                           className={`h-2 rounded-full transition-all ${
                             i === slide ? 'w-6 bg-cyan-400' : 'w-2 bg-cyan-400/25 hover:bg-cyan-400/50'
                           }`}
@@ -1135,7 +1329,7 @@ export function TvRulesCat({
               )}
             </div>
           </div>
-        </div>
+        </VisionLayer>
       )}
 
       <style>{`

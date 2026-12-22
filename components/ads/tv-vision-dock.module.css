@@ -1,0 +1,224 @@
+.band {
+  --mint: #61e5bc;
+  --mute: #afc5ca;
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.07fr) minmax(0, .88fr);
+  height: 100%;
+  max-height: 94px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  color: #effafa;
+  font-size: clamp(13px, 1.25vw, 17px);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.band > button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0 clamp(10px, 1.4vw, 26px);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  touch-action: manipulation;
+}
+.band > button:focus-visible {outline: 2px solid var(--mint); outline-offset: -3px}
+.band > button + button {border-left: 1px solid #2a4349}
+.band > .speaker {gap: 5px; padding-left: 4px}
+.stage {
+  position: relative;
+  flex: 0 0 94px;
+  height: 100%;
+  background: radial-gradient(ellipse at 50% 80%, #61e5bc26, transparent 67%);
+}
+.stage > span {
+  position: absolute;
+  inset: 11px 5px 4px;
+  filter: drop-shadow(0 1px 6px #61e5bc40);
+}
+.stage[data-duty=true] > span {filter: drop-shadow(0 0 6px #ef626650)}
+.stage b {
+  position: absolute;
+  top: 6px;
+  right: 2px;
+  min-width: 23px;
+  padding: 4px;
+  background: #c93141;
+  border-radius: 20px;
+  color: white;
+  text-align: center;
+  font-size: 12px;
+}
+.copy, .metric, .trend {min-width: 0; display: grid; gap: 4px}
+.copy strong, .agents strong {display: flex; align-items: center; gap: 4px; color: var(--mint)}
+.copy strong span {font-size: 11px; color: #d8faf0}
+.copy > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  text-wrap: pretty;
+}
+.metric, .trend, .agents {font-size: clamp(12px, 1.15vw, 15px); color: var(--mute)}
+.metric strong {color: white; line-height: 1; font-size: 1.93em; letter-spacing: -.04em}
+.metric {flex: none}
+.metric > span:last-child {color: var(--mint)}
+.band > .pulse {justify-content: space-between; gap: clamp(12px, 2vw, 40px)}
+.trend {flex: 1; gap: 5px}
+.bars {display: flex; align-items: end; gap: 2px; height: 26px}
+.bars i {display: flex; align-items: end; flex: 1; background: #345259; border-radius: 2px 2px 0 0}
+.bars > i > i {background: var(--mint)}
+.band > .agents {flex-direction: column; justify-content: center; align-items: stretch; gap: 2px; font-size: clamp(12px, 1.13vw, 15px)}
+.agents > span {display: flex; gap: 8px; align-items: baseline; color: var(--mute)}
+.agents > span > span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1}
+.agents b {color: white}
+.agents em {color: var(--mint); font-style: normal}
+
+/* The guide lives in the browser’s top layer, independent of the footer height. */
+.modal {
+  --mint: #61e5bc;
+  background: transparent;
+  color: #effafa;
+  color-scheme: dark;
+  width: min(100% - 24px, 1040px);
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  overscroll-behavior: contain;
+  font: 500 15px/1.45 var(--font-geist-sans, Arial), sans-serif;
+}
+.modal::backdrop {background: #020e13d9; backdrop-filter: blur(6px)}
+.modal > :global(.guide-enter) {
+  display: flex;
+  margin: 0;
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  background: #0c2026;
+  border-color: #36565b;
+  box-shadow: none;
+}
+.presenter {
+  position: relative;
+  display: flex;
+  width: 28%;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+  border-right: 1px solid #284149;
+}
+.content {
+  flex: 1;
+  padding: 0 clamp(14px, 2.4vw, 32px) 20px;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(100dvh - 34px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding-block: 12px;
+  border-bottom: 1px solid #284149;
+  background: #0c2026;
+}
+.tabs > div {display: flex; flex-wrap: wrap; gap: 4px}
+.modal .tabs button, .modal .ruleControls > button, .modal .briefControls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 7px 12px;
+  color: #daeeec;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+  border-radius: 8px;
+  border: 1px solid #324d54;
+  background: #132d34;
+}
+.modal .tabs button[aria-pressed=true], .modal .briefControls button {
+  color: #063a31;
+  background: var(--mint);
+  border-color: var(--mint);
+}
+.modal .tabs > button {min-width: 44px; padding: 8px}
+.modal .briefControls button:disabled {opacity: .55}
+.intro {display: grid; align-content: center; gap: 10px; max-width: 42ch; min-height: 12em}
+.hours {display: grid; gap: 16px; margin-top: 20px; overflow-x: auto}
+.hours > div {min-width: 380px}
+.brief, .agentList {margin-top: 20px; overflow-wrap: anywhere}
+.briefControls, .ruleControls {display: flex; justify-content: space-between; align-items: center; margin-top: 20px; gap: 8px; flex-wrap: wrap}
+.briefControls {border-top: 1px solid #284149; padding-top: 8px}
+.briefControls label {display: flex; gap: 10px; align-items: center; min-height: 44px; cursor: pointer}
+.briefControls input {width: 20px; height: 20px; accent-color: var(--mint)}
+.briefControls p, .agentList p {font-size: 14px; color: #b5cbcd}
+.warning {color: #ffd292; margin-block: 16px}
+.agentList article {border-top: 1px solid #284149; margin-top: 16px; padding-top: 16px}
+.agentList article div {display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 10px}
+.agentList article span {color: var(--mint); font-variant-numeric: tabular-nums}
+.ruleControls > div {display: flex; gap: 0}
+.modal .ruleControls [aria-pressed] {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  width: 32px;
+  background: transparent;
+  padding: 0;
+}
+.ruleControls [aria-pressed]::after {content: ''; width: 9px; height: 9px; border-radius: 8px; background: #47646b}
+.ruleControls [aria-pressed=true]::after {background: var(--mint); width: 19px}
+
+@media (max-width: 910px), (max-height: 540px) {
+  .presenter {display: none}
+}
+@media (max-width: 740px) {
+  .band {grid-template-columns: minmax(0, 1fr) 116px minmax(122px, 25%)}
+  .band > button {padding-inline: 9px}
+  .band > .speaker {padding-left: 0}
+  .stage {flex-basis: 76px}
+  .trend {display: none}
+}
+@media (max-width: 560px) {
+  .band {grid-template-columns: minmax(0, 1fr) 105px 104px}
+  .band > button {padding-inline: 6px}
+  .band > .speaker {gap: 1px}
+  .stage {flex-basis: 62px}
+  .agents > span {gap: 3px}
+  .agents em, .copy strong span {display: none}
+  .copy > span {font-size: 12px}
+  .modal .tabs button {font-size: 13px; padding-inline: 9px}
+  .ruleControls > div {order: 1; flex-basis: 100%; justify-content: center}
+  .modal .ruleControls [aria-pressed] {width: 10%}
+}
+@media (max-width: 430px) {
+  .copy > span {display: none}
+  .band {grid-template-columns: minmax(0, 1fr) 102px minmax(85px, 30%)}
+  .band > .speaker {flex-direction: column; justify-content: center; padding: 0}
+  .stage {width: 78px; flex-basis: 69px}
+  .stage > span {inset: 3px 6px}
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage > span, .modal :global(.guide-enter), .modal :global(.guide-line), .modal :global(.guide-cat) {animation: none !important}
+}
