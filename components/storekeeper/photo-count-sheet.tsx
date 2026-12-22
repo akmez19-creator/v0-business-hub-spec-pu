@@ -39,11 +39,13 @@ function confidenceLabel(c: number): { text: string; className: string } {
 export function PhotoCountSheet({
   countId,
   products,
+  counted,
   onCounted,
   onClose,
 }: {
   countId: string | null
   products: SearchableProduct[]
+  counted?: Set<string>
   onCounted: () => void
   onClose: () => void
 }) {
@@ -275,7 +277,8 @@ export function PhotoCountSheet({
   }
 
   async function handleConfirm(productId: string) {
-    if (!captureId) return
+    if (!captureId || saving) return
+    if (counted?.has(productId) && !window.confirm('This product is already in the draft. Replace its entire count with this photo quantity? To add another shelf, cancel and use the existing draft line.')) return
     setSaving(true)
     setError(null)
     const result = await confirmCaptureMatch({ captureId, productId })

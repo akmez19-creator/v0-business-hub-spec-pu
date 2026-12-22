@@ -1,8 +1,10 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
+import { readCountWarning, type CountWarning } from '@/lib/stock/count-drift'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import type { MatchCandidate } from '@/lib/types'
+import { muToday } from '@/lib/business-date'
 
 /**
  * Server actions for warehouse physical stock counts.
@@ -83,7 +85,7 @@ export async function getOrCreateDraftCount(): Promise<
 
   const { data, error } = await adminDb
     .from('stock_counts')
-    .insert({ counted_by: guard.actor.id, status: 'draft' })
+    .insert({ counted_by: guard.actor.id, count_date: muToday(), status: 'draft' })
     .select('id, count_date')
     .single()
 
@@ -114,12 +116,14 @@ export async function saveCountItem(input: {
    * quantities have already been written to stock.
    */
   allowSubmitted?: boolean
-}): Promise<ActionResult> {
+  /** An extra shelf can only extend the exact draft total the counter saw. */
+  addTo?: { id: string; countedQty: number }
+}): Promise<ActionResult<{ id: string; product_id: string; counted_qty: number; system_qty: number; variance: number; is_baseline: boolean; notes: string | null }>> {
   const guard = await requireCounter()
   if (!guard.ok) return { ok: false, error: guard.error }
 
   const qty = Number(input.countedQty)
-  if (!Number.isInteger(qty) || qty < 0) {
+  if (typeof input.countedQty !== 'number' || !Number.isInteger(qty) || qty < 0) {
     return { ok: false, error: 'Counted quantity must be a whole number of 0 or more' }
   }
   // Guard against a fat-fingered extra digit becoming permanent stock.
@@ -166,8 +170,7 @@ export async function saveCountItem(input: {
 
   if (!product) return { ok: false, error: 'Product not found' }
 
-  const { error } = await adminDb.from('stock_count_items').upsert(
-    {
+  const line = {
       count_id: input.countId,
       product_id: input.productId,
       counted_qty: qty,
@@ -179,17 +182,29 @@ export async function saveCountItem(input: {
       // would silently swallow a genuine shortfall.
       is_baseline: !product.last_counted_at && !product.quantity,
       notes: input.notes || null,
-    },
-    { onConflict: 'count_id,product_id' },
-  )
+    }
+  const table = adminDb.from('stock_count_items')
+  // An addition already includes the previous count in qty. Never replay it
+  // over a newer draft value or recreate a line removed on another device.
+  if (input.addTo && (session.status !== 'draft' || !Number.isInteger(input.addTo.countedQty)
+      || input.addTo.countedQty < 0 || !input.addTo.id || qty <= input.addTo.countedQty)) {
+    return { ok: false, error: 'Enter a positive quantity for the extra shelf.' }
+  }
+  const query = input.addTo
+    ? table.update(line).eq('id', input.addTo.id).eq('count_id', input.countId)
+        .eq('product_id', input.productId).eq('counted_qty', input.addTo.countedQty)
+    : table.upsert(line, { onConflict: 'count_id,product_id' })
+  const { data: saved, error } = await query
+    .select('id,product_id,counted_qty,system_qty,is_baseline,variance,notes').maybeSingle()
 
   if (error) {
     console.log('[v0] saveCountItem failed:', error.message)
     return { ok: false, error: 'Could not save this count' }
   }
 
+  if (!saved) return { ok: false, error: 'This count changed. Refresh and check the draft before adding stock.' }
   revalidatePath('/dashboard/storekeeper/stock-count')
-  return { ok: true }
+  return { ok: true, data: saved }
 }
 
 /* ------------------------------------------------------------------ *
@@ -488,15 +503,30 @@ export async function submitCount(countId: string, notes?: string): Promise<Acti
 export async function approveCount(
   countId: string,
   reviewNotes?: string,
-): Promise<ActionResult<{ productsUpdated: number }>> {
+  acknowledgedWarning?: string,
+): Promise<{ ok: true; data: { productsUpdated: number } } | { ok: false; error: string; warning?: CountWarning }> {
   const guard = await requireApprover()
   if (!guard.ok) return { ok: false, error: guard.error }
 
   const adminDb = createAdminClient()
+  let warning: CountWarning | null
+  try {
+    warning = await readCountWarning(adminDb, countId)
+  } catch {
+    return { ok: false, error: 'Could not verify this submitted count against recent stock changes. Refresh and try again.' }
+  }
+  if (warning && warning.token !== acknowledgedWarning) {
+    return { ok: false, error: 'Recheck shelf quantities before approval.', warning }
+  }
+  if (!warning && acknowledgedWarning) {
+    return { ok: false, error: 'The previous warning no longer applies. Review the count again before approving.' }
+  }
   const { data, error } = await adminDb.rpc('approve_stock_count', {
     p_count_id: countId,
     p_reviewer: guard.actor.id,
-    p_review_notes: reviewNotes || null,
+    p_review_notes: warning
+      ? [reviewNotes, 'Admin rechecked stock changes on ' + warning.items.length + ' product(s) before approval.'].filter(Boolean).join('\n')
+      : reviewNotes || null,
   })
 
   if (error) {
