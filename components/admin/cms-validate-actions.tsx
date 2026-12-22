@@ -5,7 +5,9 @@ import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Check, X, Loader2, CalendarClock } from 'lucide-react'
-import { validateReschedule } from '@/lib/reschedule-actions'
+import { todayInMauritius } from '@/lib/business-date'
+import { saveCmsSchedule } from '@/lib/cms/schedule-actions'
+import type { CmsScheduleRevision } from '@/lib/cms/schedule'
 
 /**
  * VALIDATE ONE POSTPONEMENT: confirm the day, move it, or reject it.
@@ -20,8 +22,10 @@ export function CmsValidateActions({
   deliveryId,
   proposedDate,
   isProposal,
+  cmsRevision,
 }: {
   deliveryId: string
+  cmsRevision: CmsScheduleRevision
   /** The day being asked for - a rider proposal or an unvalidated live date. */
   proposedDate: string
   /** True when the date has NOT reached the flow yet (rider proposal). */
@@ -35,22 +39,29 @@ export function CmsValidateActions({
   const [changing, setChanging] = useState(false)
   const [date, setDate] = useState(proposedDate)
 
-  const today = new Date().toISOString().split('T')[0]
+  const today = todayInMauritius()
 
   async function run(accept: boolean, overrideDate?: string) {
     setBusy(accept ? 'accept' : 'decline')
     setError(null)
-    const res = await validateReschedule(deliveryId, accept, overrideDate)
-    setBusy(null)
-    // The action returns a union of success/error shapes, so `error` is narrowed
-    // in rather than read off blindly - a silent failure here would leave the
-    // admin believing a day was confirmed when nothing was written.
-    if (res && 'error' in res && res.error) {
-      setError(res.error)
-      return
+    try {
+      const result = await saveCmsSchedule(deliveryId, cmsRevision, {
+        kind: accept ? 'validate' : 'decline',
+        proposedDate,
+        isProposal,
+        overrideDate,
+      })
+      if (result.error) {
+        setError(result.error)
+        return
+      }
+      setChanging(false)
+      router.refresh()
+    } catch {
+      setError('Could not confirm the result. Refresh the page before trying again.')
+    } finally {
+      setBusy(null)
     }
-    setChanging(false)
-    router.refresh()
   }
 
   return (
@@ -110,8 +121,7 @@ export function CmsValidateActions({
             <CalendarClock className="w-4 h-4 mr-1" />
             Change day
           </Button>
-          {/* Rejecting sends the order back to its ORIGINAL delivery_date -
-              it does not cancel anything, so the wording says where it lands. */}
+          {/* Rejecting a proposal leaves the existing booked day alone. */}
           <Button
             size="sm"
             variant="outline"
@@ -126,7 +136,7 @@ export function CmsValidateActions({
           </Button>
         </div>
       )}
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
   )
 }

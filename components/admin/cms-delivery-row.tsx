@@ -1,3 +1,4 @@
+import type { QuickOrderProduct } from '@/lib/orders/quick-order'
 import { cmsStage } from '@/lib/cms-review'
 import { MAURITIUS_TZ } from '@/lib/business-date'
 import { Badge } from '@/components/ui/badge'
@@ -14,13 +15,12 @@ import { CmsValidateActions } from '@/components/admin/cms-validate-actions'
  * stages would have meant copying it. Extracted so the page can group by stage
  * without duplicating the row, and so a fix to the row applies everywhere.
  *
- * Every control the flat list had is still here - reschedule, edit, phone,
- * locality, product, rider, amount, dates - plus the validation buttons, which
- * render only for a stage that needs them.
+ * Scheduling and corrections use the same order revision in every stage.
  */
 
 export interface CmsRowDelivery {
   id: string
+  updated_at?: string | null
   cmsActivityAt?: number
   /** AK-1000042. Optional: only rows that have been issued a code carry one. */
   order_code?: string | null
@@ -70,11 +70,18 @@ export function CmsDeliveryRow({
 }: {
   delivery: CmsRowDelivery
   riderMap: Record<string, string>
-  riders: { id: string; name: string; email: string; role: 'rider' }[]
+  riders: { id: string; name: string; role: 'rider' }[]
   regions: string[]
-  products: string[]
+  products: QuickOrderProduct[]
 }) {
   const stage = cmsStage(delivery)
+  const revision = {
+    updated_at: delivery.updated_at ?? null,
+    rescheduled_to: delivery.rescheduled_to ?? null,
+    reschedule_requested_to: delivery.reschedule_requested_to ?? null,
+    reschedule_validated_at: delivery.reschedule_validated_at ?? null,
+    status_updated_at: delivery.status_updated_at ?? null,
+  }
 
   // The reason text, with the internal marker stripped for display only.
   let reason = delivery.delivery_notes || 'No reason given'
@@ -190,30 +197,8 @@ export function CmsDeliveryRow({
             )}
           </div>
 
-          <RescheduleDialog delivery={delivery} />
-          {/* Mapped explicitly rather than cast: the edit dialog requires
-              these fields non-null, and the CMS query genuinely returns NULLs
-              (locality is empty on plenty of rows). A blind cast would compile
-              and then render "null" into the edit form's inputs. */}
-          <CmsEditActions
-            delivery={{
-              id: delivery.id,
-              customer_name: delivery.customer_name,
-              contact_1: delivery.contact_1 ?? '',
-              contact_2: delivery.contact_2 ?? undefined,
-              locality: delivery.locality ?? '',
-              products: delivery.products ?? '',
-              qty: delivery.qty ?? 1,
-              amount: delivery.amount ?? 0,
-              rider_id: delivery.rider_id ?? undefined,
-              delivery_date: delivery.delivery_date,
-              delivery_notes: delivery.delivery_notes ?? undefined,
-            }}
-            riders={riders}
-            regions={regions}
-            products={products}
-            riderMap={riderMap}
-          />
+          <RescheduleDialog delivery={delivery} cmsRevision={revision} />
+          <CmsEditActions delivery={delivery} riders={riders} regions={regions} products={products} />
         </div>
       </div>
 
@@ -224,9 +209,11 @@ export function CmsDeliveryRow({
             {stage.isProposal
               ? 'A rider asked for this day. It does not count until you validate it.'
               : 'This date is already steering the round, but nobody validated it.'}
+            {' Matching add-ons and gifts move with the main order.'}
           </p>
           <CmsValidateActions
             deliveryId={delivery.id}
+            cmsRevision={revision}
             proposedDate={stage.postponedTo}
             isProposal={stage.isProposal}
           />
