@@ -1,0 +1,178 @@
+/* Scoped to the Sales TV 2.0 portal. Classic TV and Ads Manager retain
+   their original dialog styles, even with the light theme selected. */
+.dialog[data-slot="dialog-content"] {
+  --mint: #61e5bc;
+  --muted-text: #adc3c9;
+  --rule: #2c464e;
+  --panel: #10242c;
+  --amber: #ffcc76;
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: min(970px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(880px, calc(100dvh - 32px));
+  padding: 0;
+  overflow: hidden;
+  color-scheme: dark;
+  color: #f0f8f7;
+  background: #09161c;
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  box-shadow: 0 24px 90px #0009;
+  font-size: 15px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.dialog :is(button, input, label) { touch-action: manipulation; }
+.dialog button, .dialog label:has(input[type="radio"], input[type="checkbox"]) { cursor: pointer; }
+.dialog :is(input,button):focus-visible {
+  outline: 3px solid var(--mint);
+  outline-offset: 2px;
+}
+.dialog :is(button,input):disabled, .dialog fieldset:disabled { cursor: default; opacity: .6; }
+.dialog button { min-height: 46px; border-radius: 10px; font-weight: 650; }
+.dialog input:is([type="checkbox"],[type="radio"]) {
+  flex: none;
+  width: 21px;
+  height: 21px;
+  margin: 0;
+  accent-color: var(--mint);
+}
+.header, .footer { flex: none; padding: 16px 22px; }
+.header { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--rule); }
+.header > svg { color: var(--mint); flex: none; }
+.header .title { font-size: 22px; line-height: 1.2; letter-spacing: -.025em; }
+.header .description { color: var(--muted-text); font-size: 14px; margin-top: 4px; }
+.close { display: grid; place-items: center; flex: none; width: 46px; margin-left: auto; background: var(--panel); }
+.body {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(290px, .85fr) minmax(0, 1.25fr);
+  overflow: hidden;
+}
+.controls, .review { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.controls { padding: 0 20px 18px; border: 0; margin: 0; }
+.controls legend { float: left; width: 100%; font-weight: 650; font-size: 16px; margin: 18px 0 10px; }
+.days { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 6px; clear: both; }
+.days button, .inputs input, .funding label, .campaign, .cancel {
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 11px;
+}
+.days button[aria-pressed="true"], .confirm { background: var(--mint); color: #07241f; border-color: var(--mint); }
+.inputs { display: grid; grid-template-columns: minmax(84px, .6fr) minmax(0, 1fr); gap: 10px; margin: 12px 0 4px; }
+.inputs label { min-width: 0; font-size: 13px; color: var(--muted-text); }
+.inputs input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 9px;
+  margin-top: 5px;
+  font-size: 16px;
+  color: #effaf9;
+}
+.inputs input[aria-invalid="true"] { border-color: #ff938f; }
+.funding { border: 0; padding: 0; min-width: 0; }
+.funding label { clear: both; display: flex; align-items: flex-start; gap: 11px; padding: 13px; }
+.funding label + label { margin-top: 8px; }
+.funding span, .note, .detail, .dates, .budget, .summary { color: var(--muted-text); font-size: 13px; }
+.funding strong { display: block; color: #f0f8f7; font-size: 15px; margin-bottom: 3px; }
+.note { margin-top: 14px; }
+.funding [data-selected="true"], .campaign[data-selected="true"] { background: #10302f; border-color: #438d7a; }
+.funding [data-selected="true"] strong, .dates span:last-child b { color: var(--mint); }
+.review {
+  border-left: 1px solid var(--rule);
+  padding: 0 18px 16px;
+  scrollbar-gutter: stable;
+  scroll-padding-top: 62px;
+}
+.listHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #09161c;
+  padding: 5px 0;
+}
+.listHeader label { min-height: 46px; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.campaign { display: flex; align-items: flex-start; gap: 12px; padding: 15px; }
+.campaign + .campaign { margin-top: 10px; }
+.campaignBody { display: block; min-width: 0; flex: 1; }
+.name { display: block; font-size: 16px; font-weight: 650; overflow-wrap: anywhere; }
+.dates, .budget { display: grid; gap: 4px 10px; align-items: center; margin-top: 10px; }
+.dates { grid-template-columns: 1fr auto 1fr; }
+.dates > svg { color: #86a9ac; }
+.dates span:last-child, .budget span:last-child { text-align: right; }
+.dates b, .budget b { display: block; font-size: 15px; font-weight: 600; color: #f0f8f7; }
+.budget { grid-template-columns: 1fr 1fr; border-top: 1px solid var(--rule); padding-top: 9px; }
+.budget b { overflow-wrap: anywhere; }
+.detail { display: block; margin-top: 4px; }
+.warning, .error { display: block; margin-top: 6px; color: var(--amber); font-weight: 550; font-size: 14px; }
+.error { color: #ff9b95; }
+.more { width: 100%; margin-top: 8px; color: var(--mint); background: var(--panel); }
+.footer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 10px 16px;
+  border-top: 1px solid var(--rule);
+  background: var(--panel);
+}
+.notice, .footer .error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  grid-column: 1/-1;
+  font-size: 14px;
+  line-height: 1.3;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.notice { color: var(--amber); }
+.notice svg { flex: none; }
+.summary strong { display: block; font-size: 21px; letter-spacing: -.02em; color: #f0f8f7; }
+.actions, .confirm { display: flex; align-items: center; gap: 10px; }
+.actions button { min-height: 50px; padding: 0 20px; }
+.confirm { justify-content: center; }
+@media (hover: hover) {
+  .dialog button:enabled:hover, .campaign:hover, .funding label:hover { filter: brightness(1.15); }
+}
+@media (max-width: 760px), (max-height: 560px) {
+  .dialog[data-slot="dialog-content"] { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: 15px; }
+  .header, .footer { padding: 12px 16px; }
+  .header .title { font-size: 19px; }
+  .header .description { font-size: 13px; }
+  .body { display: block; overflow-y: auto; overscroll-behavior: contain; }
+  .controls, .review { padding: 0 15px 14px; overflow: visible; border: 0; }
+  .controls legend { margin-top: 12px; }
+  .review { border-top: 1px solid var(--rule); }
+  .campaign { padding: 12px; gap: 9px; }
+  .summary strong { font-size: 19px; }
+  .actions button { padding: 0 14px; }
+}
+@media (max-width: 580px) {
+  .header > svg { display: none; }
+  .footer { grid-template-columns: 1fr; gap: 8px; }
+  .summary { display: flex; gap: 2px 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .summary strong { font-size: 17px; }
+  .actions button { flex: 1; padding: 0 8px; }
+  .actions .confirm { flex: 2; }
+  .dates b, .budget b { font-size: 14px; }
+}
+@media (max-height: 560px) {
+  .header, .footer { padding-block: 6px; }
+  .header .description { display: none; }
+  .notice { max-height: 40px; overflow-y: auto; }
+}
+@media (max-height: 400px) and (max-width: 580px) {
+  .dialog[data-slot="dialog-content"] { overflow-y: auto; }
+  .body { overflow: visible; }
+}

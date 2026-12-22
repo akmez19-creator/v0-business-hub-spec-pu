@@ -73,11 +73,20 @@ function toCachedCampaign(
   }
 }
 
-interface CacheData {
-  accounts: unknown[]
-  campaigns: unknown[]
-  account_spends: Record<string, number>
-  last_refresh: string
+type CachedAccount = { id: string; name?: string; tvPartial?: boolean }
+
+// Store completeness on the existing account JSON, including accounts that
+// had no previous campaigns to carry forward. A later cache hit must still
+// disclose a partial refresh even though last_refresh has advanced.
+function accountCoverage(accounts: CachedAccount[]) {
+  const partialAccountIds = Array.isArray(accounts)
+    ? accounts.filter(a => a?.tvPartial === true).map(a => a.id)
+    : []
+  return { partialAccounts: partialAccountIds.length > 0, partialAccountIds }
+}
+
+function incompletePage(response: Response, body: { data?: unknown; error?: unknown } | null) {
+  return !response.ok || !!body?.error || !Array.isArray(body?.data)
 }
 
 export async function GET(request: Request) {
@@ -102,6 +111,7 @@ export async function GET(request: Request) {
     const remainingSeconds = Math.max(0, CACHE_TTL_SECONDS - ageSeconds)
     return NextResponse.json({
       accounts: cached.accounts,
+      ...accountCoverage(cached.accounts),
       campaigns: cached.campaigns,
       accountSpends: cached.account_spends,
       lastRefresh: cached.last_refresh,
@@ -148,7 +158,8 @@ export async function GET(request: Request) {
     }
     
     const accountsData = await accountsResponse.json()
-    const accounts = accountsData.data || []
+    if (incompletePage(accountsResponse, accountsData)) throw new Error('Incomplete ad account list')
+    const accounts: CachedAccount[] = accountsData.data
     
     // Fetch campaigns and spend for each account (today's data) - in parallel for speed
     const allCampaigns: unknown[] = []
@@ -156,6 +167,9 @@ export async function GET(request: Request) {
     // Accounts whose campaign list Facebook refused this pass. Their rows are
     // kept from the previous cache instead of being overwritten with nothing.
     const failedAccounts = new Set<string>()
+    // Spend or ad-ID failures should warn without throwing away usable
+    // campaign rows or changing how the classic dashboard calculates spend.
+    const incompleteAccounts = new Set<string>()
     
     // Process all accounts in parallel
     await Promise.all(accounts.map(async (account: { id: string; name?: string }) => {
@@ -174,6 +188,7 @@ export async function GET(request: Request) {
         ])
         
         const spendData = await spendResponse.json()
+        if (incompletePage(spendResponse, spendData)) incompleteAccounts.add(account.id)
         accountSpends[account.id] = parseFloat(spendData.data?.[0]?.spend || '0')
         
         // Build a map of campaign_id -> [{ id, postId }, ...] (with pagination).
@@ -191,19 +206,19 @@ export async function GET(request: Request) {
           }
         }
         const adsData = await adsResponse.json()
+        if (incompletePage(adsResponse, adsData)) incompleteAccounts.add(account.id)
         collectAds(adsData.data || [])
         let nextAdsUrl = adsData.paging?.next
         while (nextAdsUrl) {
           const r = await fetch(nextAdsUrl)
           const d = await r.json()
+          if (incompletePage(r, d)) incompleteAccounts.add(account.id)
           collectAds(d.data || [])
           nextAdsUrl = d.paging?.next
         }
         
         const campaignsData = await campaignsResponse.json()
-        if (campaignsData.error) {
-          throw new Error(`campaigns: ${campaignsData.error.message} (code ${campaignsData.error.code})`)
-        }
+        if (incompletePage(campaignsResponse, campaignsData)) throw new Error('Incomplete campaign list')
         const accountCampaigns: unknown[] = []
         for (const campaign of (campaignsData.data || []) as FbCampaignRow[]) {
           accountCampaigns.push(toCachedCampaign(campaign, adsByCampaign[campaign.id] || [], account))
@@ -214,9 +229,7 @@ export async function GET(request: Request) {
         while (nextUrl) {
           const nextResponse = await fetch(nextUrl)
           const nextData = await nextResponse.json()
-          if (nextData.error) {
-            throw new Error(`campaigns page: ${nextData.error.message} (code ${nextData.error.code})`)
-          }
+          if (incompletePage(nextResponse, nextData)) throw new Error('Incomplete campaign page')
           for (const campaign of (nextData.data || []) as FbCampaignRow[]) {
             accountCampaigns.push(toCachedCampaign(campaign, adsByCampaign[campaign.id] || [], account))
           }
@@ -249,6 +262,9 @@ export async function GET(request: Request) {
       return bSpend - aSpend
     })
     
+    const snapshotAccounts = accounts.map(account =>
+      failedAccounts.has(account.id) || incompleteAccounts.has(account.id) ? { ...account, tvPartial: true } : account
+    )
     const now = new Date().toISOString()
     
     // Phone navigation never writes to the shared cache.
@@ -256,7 +272,7 @@ export async function GET(request: Request) {
       .from('ads_cache')
       .upsert({
         cache_key: cacheKey,
-        accounts,
+        accounts: snapshotAccounts,
         campaigns: allCampaigns,
         account_spends: accountSpends,
         last_refresh: now,
@@ -264,7 +280,8 @@ export async function GET(request: Request) {
       }, { onConflict: 'cache_key' })
     
     return NextResponse.json({
-      accounts,
+      accounts: snapshotAccounts,
+      ...accountCoverage(snapshotAccounts),
       campaigns: allCampaigns,
       accountSpends,
       lastRefresh: now,

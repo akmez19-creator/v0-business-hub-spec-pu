@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, ChevronLeft, ChevronRight, CircleHelp,
   Maximize2, Minimize2, Pause, Play, RefreshCw, Search, X } from 'lucide-react'
 import { MAURITIUS_TZ, SYSTEM_LIVE_FROM } from '@/lib/business-date'
-import { mruToday } from '@/lib/ads/tv-period'
+import { mruToday, type TvPeriod } from '@/lib/ads/tv-period'
 import { USD_TO_RS } from '@/lib/ads/currency'
 import { KILL_SPEND_RS } from '@/lib/ads/kill-rule'
 import type { TvReport } from '@/lib/ads/tv2-report'
@@ -250,8 +250,10 @@ function Detail({tab,data,initial}:{tab:Tab;data:TvReport;initial:string}) {
   </section>
 }
 
-export function SalesTv2() {
-  const [period,setPeriod] = useState('today')
+export function SalesTv2({ onBack, initialPeriod }: { onBack?: () => void; initialPeriod?: TvPeriod } = {}) {
+  const [period,setPeriod] = useState(initialPeriod?.kind === 'day' && initialPeriod.date >= SYSTEM_LIVE_FROM
+    ? initialPeriod.date : initialPeriod && (initialPeriod.kind === 'this_month' || initialPeriod.kind === 'yesterday' ||
+      initialPeriod.kind === 'last_7d') ? initialPeriod.kind : 'today')
   const [tab,setTab] = useState<Tab>('Overview')
   const [filter,setFilter] = useState('')
   const [play,setPlay] = useState(false)
@@ -265,6 +267,7 @@ export function SalesTv2() {
     const tick=()=>setNow(new Date())
     const resize=()=>setFull(!!document.fullscreenElement)
     tick()
+    resize()
     const t=setInterval(tick,1000)
     document.addEventListener('fullscreenchange',resize)
     return ()=>{clearInterval(t);document.removeEventListener('fullscreenchange',resize)}
@@ -280,13 +283,14 @@ export function SalesTv2() {
       if (help) setHelp(false)
       else if (play) setPlay(false)
       else if(tab!=='Overview') go('Overview')
+      else onBack?.()
     }
     window.addEventListener('keydown',key)
     return ()=>window.removeEventListener('keydown',key)
-  },[help,play,tab])
+  },[help,play,tab,onBack])
   const [fullError,setFullError]=useState(false)
   async function toggleFull() {
-    try { if (document.fullscreenElement) await document.exitFullscreen(); else await wall.current?.requestFullscreen() }
+    try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen() }
     catch { setFullError(true) }
   }
   const date = data?.dates
@@ -294,7 +298,8 @@ export function SalesTv2() {
   return <div className={s.wall} ref={wall}>
     <div className={s.inner}>
       <header className={s.header}>
-        <div className={s.brand}><span>m.</span>Sales TV <b>2.0</b></div>
+        {onBack ? <button className={s.brand} onClick={onBack}><ChevronLeft/> Campaign wall</button> :
+        <div className={s.brand}><span>m.</span>Sales TV <b>2.0</b></div>}
         <nav className={s.tabs} aria-label="Sales TV screens">{tabs.map(name=><button key={name} aria-pressed={name===tab} onClick={()=>go(name)}>{name}</button>)}</nav>
         <div className={s.commands}>
           <button title="Rotate screens every 20 seconds" aria-label={play?'Stop rotation':'Start rotation'} aria-pressed={play} onClick={()=>{setHelp(false);setPlay(v=>!v)}}>{play?<Pause/>:<Play/>}</button>
@@ -302,7 +307,7 @@ export function SalesTv2() {
           <button title="Full screen" aria-label="Toggle full screen" onClick={toggleFull}>{full?<Minimize2/>:<Maximize2/>}</button>
           <button title="How figures are counted" aria-label="How figures are counted" aria-expanded={help} onClick={()=>{setPlay(false);setHelp(v=>!v)}}><CircleHelp/></button>
           <Link href="/dashboard/ads?view=tv" prefetch={false}>Classic TV</Link>
-          <Link href="/dashboard/ads" prefetch={false} aria-label="Exit to Ads Manager" title="Exit to Ads Manager"><X/></Link>
+          {onBack ? <button onClick={onBack} aria-label="Close reports"><X/></button> : <Link href="/dashboard/ads" prefetch={false} aria-label="Exit to Ads Manager" title="Exit to Ads Manager"><X/></Link>}
         </div>
       </header>
       <div className={s.subhead}>

@@ -21,7 +21,7 @@ export const adminNavigationGroups = [
 
 export const salesTv2: NavigationDestination = {
   href: '/dashboard/ads/tv2', label: 'Sales TV 2.0', icon: Tv, section: 'Live displays', group: 'intelligence',
-  purpose: 'Compare campaign spend, sales and delivery results in a read-only view.',
+  purpose: 'Manage campaigns, review sales, track riders and open Vision on a tablet.',
 }
 
 // Keep shortcuts aligned with Ads Manager, including when previewing a role.

@@ -34,14 +34,22 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ success: false, error: 'Invalid rider or target' }, { status: 400 })
     }
 
-    // Match by case-insensitive name (TV mode merges assignees by name)
-    const { data: riders, error: findError } = await admin
-      .from('riders')
-      .select('id, name')
-      .eq('is_active', true)
-      .ilike('name', riderName)
+    // TV merges "Rider A" and " Rider A " into the same row. An ilike
+    // lookup would miss that padded duplicate and also interpret % and _.
+    // Keep the original database match for callers that did not opt in.
+    const singleRider = body.singleRider === true
+    const active = admin.from('riders').select('id, name', singleRider ? { count: 'exact' } : {}).eq('is_active', true)
+    const { data: rows, error: findError, count } = await (singleRider ? active : active.ilike('name', riderName))
     if (findError) throw findError
-    if (!riders || riders.length === 0) {
+    const riders = singleRider
+      ? (rows ?? []).filter(r => String(r.name ?? '').trim().toUpperCase() === riderName.toUpperCase())
+      : rows ?? []
+
+    // A truncated PostgREST result cannot establish that the name is unique.
+    if (singleRider && (count !== rows?.length || riders.length > 1)) {
+      return NextResponse.json({ success: false, error: 'Check the rider in Regions. This name does not identify one active rider.' }, { status: 409 })
+    }
+    if (riders.length === 0) {
       return NextResponse.json({ success: false, error: 'Rider not found' }, { status: 404 })
     }
 
