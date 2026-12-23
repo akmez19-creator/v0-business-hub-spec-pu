@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 
 vi.mock('server-only', () => ({}))
-const state = vi.hoisted(() => ({ row: null as any, requests: [] as { path: string; body: any }[], campaign: null as any, set: null as any, ads: [] as any[], fail: '', nestedFailure: false }))
+const state = vi.hoisted(() => ({ row: null as any, requests: [] as { path: string; body: any }[], campaign: null as any, creative: null as any, set: null as any, ads: [] as any[], fail: '', nestedFailure: false }))
 vi.mock('@/lib/supabase/server', () => ({ createAdminClient: () => ({ from: () => {
   let action = 'select', value: any, conditions: [string, unknown][] = []
   const execute = () => {
@@ -32,12 +32,12 @@ import { checkCandidate, prepareTest, startTest, pauseTest } from '../lib/ads/pu
 const source = {
   id: '100000', name: 'Synthetic baseline', account_id: '2596965990491515', status: 'ACTIVE', effective_status: 'ACTIVE',
   objective: 'OUTCOME_ENGAGEMENT', special_ad_categories: [], bid_strategy: 'LOWEST_COST_WITHOUT_CAP', lifetime_budget: '50000',
-  adsets: { data: [{ id: '110000', status: 'ACTIVE', effective_status: 'ACTIVE', optimization_goal: 'CONVERSATIONS', destination_type: 'MESSENGER', billing_event: 'IMPRESSIONS', targeting: { geo_locations: { countries: ['MU'] } }, promoted_object: { page_id: '308584892331429' }, ads: { data: [{ id: '120000', status: 'ACTIVE', creative: { id: '130000' } }] } }] },
+  adsets: { data: [{ id: '110000', status: 'ACTIVE', effective_status: 'ACTIVE', optimization_goal: 'CONVERSATIONS', destination_type: 'MESSENGER', billing_event: 'IMPRESSIONS', targeting: { geo_locations: { countries: ['MU'] } }, promoted_object: { whatsapp_phone_number: '00000000000', page_id: '308584892331429' }, ads: { data: [{ id: '120000', status: 'ACTIVE', creative: { id: '130000', effective_object_story_id: '308584892331429_12345' } }] } }] },
 }
 const input = { campaignId: source.id, budgetMinor: 28000, days: 7, signalEvidence: 'Synthetic fixture reference, not a real purchase verification' }
 const ok = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status })
 beforeEach(() => {
-  Object.assign(state, { row: null, requests: [], campaign: null, set: null, ads: [], fail: '', nestedFailure: false })
+  Object.assign(state, { row: null, requests: [], campaign: null, creative: null, set: null, ads: [], fail: '', nestedFailure: false })
   vi.stubEnv('FACEBOOK_ACCESS_TOKEN', 'synthetic-test-token')
   vi.stubGlobal('fetch', vi.fn(async (url: URL, options: RequestInit) => {
     const path = url.pathname.replace('/v21.0/', '')
@@ -45,6 +45,7 @@ beforeEach(() => {
     for (const [key, value] of Object.entries(body)) { try { body[key] = JSON.parse(value as string) } catch {} }
     state.requests.push({ path, body: options.method === 'POST' ? body : null })
     if (options.method !== 'POST') {
+      if (path === '230000') return ok(state.creative)
       if (path === source.id) return ok(source)
       if (path === 'act_2596965990491515') return ok({ currency: 'USD', timezone_offset_hours_utc: 4 })
       if (path.endsWith('/minimum_budgets')) return ok({ data: [{ currency: 'USD', min_daily_budget_low_freq: 4000 }] })
@@ -56,11 +57,15 @@ beforeEach(() => {
       if (state.nestedFailure && body.campaign_spec) return ok({ error: { code: 2, message: 'Nested validation unavailable' } }, 400)
       return ok({ success: true })
     }
+    if (path.endsWith('/adcreatives')) {
+      state.creative = { id: '230000', effective_object_story_id: body.object_story_id, call_to_action_type: body.call_to_action.type }
+      return ok({ id: state.creative.id })
+    }
     if (path.endsWith('/campaigns')) { state.campaign = { ...body, id: '200000', account_id: source.account_id }; return ok({ id: '200000' }) }
     if (path.endsWith('/adsets')) { state.set = { ...body, id: '210000' }; return ok({ id: '210000' }) }
     if (path.endsWith('/ads')) {
       if (state.fail === 'ad-create') return ok({ error: { message: 'Creative rejected' } }, 400)
-      const ad = { ...body, id: '220000', creative: { id: body.creative.creative_id } }; state.ads.push(ad); return ok({ id: ad.id })
+      const ad = { ...body, id: '220000', creative: { ...state.creative, id: body.creative.creative_id } }; state.ads.push(ad); return ok({ id: ad.id })
     }
     if (path === '200000') {
       if (state.fail === 'activate' && body.status === 'ACTIVE') return ok({ error: { message: 'Activation rejected' } }, 400)
@@ -75,6 +80,19 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 function assertBaselineUntouched() {
   expect(state.requests.filter(r => r.body && [source.id, '110000', '120000', '130000'].includes(r.path))).toEqual([])
 }
+it('blocks a source without a WhatsApp number before any write', async () => {
+  const promoted = source.adsets.data[0].promoted_object
+  const number = promoted.whatsapp_phone_number
+  try {
+    promoted.whatsapp_phone_number = ''
+    const result = await checkCandidate(source.id)
+    expect(result.canPrepare).toBe(false)
+    expect(result.reason).toContain('no WhatsApp number')
+    expect(state.requests.filter(r => r.body)).toEqual([])
+  } finally {
+    promoted.whatsapp_phone_number = number
+  }
+})
 it('checks the new Sales objective without creating any object', async () => {
   const result = await checkCandidate(source.id)
   expect(result.compatible).toBe(true)
@@ -97,6 +115,8 @@ it('creates and verifies all layers paused, then makes repeat prepare idempotent
   expect(state.campaign.objective).toBe('OUTCOME_SALES')
   expect(state.campaign.lifetime_budget).toBe(28000)
   expect(state.set.optimization_goal).toBe('MESSAGING_PURCHASE_CONVERSION')
+  expect(state.set.destination_type).toBe('WHATSAPP')
+  expect(state.ads[0].creative).toMatchObject({ effective_object_story_id: '308584892331429_12345', call_to_action_type: 'WHATSAPP_MESSAGE' })
   expect([state.campaign.status, state.set.status, state.ads[0].status]).toEqual(['PAUSED', 'PAUSED', 'PAUSED'])
   const before = state.requests.length
   await prepareTest(input, 'test-user')
