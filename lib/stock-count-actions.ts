@@ -116,8 +116,9 @@ export async function saveCountItem(input: {
    * quantities have already been written to stock.
    */
   allowSubmitted?: boolean
-  /** An extra shelf can only extend the exact draft total the counter saw. */
+  /** Both edit modes require the exact draft line the counter opened. */
   addTo?: { id: string; countedQty: number }
+  replace?: { id: string; countedQty: number }
 }): Promise<ActionResult<{ id: string; product_id: string; counted_qty: number; system_qty: number; variance: number; is_baseline: boolean; notes: string | null }>> {
   const guard = await requireCounter()
   if (!guard.ok) return { ok: false, error: guard.error }
@@ -170,39 +171,45 @@ export async function saveCountItem(input: {
 
   if (!product) return { ok: false, error: 'Product not found' }
 
-  const line = {
-      count_id: input.countId,
-      product_id: input.productId,
-      counted_qty: qty,
-      system_qty: product.quantity || 0,
-      // Baseline means "there is no figure to compare against", which is only
-      // true when stock is genuinely 0/null. A product carrying book stock that
-      // was never formally counted (quantity > 0, last_counted_at null) still
-      // has a real figure to reconcile against, so flagging it as a baseline
-      // would silently swallow a genuine shortfall.
-      is_baseline: !product.last_counted_at && !product.quantity,
-      notes: input.notes || null,
-    }
-  const table = adminDb.from('stock_count_items')
-  // An addition already includes the previous count in qty. Never replay it
-  // over a newer draft value or recreate a line removed on another device.
-  if (input.addTo && (session.status !== 'draft' || !Number.isInteger(input.addTo.countedQty)
-      || input.addTo.countedQty < 0 || !input.addTo.id || qty <= input.addTo.countedQty)) {
+  const previous = input.addTo ?? input.replace
+  if (previous && (session.status !== 'draft' || (input.addTo && input.replace) ||
+      !previous.id || !Number.isInteger(previous.countedQty) || previous.countedQty < 0)) {
+    return { ok: false, error: 'Refresh and open the draft line again before changing it.' }
+  }
+  if (input.addTo && qty <= input.addTo.countedQty) {
     return { ok: false, error: 'Enter a positive quantity for the extra shelf.' }
   }
-  const query = input.addTo
-    ? table.update(line).eq('id', input.addTo.id).eq('count_id', input.countId)
-        .eq('product_id', input.productId).eq('counted_qty', input.addTo.countedQty)
-    : table.upsert(line, { onConflict: 'count_id,product_id' })
+
+  const table = adminDb.from('stock_count_items')
+  // A first entry (including a matched photo) is insert-only. The unique
+  // session/product key turns a concurrent first save into a visible conflict.
+  // An edit must preserve the original book comparison, timestamp and notes.
+  const query = previous
+    ? table.update({ counted_qty: qty }).eq('id', previous.id).eq('count_id', input.countId)
+        .eq('product_id', input.productId).eq('counted_qty', previous.countedQty)
+    : table.insert({
+        count_id: input.countId,
+        product_id: input.productId,
+        counted_qty: qty,
+        system_qty: product.quantity ?? 0,
+        // A verified zero or existing book stock is a real comparison.
+        is_baseline: !product.last_counted_at && !product.quantity,
+        notes: input.notes || null,
+      })
   const { data: saved, error } = await query
     .select('id,product_id,counted_qty,system_qty,is_baseline,variance,notes').maybeSingle()
 
+  if (error?.code === '23505') {
+    return { ok: false, error: session.status === 'draft'
+      ? 'This product is already counted. Refresh and open its draft line to add a shelf or replace the total.'
+      : 'This product is already counted. Check the existing total against the photo before approving.' }
+  }
   if (error) {
     console.log('[v0] saveCountItem failed:', error.message)
     return { ok: false, error: 'Could not save this count' }
   }
 
-  if (!saved) return { ok: false, error: 'This count changed. Refresh and check the draft before adding stock.' }
+  if (!saved) return { ok: false, error: 'This draft line changed or was removed. Refresh and reopen the product to check its total.' }
   revalidatePath('/dashboard/storekeeper/stock-count')
   return { ok: true, data: saved }
 }
@@ -250,7 +257,7 @@ export async function createCapture(input: {
   const guard = await requireCounter()
   if (!guard.ok) return { ok: false, error: guard.error }
 
-  const qty = Number(input.countedQty)
+  const qty = input.countedQty
   if (!Number.isInteger(qty) || qty < 0) {
     return { ok: false, error: 'Counted quantity must be a whole number of 0 or more' }
   }
@@ -342,7 +349,7 @@ export async function confirmCaptureMatch(input: {
     // has already submitted; without this the photo could never be resolved.
     allowSubmitted: guard.actor.role === 'admin',
   })
-  if (!saved.ok) return saved
+  if (!saved.ok) return { ok: false, error: saved.error + ' The photo remains saved for review.' }
 
   // Record the shelf the agent read off the rack while they were standing there.
   if (capture.shelf_code) {

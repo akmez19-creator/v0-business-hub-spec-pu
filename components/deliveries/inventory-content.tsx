@@ -83,6 +83,10 @@ import { Product, ProductStock } from '@/lib/types'
 import { InventoryImportDialog } from './inventory-import-dialog'
 import { DuplicatesDialog } from './duplicates-dialog'
 import { CombineProductsDialog } from './combine-products-dialog'
+import { quantityPatch, protectQuantity, stockConflict } from '@/lib/inventory/edit-quantity'
+import { shelfStatus } from '@/lib/inventory/shelf-status'
+import { exportBalance, type CountHistory } from '@/lib/inventory/count-history'
+import { InventoryHistory, formatDay, type InventoryRound } from './inventory-history'
 import { setProductShelf } from '@/lib/stock-count-actions'
 import { mediaSrc } from '@/lib/media-url'
 import { ProductPricingFields } from '@/components/products/product-pricing-fields'
@@ -96,7 +100,7 @@ import type { SkuLink, SourcingVariant } from '@/lib/purchase-orders/1688-sourci
 import { InventoryVariantFields, type InventoryVariantDraft } from '@/components/products/inventory-variant-fields'
 
 type ViewMode = 'table' | 'grid'
-type SortKey = 'name' | 'category' | 'quantity' | 'price' | 'initial' | 'actual' | 'shelf'
+type SortKey = 'name' | 'category' | 'quantity' | 'price' | 'initial' | 'countDate' | 'shelf'
 type SortOrder = 'asc' | 'desc'
 
 /** Empty breakdown for products with no PO or delivery history. */
@@ -126,14 +130,21 @@ export function InventoryContent({
   products: initialProducts,
   stock = {},
   unresolvedDeliveries = 0,
+  history, round, day, summaryAvailable,
 }: {
   products: Product[]
   stock?: Record<string, ProductStock>
   unresolvedDeliveries?: number
+  history: CountHistory | null
+  round: InventoryRound | null
+  day: string
+  summaryAvailable: boolean
 }) {
   const [products, setProducts] = useState(initialProducts)
   useEffect(() => { setProducts(initialProducts) }, [initialProducts])
   const [search, setSearch] = useState('')
+  const [historyId, setHistoryId] = useState<string | null>(null)
+  const selected = historyId ? products.find(p => p.id === historyId) : null
   const [editProduct, setEditProduct] = useState<Product | null>(null)
   const [addOpen, setAddOpen] = useState(false)
   const [viewMode, setViewMode] = useState<ViewMode>('table')
@@ -195,15 +206,18 @@ export function InventoryContent({
               'Item': p.name,
               'Zone': p.shelf_code || '',
               'Variant': `${v.attribute_name}: ${v.attribute_value}`,
-              'In Store': v.quantity || 0,
+              'In Store': v.quantity ?? '',
               // Stock breakdown is tracked per product, not per variant. Left
               // blank on variant rows so summing the column in Excel cannot
               // multiply one product's stock by its variant count.
-              'Initial Stock': '',
+              'Import PO quantity': '',
               'Order Date': '',
-              'In China': '',
-              'Undelivered': '',
-              'Actual Stock': '',
+              'Incoming imports': '',
+              'Open order units': '',
+              'Last approved quantity': '',
+              'Count date': '',
+              'Approval date': '',
+              'Stock Counted': 'See product history',
               'PRICE UNIT': v.price_override || p.price || 0,
               ...bundleCols(p),
               'B1G1': p.is_b1g1 ? 'Yes' : '',
@@ -220,15 +234,11 @@ export function InventoryContent({
             'Item': p.name,
             'Zone': p.shelf_code || '',
             'Variant': '',
-            'In Store': p.quantity || 0,
-            'Initial Stock': st.initialQty,
+            ...exportBalance(p, history?.[p.id]?.[0]),
+            'Import PO quantity': summaryAvailable ? st.initialQty : '',
             'Order Date': st.latestOrderDate || '',
-            'In China': st.chinaQty,
-            'Undelivered': st.undeliveredQty,
-            // Blank rather than 0 when on-hand was never counted, so the export
-            // cannot be read as "this product has no stock".
-            'Actual Stock': isUncounted(p) ? '' : actualStock(p, st),
-            'Stock Counted': isUncounted(p) ? 'No' : 'Yes',
+            'Incoming imports': summaryAvailable ? st.chinaQty : '',
+            'Open order units': summaryAvailable ? st.undeliveredQty : '',
             'PRICE UNIT': p.price || 0,
             ...bundleCols(p),
             'B1G1': p.is_b1g1 ? 'Yes' : '',
@@ -421,10 +431,8 @@ export function InventoryContent({
   const stats = useMemo(() => {
     const total = products.length
     const active = products.filter(p => p.is_active).length
-    // Low stock: has quantity between 1-5
-    const lowStock = products.filter(p => (p.quantity ?? 0) > 0 && (p.quantity ?? 0) <= 5).length
-    // To count: quantity is 0, null, or undefined (needs manual counting)
-    const toCount = products.filter(p => !p.quantity || p.quantity === 0).length
+    const lowStock = products.filter(p => shelfStatus(p).kind === 'low').length
+    const toCount = products.filter(p => !p.last_counted_at).length
     const withImages = products.filter(p => p.image_url).length
     return { total, active, lowStock, toCount, withImages }
   }, [products])
@@ -478,9 +486,9 @@ export function InventoryContent({
           aVal = (stock[a.id] ?? NO_STOCK).initialQty
           bVal = (stock[b.id] ?? NO_STOCK).initialQty
           break
-        case 'actual':
-          aVal = actualStock(a, stock[a.id])
-          bVal = actualStock(b, stock[b.id])
+        case 'countDate':
+          aVal = history?.[a.id]?.[0]?.day || ''
+          bVal = history?.[b.id]?.[0]?.day || ''
           break
         case 'shelf':
           aVal = shelfSortKey(a.shelf_code)
@@ -494,7 +502,7 @@ export function InventoryContent({
     })
 
     return result
-  }, [products, search, categoryFilter, sortKey, sortOrder, stock])
+  }, [products, search, categoryFilter, sortKey, sortOrder, stock, history])
 
   function toggleSort(key: SortKey) {
     if (sortKey === key) {
@@ -510,9 +518,9 @@ export function InventoryContent({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-foreground">Products</h1>
+          <h1 className="text-2xl font-bold text-foreground">Stock on Hand</h1>
           <p className="text-sm text-muted-foreground">
-            Manage your product catalog, pricing tiers, and stock
+            Recorded quantities in Mauritius. Open History to check earlier counts, today’s handovers and supplier records.
           </p>
         </div>
 <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -561,7 +569,7 @@ export function InventoryContent({
               </DialogFooter>
             </DialogContent>
           </Dialog>
-          <InventoryImportDialog onSuccess={() => router.refresh()} />
+          <InventoryImportDialog products={products} onSuccess={() => router.refresh()} />
           <DuplicatesDialog open={duplicatesOpen} onOpenChange={setDuplicatesOpen} onMerged={() => router.refresh()} />
           <CombineProductsDialog
             open={combineOpen}
@@ -632,7 +640,7 @@ export function InventoryContent({
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground">{stats.toCount}</p>
-              <p className="text-xs text-muted-foreground">To Count</p>
+              <p className="text-xs text-muted-foreground">No approved count</p>
             </div>
           </div>
         </div>
@@ -917,6 +925,11 @@ export function InventoryContent({
         )
       })()}
 
+      <div className="space-y-1 text-sm text-muted-foreground">
+        <p>Incoming imports and open orders are shown separately. Neither increases shelf stock.</p>
+        {!summaryAvailable && <p role="alert">Purchase and order totals are unavailable. Refresh to try again.</p>}
+        {!history && <p role="alert">Approved counts are unavailable. Refresh to try again.</p>}
+      </div>
       {/* Results count */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
         <span>Showing {filtered.length} of {products.length} products</span>
@@ -925,7 +938,7 @@ export function InventoryContent({
         {unresolvedDeliveries > 0 && (
           <span className="flex items-center gap-1.5 text-xs text-amber-600">
             <AlertTriangle className="w-3.5 h-3.5" />
-            {unresolvedDeliveries.toLocaleString()} undelivered rows not matched to a product
+            {unresolvedDeliveries.toLocaleString()} open order rows not matched to a product
           </span>
         )}
       </div>
@@ -983,31 +996,25 @@ export function InventoryContent({
                       onClick={() => toggleSort('initial')}
                       className="flex items-center gap-1 hover:text-foreground transition-colors mx-auto"
                     >
-                      Initial
+                      Import POs
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </TableHead>
-                  {/* Actual Stock group: the three components, then the total.
-                      'In Store' IS the old Qty column - same products.quantity,
-                      renamed to say what it actually measures. */}
                   <TableHead className="text-center border-l border-border/50">
                     <button
                       onClick={() => toggleSort('quantity')}
                       className="flex items-center gap-1 hover:text-foreground transition-colors mx-auto"
                     >
-                      In Store
+                      In store
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </TableHead>
-                  <TableHead className="text-center text-xs">In China</TableHead>
-                  <TableHead className="text-center text-xs">Undelivered</TableHead>
+                  <TableHead className="text-center text-xs" title="Ordered or in transit">Incoming</TableHead>
+                  <TableHead className="text-center text-xs" title="Pending and assigned units across all dates">Open orders</TableHead>
                   <TableHead className="text-center border-r border-border/50">
-                    <button
-                      onClick={() => toggleSort('actual')}
-                      className="flex items-center gap-1 hover:text-foreground transition-colors mx-auto font-semibold"
-                    >
-                      Actual
-                      <ArrowUpDown className="w-3 h-3" />
+                    <button type="button" onClick={() => toggleSort('countDate')}
+                      className="flex items-center gap-1 hover:text-foreground transition-colors mx-auto">
+                      Last count <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </TableHead>
                   <TableHead className="text-right">
@@ -1142,10 +1149,12 @@ export function InventoryContent({
                     </TableCell>
                     {(() => {
                       const st = stock[product.id] ?? NO_STOCK
+                      const last = history?.[product.id]?.[0]
+                      const differs = last && !product.has_variants && last.quantity !== product.quantity
                       return (
                         <>
                           <TableCell className="text-center border-l border-border/50">
-                            {st.initialQty > 0 ? (
+                            {summaryAvailable && st.initialQty > 0 ? (
                               <div className="flex flex-col items-center leading-tight">
                                 <span className="text-sm font-medium text-foreground">
                                   {st.initialQty.toLocaleString()}
@@ -1175,52 +1184,22 @@ export function InventoryContent({
                             )}
                           </TableCell>
                           <TableCell className="text-center border-l border-border/50">
-                            <QuantityBadge quantity={product.quantity} hasVariants={product.has_variants} />
+                            <QuantityBadge product={product} />
+                            {differs && <div className="text-xs text-amber-700 dark:text-amber-300">Changed since count</div>}
                           </TableCell>
                           <TableCell className="text-center">
-                            <StockPart value={st.chinaQty} className="text-sky-500" />
+                            <StockPart value={st.chinaQty} className="text-sky-600" />
                           </TableCell>
                           <TableCell className="text-center">
-                            <StockPart value={st.undeliveredQty} className="text-amber-500" />
+                            <StockPart value={st.undeliveredQty} className="text-amber-600" />
                           </TableCell>
                           <TableCell className="text-center border-r border-border/50">
-                            {(() => {
-                              const total = actualStock(product, st)
-                              // Uncounted on-hand: show what we do know, but never
-                              // present it as a settled total.
-                              if (isUncounted(product)) {
-                                return (
-                                  <div className="flex flex-col items-center leading-tight">
-                                    <span className="text-sm font-semibold text-muted-foreground">
-                                      {total > 0 ? `${total.toLocaleString()}+` : '?'}
-                                    </span>
-                                    <span className="text-[10px] text-muted-foreground/60">uncounted</span>
-                                  </div>
-                                )
-                              }
-                              return (
-                                <span className="inline-flex items-center gap-1">
-                                  <span className="text-sm font-semibold text-foreground">
-                                    {total.toLocaleString()}
-                                  </span>
-                                  {/* Only VERIFIED products are marked. Flagging the ~330
-                                      unverified ones instead would put a badge on nearly
-                                      every row and carry no signal. */}
-                                  {product.last_counted_at && (
-                                    <span
-                                      title={`In-store figure physically counted on ${new Date(
-                                        product.last_counted_at,
-                                      ).toLocaleDateString()}`}
-                                      className="h-1.5 w-1.5 rounded-full bg-emerald-500"
-                                    >
-                                      <span className="sr-only">
-                                        In-store figure physically verified
-                                      </span>
-                                    </span>
-                                  )}
-                                </span>
-                              )
-                            })()}
+                            <button type="button" className="rounded px-2 py-1 text-xs hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                              aria-label={'Stock history for ' + product.name}
+                              onClick={e => { e.stopPropagation(); setHistoryId(product.id) }}>
+                              <span className="block tabular-nums">{last ? last.quantity + ' · ' + formatDay(last.day) : history ? 'No count' : 'Unavailable'}</span>
+                              <span className="text-primary underline underline-offset-2">History</span>
+                            </button>
                           </TableCell>
                         </>
                       )
@@ -1311,7 +1290,7 @@ export function InventoryContent({
                 )}
                 {/* Stock badge */}
                 <div className="absolute top-2 left-2">
-                  <QuantityBadge quantity={product.quantity} hasVariants={product.has_variants} />
+                  <QuantityBadge product={product} />
                 </div>
                 {!product.is_active && (
                   <Badge variant="destructive" className="absolute top-2 right-2">Inactive</Badge>
@@ -1324,6 +1303,9 @@ export function InventoryContent({
                 {product.category && (
                   <Badge variant="outline" className="text-xs bg-transparent">{product.category}</Badge>
                 )}
+                <button type="button" className="text-xs font-medium text-primary underline underline-offset-2"
+                  aria-label={'Stock history for ' + product.name}
+                  onClick={e => { e.stopPropagation(); setHistoryId(product.id) }}>Stock history</button>
                 {/* Pricing */}
                 <div className="text-xs pt-1 border-t border-border space-y-1">
                   <div className="flex justify-between">
@@ -1351,6 +1333,10 @@ export function InventoryContent({
         </div>
       )}
 
+      {selected && <InventoryHistory key={selected.id} product={selected}
+        history={history ? history[selected.id] ?? [] : null}
+        stock={summaryAvailable ? stock[selected.id] ?? NO_STOCK : null}
+        day={day} round={round} onClose={() => setHistoryId(null)} />}
       {/* Edit Dialog */}
       {editProduct && (
         <Dialog open={!!editProduct} onOpenChange={(open) => { if (!open) setEditProduct(null) }}>
@@ -1376,69 +1362,21 @@ export function InventoryContent({
   )
 }
 
-/**
- * Actual Stock = in store + in China + undelivered.
- *
- * `products.quantity` is the counted Mauritius on-hand and is the ONLY source
- * for the in-store part. PO status 'Received' describes that same physical
- * stock (327 of 378 POs are Received), so it is excluded from chinaQty rather
- * than added in - otherwise received goods would be counted twice.
- * Undelivered is included as committed stock but never subtracted.
- */
-function actualStock(product: Product, s: ProductStock | undefined): number {
-  const st = s ?? NO_STOCK
-  return (product.quantity || 0) + st.chinaQty + st.undeliveredQty
-}
-
-/**
- * True when on-hand has never been counted, so Actual Stock is only partial.
- *
- * 330 of the 344 products with purchase history are uncounted, spanning ~112k
- * ordered units. Rendering those as a confident "0" would read as "no stock"
- * when it really means "not counted yet", so the Actual column marks them
- * instead of stating a number it cannot support.
- */
-function isUncounted(product: Product): boolean {
-  return !product.has_variants && !product.quantity
-}
-
 /** Muted dash for a genuinely zero component, so real zeros read as zero. */
 function StockPart({ value, className }: { value: number; className: string }) {
   if (!value) return <span className="text-xs text-muted-foreground/40">—</span>
   return <span className={`text-xs font-medium ${className}`}>{value.toLocaleString()}</span>
 }
 
-function QuantityBadge({ quantity, hasVariants }: { quantity: number | null | undefined, hasVariants?: boolean }) {
-  // Product has variants - show "Variants" badge
-  if (hasVariants) {
-    return (
-      <Badge className="bg-violet-500/10 text-violet-600 hover:bg-violet-500/20 border-0">
-        Variants
-      </Badge>
-    )
-  }
-  // No quantity set or zero - needs manual counting
-  if (quantity === null || quantity === undefined || quantity === 0) {
-    return (
-      <Badge className="bg-blue-500/10 text-blue-600 hover:bg-blue-500/20 border-0">
-        To Count
-      </Badge>
-    )
-  }
-  // Low stock (1-5)
-  if (quantity <= 5) {
-    return (
-      <Badge className="bg-amber-500/10 text-amber-600 hover:bg-amber-500/20 border-0">
-        Low: {quantity}
-      </Badge>
-    )
-  }
-  // In stock
-  return (
-    <Badge className="bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 border-0">
-      {quantity}
-    </Badge>
-  )
+function QuantityBadge({ product }: { product: Product }) {
+  const { kind, label, quantity, countDate } = shelfStatus(product)
+  const tone = kind === 'variants' ? 'bg-violet-500/10 text-violet-700 dark:text-violet-300'
+    : kind === 'low' || kind === 'zero' ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+    : kind === 'uncounted' ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300'
+    : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+  return <Badge variant="outline" className={'border-0 tabular-nums ' + tone}>
+    {quantity == null ? label : (kind === 'low' ? 'Low · ' : '') + quantity.toLocaleString() + (countDate ? '' : ' · unverified')}
+  </Badge>
 }
 
 function ProductForm({
@@ -1462,7 +1400,7 @@ function ProductForm({
   const [description, setDescription] = useState(product?.description || '')
   const [isActive, setIsActive] = useState(product?.is_active ?? true)
   const [imageUrl, setImageUrl] = useState(product?.image_url || '')
-  const [quantity, setQuantity] = useState(product?.quantity?.toString() || '0')
+  const [quantity, setQuantity] = useState(product ? product.quantity?.toString() ?? '' : '0')
   const [remarks, setRemarks] = useState(product?.remarks || '')
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -1477,6 +1415,7 @@ function ProductForm({
   const [existingHasVariants, setHasVariants] = useState(product?.has_variants ?? false)
   const hasVariants = product ? existingHasVariants : newVariants.enabled
   const [variantDraft, setVariants] = useState<InventoryVariantDraft[] | null>(null)
+  const variantBaseline = useRef<SourcingVariant[] | null>(null)
   // Fetch existing variants when editing
   const { data: variantData, isLoading: loadingVariants, error: variantsError } = useSWR(product?.id ? ['inventory-variant-evidence', product.id] : null, async () => {
     const supabase = createClient()
@@ -1572,6 +1511,14 @@ function ProductForm({
         return
       }
       const supabase = createClient()
+      // A price, photo or variant edit must never rewrite the shelf count.
+      const stockPatch = quantityPatch(product.quantity, hasVariants ? undefined : quantity)
+      const variantChanges = hasVariants && variantDraft ? variantDraft.filter(v => !v.toDelete).map(v => {
+        const original = v.id && !v.isNew ? variantBaseline.current?.find(row => row.id === v.id) : undefined
+        if (v.id && !v.isNew && !original) throw new Error(stockConflict)
+        const patch = quantityPatch(original?.quantity ?? null, v.quantity)
+        return { v, original, patch }
+      }) : []
       const payload = {
         name: name.trim(),
         sku: sku.trim() || null,
@@ -1580,22 +1527,20 @@ function ProductForm({
         description: description.trim() || null,
         is_active: isActive,
         image_url: imageUrl || null,
-        quantity: hasVariants ? 0 : (parseInt(quantity) || 0), // If has variants, main quantity is 0
+        ...stockPatch,
         remarks: remarks.trim() || null,
         has_variants: hasVariants,
         updated_at: new Date().toISOString(),
       }
 
-      const { data: savedProduct, error: saveError } = await supabase
-        .from('products')
-        .update(payload)
-        .eq('id', product.id)
-        .select()
-        .single()
+      const update = supabase.from('products').update(payload).eq('id', product.id)
+      const { data: savedRows, error: saveError } = await protectQuantity(update, product, stockPatch).select()
       if (saveError) throw saveError
+      if (savedRows?.length !== 1) throw new Error(stockConflict)
+      const savedProduct = savedRows[0]
       
       // Save variants if has_variants is enabled
-      if (hasVariants && savedProduct) {
+      if (hasVariants && variantDraft) {
         // Delete variants marked for deletion
         const toDelete = variants.filter(v => v.toDelete && v.id)
         for (const v of toDelete) {
@@ -1604,13 +1549,12 @@ function ProductForm({
         }
         
         // Upsert remaining variants
-        const toSave = variants.filter(v => !v.toDelete)
-        for (const v of toSave) {
+        for (const { v, original, patch } of variantChanges) {
           const variantPayload = {
             product_id: savedProduct.id,
             attribute_name: v.attribute_name.trim(),
             attribute_value: v.attribute_value.trim(),
-            quantity: v.quantity || 0,
+            ...patch,
             price_override: v.price_override,
             sku: v.sku?.trim() || null,
             updated_at: new Date().toISOString(),
@@ -1618,10 +1562,17 @@ function ProductForm({
           
           // Photos may have been adopted by a sourcing confirmation since this form opened.
           // Existing variant updates deliberately omit image_url and is_active.
-          const { error } = v.id && !v.isNew
-            ? await supabase.from('product_variants').update(variantPayload).eq('id', v.id).eq('product_id', savedProduct.id)
-            : await supabase.from('product_variants').insert({ ...variantPayload, image_url: v.image_url ?? null })
-          if (error) throw error
+          if (original) {
+            const variantUpdate = supabase.from('product_variants').update(variantPayload).eq('id', original.id).eq('product_id', savedProduct.id)
+            const { data, error } = await protectQuantity(variantUpdate, original, patch, 'variant').select('id')
+            if (error) throw error
+            if (data?.length !== 1) throw new Error('The product was saved, but this variant was not. ' + stockConflict)
+          } else {
+            const { error } = await supabase.from('product_variants').insert({
+              ...variantPayload, quantity: patch.quantity ?? 0, image_url: v.image_url ?? null,
+            })
+            if (error) throw error
+          }
         }
       } else if (!hasVariants && product?.has_variants) {
         // If variants were disabled, delete all variants
@@ -1810,18 +1761,22 @@ function ProductForm({
           showStock
         />}
 
-        {/* Quantity is held on the variants when the product has them. */}
+        {/* Variant quantities and an approved product-wide count are separate. */}
         {!hasVariants && (
           <div className="flex flex-col gap-2">
             <Label htmlFor="product-quantity">Quantity</Label>
             <Input
               id="product-quantity"
               type="number"
+              step={1}
               value={quantity}
               onChange={(e) => setQuantity(e.target.value)}
-              placeholder="0"
+              placeholder={product ? 'Keep current quantity' : '0'}
               disabled={saving}
             />
+            {product && <p className="text-xs text-muted-foreground">
+              Leave blank to keep current stock. Enter 0 to clear it. Manual changes keep the previous count date and do not approve a new count.
+            </p>}
           </div>
         )}
 
@@ -1837,7 +1792,11 @@ function ProductForm({
         {product && hasVariants && <InventoryVariantFields
           variants={variants}
           links={sourcingLinks}
-          onChange={setVariants}
+          onChange={next => {
+            // A later SWR refresh must not move the baseline under an open draft.
+            variantBaseline.current ??= variantData?.variants ?? []
+            setVariants(next)
+          }}
           disabled={saving}
           loading={loadingVariants}
           error={variantsError ? 'Variant evidence could not be loaded. Reopen the product before saving.' : null}

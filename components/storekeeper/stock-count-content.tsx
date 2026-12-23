@@ -121,7 +121,9 @@ export function StockCountContent({
   const [activeProduct, setActiveProduct] = useState<CountProduct | null>(null)
   const [qtyInput, setQtyInput] = useState('')
   const [adding, setAdding] = useState(false)
-  const existingLine = activeProduct && items.find(i => i.product_id === activeProduct.id)
+  // Freeze what the counter opened. A refresh during editing must never
+  // silently adopt a different line or a new total as the basis for this edit.
+  const [existingLine, setExistingLine] = useState<CountItem | undefined>()
   const totalInput = shelfTotal(qtyInput, adding && existingLine ? existingLine.counted_qty : undefined)
   // Refreshes after a photo match also change the priority list and draft totals.
   useEffect(() => {
@@ -178,6 +180,7 @@ export function StockCountContent({
   function openProduct(p: CountProduct) {
     if (savingId) return
     const existing = items.find((i) => i.product_id === p.id)
+    setExistingLine(existing)
     setAdding(false)
     setActiveProduct(p)
     setQtyInput(existing ? String(existing.counted_qty) : '')
@@ -232,16 +235,19 @@ export function StockCountContent({
       setCountId(id)
     }
 
+    const previous = existingLine ? { id: existingLine.id, countedQty: existingLine.counted_qty } : undefined
     const res = await saveCountItem({
       countId: id,
       productId: activeProduct.id,
       countedQty: qty,
-      addTo: adding && existingLine ? { id: existingLine.id, countedQty: existingLine.counted_qty } : undefined,
+      addTo: adding ? previous : undefined,
+      replace: adding ? undefined : previous,
     })
 
     if (!res.ok) {
       setError(res.error)
       setSavingId(null)
+      startTransition(() => router.refresh())
       return
     }
 
@@ -729,7 +735,7 @@ export function StockCountContent({
               ) : (
                 <Check className="h-4 w-4" />
               )}
-              {adding ? 'Add to draft total' : 'Save count'}
+              {adding ? 'Add to draft total' : existingLine ? 'Replace draft total' : 'Save count'}
             </button>
           </div>
         </div>

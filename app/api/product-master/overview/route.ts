@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server'
 import { readCampaignLinks } from '@/lib/ads/campaign-links'
+import { overviewPeriod, purchaseSummary } from '@/lib/product-master/overview'
+import { fetchAll } from '@/lib/supabase/fetch-all'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 
 // Product Master overview: one call returning the canonical product list
 // enriched with merged intelligence - open POs, active ads (from the ads
-// cache), and client demand (deliveries per day / per week) matched via
+// cache), and order rows created today and over seven days matched via
 // product_id, validated aliases, or exact name.
 
 const norm = (s: string) => s.trim().toLowerCase()
@@ -18,35 +20,34 @@ export async function GET() {
     if (!user) return NextResponse.json({ success: false, error: 'Not authenticated' }, { status: 401 })
 
     const admin = createAdminClient()
-    const since = new Date()
-    since.setDate(since.getDate() - 7)
-    const todayStart = new Date()
-    todayStart.setHours(0, 0, 0, 0)
+    const { since, todayStart, until } = overviewPeriod(new Date())
 
-    const [{ data: products }, { data: aliases }, { data: pos }, links, { data: cache }, { data: deliveries }, { data: postRows }] =
+    const [products, aliases, pos, links, { data: cache }, deliveries, postRows] =
       await Promise.all([
         // promo_price rides along so Reels Studio can prefill the "was / now"
         // tag straight from Product Master. is_b1g1 and bundle_prices come too:
         // in practice almost no product carries a promo price, so these offers
         // are what the promo tag actually has to work with.
-        admin
+        fetchAll((from, to) => admin
           .from('products')
           .select(
-            'id, name, sku, category, price, promo_price, quantity, image_url, is_active, sold_out, is_b1g1, bundle_prices',
+            'id, name, sku, category, price, promo_price, quantity, last_counted_at, has_variants, image_url, is_active, sold_out, is_b1g1, bundle_prices',
           )
-          .order('name'),
-        admin.from('product_aliases').select('alias_name, product_id'),
-        admin
+          .order('name').order('id').range(from, to)),
+        fetchAll((from, to) => admin.from('product_aliases').select('alias_name, product_id').order('id').range(from, to)),
+        fetchAll((from, to) => admin
           .from('purchase_orders')
           .select('id, product_id, product_name, status, qty, unit_price, supplier_name, tracking_number, created_at')
-          .not('status', 'in', '("received","cancelled")'),
+          .not('status', 'ilike', 'received').not('status', 'ilike', 'cancelled').not('status', 'ilike', 'pending')
+          .order('created_at', { ascending: false }).order('id').range(from, to)),
         readCampaignLinks(admin),
         admin.from('ads_cache').select('campaigns').eq('cache_key', 'today_spend').single(),
-        admin
+        fetchAll((from, to) => admin
           .from('deliveries')
           .select('product_id, products, created_at')
-          .gte('created_at', since.toISOString()),
-        admin.from('product_posts').select('product_id'),
+          .gte('created_at', since).lte('created_at', until)
+          .order('created_at').order('id').range(from, to)),
+        fetchAll((from, to) => admin.from('product_posts').select('product_id').order('id').range(from, to)),
       ])
 
     // ---- Post library count per product ----
@@ -84,19 +85,19 @@ export async function GET() {
       adsByProduct.set(link.product_id, entry)
     }
 
-    // ---- Clients per day / per week ----
-    const clientsToday = new Map<string, number>()
-    const clientsWeek = new Map<string, number>()
-    for (const d of deliveries || []) {
+    // Count order rows, including multiple rows for the same customer.
+    const rowsToday = new Map<string, number>()
+    const rowsWeek = new Map<string, number>()
+    for (const d of deliveries) {
       const pid = resolveProduct(d.product_id, d.products)
       if (!pid) continue
-      clientsWeek.set(pid, (clientsWeek.get(pid) || 0) + 1)
-      if (new Date(d.created_at) >= todayStart) clientsToday.set(pid, (clientsToday.get(pid) || 0) + 1)
+      rowsWeek.set(pid, (rowsWeek.get(pid) || 0) + 1)
+      if (Date.parse(d.created_at) >= todayStart) rowsToday.set(pid, (rowsToday.get(pid) || 0) + 1)
     }
 
     // ---- Open POs per product ----
-    const posByProduct = new Map<string, any[]>()
-    for (const po of pos || []) {
+    const posByProduct = new Map<string, typeof pos>()
+    for (const po of pos) {
       const pid = resolveProduct(po.product_id, po.product_name)
       if (!pid) continue
       const list = posByProduct.get(pid) || []
@@ -121,12 +122,11 @@ export async function GET() {
         soldOut: p.sold_out === true,
         activeCampaigns: ads?.campaigns ?? 0,
         activeAds: ads?.ads ?? 0,
-        clientsPerDay: clientsToday.get(p.id) ?? 0,
-        clientsPerWeek: clientsWeek.get(p.id) ?? 0,
-        openPOs: productPos.length,
-        openPOQty: productPos.reduce((s, po) => s + (po.qty || 0), 0),
+        // Preserve response keys used by existing clients.
+        clientsPerDay: rowsToday.get(p.id) ?? 0,
+        clientsPerWeek: rowsWeek.get(p.id) ?? 0,
+        ...purchaseSummary(productPos),
         postsCount: postsByProduct.get(p.id) ?? 0,
-        pos: productPos,
         aliases: aliasesByProduct.get(p.id) ?? [],
       }
     })
