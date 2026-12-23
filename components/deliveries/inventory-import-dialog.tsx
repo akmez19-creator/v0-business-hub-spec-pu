@@ -15,8 +15,13 @@ import {
 import { Upload, FileSpreadsheet, AlertCircle, CheckCircle2, Package } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import * as XLSX from 'xlsx'
+import { importProductFields, importQuantity, parseVariantLabel, protectQuantity, quantityPatch, stockConflict, variantKey, type InventoryStock } from '@/lib/inventory/edit-quantity'
+
+type ImportProduct = InventoryStock & { id: string; name: string; has_variants?: boolean | null }
+type ImportVariant = { id: string; attribute_name: string; attribute_value: string; quantity: number | null }
 
 interface InventoryImportDialogProps {
+  products?: ImportProduct[]
   onSuccess: () => void
 }
 
@@ -101,7 +106,9 @@ function bundleFieldFor(header: string): `bundle_${number}` | null {
   return Number.isFinite(n) && n >= 2 ? (`bundle_${n}` as const) : null
 }
 
-export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps) {
+export function InventoryImportDialog({ onSuccess, products = [] }: InventoryImportDialogProps) {
+  const [allowExisting, setAllowExisting] = useState(false)
+  const [beforeImport, setBeforeImport] = useState<ImportProduct[]>([])
   const [open, setOpen] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [isLoading, setIsLoading] = useState(false)
@@ -112,6 +119,8 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
     totalRows?: number
     insertedRows?: number
     updatedRows?: number
+    protectedStock?: string[]
+    skippedProducts?: string[]
     error?: string
   } | null>(null)
   const [isDragging, setIsDragging] = useState(false)
@@ -155,9 +164,11 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
                 const strValue = String(value).trim()
                 if (strValue) {
                   if (['quantity'].includes(mappedField)) {
-                    const numVal = parseInt(strValue)
-                    if (!isNaN(numVal)) {
-                      product.quantity = numVal
+                    try {
+                      product.quantity = quantityPatch(null, strValue).quantity
+                    } catch {
+                      const rowNumber = typeof row.__rowNum__ === 'number' ? row.__rowNum__ + 1 : products.length + 2
+                      throw new Error('Invalid stock quantity “' + strValue + '” on spreadsheet row ' + rowNumber + '. Use a whole number of zero or more.')
                     }
                     // Bundle prices are money and MUST be parsed as numbers.
                     // They previously fell through to the string branch below,
@@ -196,37 +207,50 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
   const handleDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault()
     setIsDragging(false)
+    if (isLoading) return
     const droppedFile = e.dataTransfer.files[0]
     if (droppedFile && (droppedFile.name.endsWith('.csv') || droppedFile.name.endsWith('.xlsx') || droppedFile.name.endsWith('.xls'))) {
+      setBeforeImport(products)
+      setAllowExisting(false)
+      setTotalCount(0)
+      setPreviewData([])
       setFile(droppedFile)
       setResult(null)
       
       // Parse and preview
       try {
         const products = await parseExcelFile(droppedFile)
+        if (!products.length) throw new Error('No products found. Check the Item or Product column.')
         setTotalCount(products.length)
         setPreviewData(products.slice(0, 5))
-      } catch {
+      } catch (error) {
         setPreviewData([])
         setTotalCount(0)
+        setResult({ success: false, error: (error as Error).message })
       }
     }
-  }, [])
+  }, [products, isLoading])
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0]
     if (selectedFile) {
+      setBeforeImport(products)
+      setAllowExisting(false)
+      setTotalCount(0)
+      setPreviewData([])
       setFile(selectedFile)
       setResult(null)
       
       // Parse and preview
       try {
         const products = await parseExcelFile(selectedFile)
+        if (!products.length) throw new Error('No products found. Check the Item or Product column.')
         setTotalCount(products.length)
         setPreviewData(products.slice(0, 5))
-      } catch {
+      } catch (error) {
         setPreviewData([])
         setTotalCount(0)
+        setResult({ success: false, error: (error as Error).message })
       }
     }
   }
@@ -252,9 +276,11 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
       const supabase = createClient()
       let insertedCount = 0
       let updatedCount = 0
+      const protectedStock: string[] = []
+      const skippedProducts: string[] = []
 
       // Group products by name to handle variants
-      const productGroups: Record<string, ParsedProduct[]> = {}
+      const productGroups: Record<string, ParsedProduct[]> = Object.create(null)
       for (const product of products) {
         const key = product.name.trim().toLowerCase()
         if (!productGroups[key]) productGroups[key] = []
@@ -262,22 +288,47 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
       }
 
       // Process each product group
-      for (const [, group] of Object.entries(productGroups)) {
+      for (const [key, group] of Object.entries(productGroups)) {
         const firstProduct = group[0]
         const hasVariants = group.some(p => p.variant && p.variant.trim())
-        
-        // Check if product exists by name (case-insensitive)
-        const { data: existingProducts } = await supabase
+        const matches = beforeImport.filter(p => p.name.trim().toLowerCase() === key)
+        const original = matches[0]
+        const { data: existingProducts, error: lookupError } = await supabase
           .from('products')
-          .select('id, has_variants')
-          .eq('name', firstProduct.name.trim())
-        
-        const existing = existingProducts && existingProducts.length > 0 ? existingProducts[0] : null
+          .select('id, name, has_variants, quantity, last_counted_at')
+          .eq('name', original?.name ?? firstProduct.name.trim())
+        if (lookupError) throw lookupError
+        const existing: ImportProduct | undefined = existingProducts?.[0]
+        if (matches.length > 1 || (existingProducts?.length ?? 0) > 1 || (original && existing?.id !== original.id)) {
+          skippedProducts.push(firstProduct.name + ' (name or product ID needs review)')
+          continue
+        }
 
-        // For products with variants, use the first row's price as base, sum quantities come from variants
-        const totalQuantity = hasVariants 
-          ? 0 // Will be tracked in variants
-          : (firstProduct.quantity || 0)
+        if (!hasVariants && new Set(group.map(row => row.quantity)).size > 1) {
+          skippedProducts.push(firstProduct.name + ' (conflicting quantities)')
+          continue
+        }
+        const incoming: (ReturnType<typeof parseVariantLabel> & { row: ParsedProduct })[] = []
+        if (hasVariants) {
+          try {
+            for (const row of group) incoming.push({ row, ...parseVariantLabel(row.variant ?? '') })
+          } catch {
+            skippedProducts.push(firstProduct.name + ' (check the variant type and value on every row)')
+            continue
+          }
+        }
+        const savedVariants: ImportVariant[] = []
+        if (existing && hasVariants) {
+          const { data, error } = await supabase.from('product_variants')
+            .select('id,attribute_name,attribute_value,quantity').eq('product_id', existing.id)
+          if (error) throw error
+          savedVariants.push(...(data ?? []))
+        }
+        const byKey = new Map(savedVariants.map(v => [variantKey(v.attribute_name, v.attribute_value), v]))
+        if (byKey.size !== savedVariants.length || new Set(incoming.map(v => v.key)).size !== incoming.length) {
+          skippedProducts.push(firstProduct.name + ' (duplicate variant)')
+          continue
+        }
 
         // Build bundle prices object from EVERY bundle_N the sheet supplied,
         // so a 5-Pack or 10-Pack column survives the import.
@@ -296,70 +347,72 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
                        firstProduct.is_b1g1 === 'YES' ||
                        firstProduct.is_b1g1 === '1'
 
-        const payload = {
-          name: firstProduct.name,
-          category: firstProduct.category || null,
-          quantity: totalQuantity,
-          price: firstProduct.price || 0,
-          bundle_prices: bundlePrices,
-          is_b1g1: isB1g1,
-          image_url: firstProduct.image_url || null,
-          remarks: firstProduct.remarks || null,
-          has_variants: hasVariants,
-          is_active: true,
-          updated_at: new Date().toISOString(),
-        }
-
         let productId: string
-
+        let changed = false
         if (existing) {
-          // Update existing product
-          const { error } = await supabase
-            .from('products')
-            .update(payload)
-            .eq('id', existing.id)
-          
-          if (!error) updatedCount++
           productId = existing.id
-        } else {
-          // Insert new product
-          const { data: newProduct, error } = await supabase
-            .from('products')
-            .insert(payload)
-            .select('id')
-            .single()
-          
-          if (!error && newProduct) {
-            insertedCount++
-            productId = newProduct.id
-          } else {
-            continue
+          const fields = importProductFields(firstProduct, bundlePrices, isB1g1, hasVariants && !existing.has_variants)
+          const writable = allowExisting && !!original && !existing.last_counted_at
+          const requested = hasVariants ? undefined : firstProduct.quantity
+          const stock = importQuantity(original ?? existing, requested,
+            writable && !existing.has_variants && !original?.has_variants)
+          if (stock.patch.quantity === undefined && requested != null && requested !== existing.quantity) {
+            protectedStock.push(firstProduct.name)
           }
+          if (Object.keys(fields).length || stock.patch.quantity !== undefined) {
+            const update = supabase.from('products')
+              .update({ ...fields, ...stock.patch, updated_at: new Date().toISOString() })
+              .eq('id', existing.id)
+            const { data, error } = await protectQuantity(update, original ?? existing, stock.patch).select('id')
+            if (error) throw error
+            if (data?.length !== 1) {
+              skippedProducts.push(firstProduct.name + ' (stock changed, refresh Inventory)')
+              continue
+            }
+            changed = true
+          }
+        } else {
+          const { data: newProduct, error } = await supabase.from('products').insert({
+            name: firstProduct.name, category: firstProduct.category ?? null,
+            quantity: hasVariants ? 0 : (firstProduct.quantity ?? 0),
+            price: firstProduct.price ?? 0, bundle_prices: bundlePrices, is_b1g1: isB1g1,
+            image_url: firstProduct.image_url ?? null, remarks: firstProduct.remarks ?? null,
+            has_variants: hasVariants, is_active: true, updated_at: new Date().toISOString(),
+          }).select('id').single()
+          if (error) throw error
+          if (!newProduct) throw new Error('Could not add ' + firstProduct.name)
+          insertedCount++
+          productId = newProduct.id
         }
 
-        // Handle variants
-        if (hasVariants && productId) {
-          // Delete existing variants for this product
-          await supabase.from('product_variants').delete().eq('product_id', productId)
-          
-          // Insert new variants
-          for (const p of group) {
-            if (p.variant && p.variant.trim()) {
-              // Parse variant string "AttributeName: AttributeValue"
-              const [attrName, attrValue] = p.variant.split(':').map(s => s.trim())
-              if (attrName && attrValue) {
-                await supabase.from('product_variants').insert({
-                  product_id: productId,
-                  attribute_name: attrName,
-                  attribute_value: attrValue,
-                  quantity: p.quantity || 0,
-                  price_override: p.price !== firstProduct.price ? p.price : null,
-                  updated_at: new Date().toISOString(),
-                })
-              }
-            }
+        // Merge in place. Deleting and recreating all rows would drop saved
+        // counts, identities, photos and supplier links missing from the file.
+        for (const { row, attribute_name, attribute_value, key: variantId } of incoming) {
+          const prior = byKey.get(variantId)
+          const price = row.price !== firstProduct.price ? row.price : null
+          if (prior) {
+            const stock = importQuantity(prior, row.quantity,
+              allowExisting && !!original && !existing?.last_counted_at && !original.last_counted_at)
+            if (stock.skipped) protectedStock.push(firstProduct.name + ' (' + row.variant + ')')
+            if (row.price == null && stock.patch.quantity === undefined) continue
+            const update = supabase.from('product_variants').update({
+              ...stock.patch,
+              ...(row.price != null ? { price_override: price } : {}),
+              updated_at: new Date().toISOString(),
+            }).eq('product_id', productId).eq('id', prior.id)
+            const { data, error } = await protectQuantity(update, prior, stock.patch, 'variant').select('id')
+            if (error) throw error
+            if (data?.length !== 1) throw new Error(firstProduct.name + ' (' + row.variant + '). ' + stockConflict)
+          } else {
+            const { error } = await supabase.from('product_variants').insert({
+              product_id: productId, attribute_name, attribute_value,
+              quantity: row.quantity ?? 0, price_override: price ?? null, updated_at: new Date().toISOString(),
+            })
+            if (error) throw error
           }
+          changed = true
         }
+        if (existing && changed) updatedCount++
       }
 
       setResult({
@@ -367,12 +420,13 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
         totalRows: products.length,
         insertedRows: insertedCount,
         updatedRows: updatedCount,
+        protectedStock, skippedProducts,
       })
       onSuccess()
     } catch (error) {
       setResult({
         success: false,
-        error: 'Failed to import products: ' + (error as Error).message
+        error: (error as Error).message + ' Earlier rows may already be saved. Refresh Inventory before retrying.'
       })
     } finally {
       setIsLoading(false)
@@ -382,13 +436,15 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
   const handleClose = () => {
     setOpen(false)
     setFile(null)
+    setAllowExisting(false)
+    setBeforeImport([])
     setResult(null)
     setPreviewData([])
     setTotalCount(0)
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={next => next ? setOpen(true) : !isLoading && handleClose()}>
       <DialogTrigger asChild>
         <Button variant="outline">
           <Upload className="mr-2 h-4 w-4" />
@@ -449,6 +505,20 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
             )}
           </div>
 
+          {file && !result?.success && (
+            <div className="mt-4 space-y-2 text-sm">
+              <label className="flex items-start gap-2">
+                <input type="checkbox" className="mt-1" checked={allowExisting} disabled={isLoading}
+                  onChange={e => setAllowExisting(e.target.checked)} />
+                Replace existing quantities from this file for products without an approved count.
+              </label>
+              <p className="text-xs text-muted-foreground">
+                Blank cells keep current stock. A typed 0 clears stock when replacement is enabled.
+                Use Edit Product or a new count for approved products. New products and variants use the quantities supplied.
+              </p>
+            </div>
+          )}
+
           {/* Preview */}
           {previewData.length > 0 && !result && (
             <div className="mt-4 border rounded-lg overflow-hidden">
@@ -475,7 +545,7 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
                         <td className="px-3 py-2 text-muted-foreground">{product.category || '-'}</td>
                         <td className="px-3 py-2 font-medium">{product.name}</td>
                         <td className="px-3 py-2 text-violet-600">{product.variant || '-'}</td>
-                        <td className="px-3 py-2 text-right">{product.quantity || '-'}</td>
+                        <td className="px-3 py-2 text-right">{product.quantity ?? '-'}</td>
                         <td className="px-3 py-2 text-right">{product.price ? `Rs ${product.price}` : '-'}</td>
                         <td className="px-3 py-2 text-right text-xs">
                           {/* Every pack size found, smallest first - the preview
@@ -511,11 +581,23 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
                   {result.success ? (
                     <>
                       <p className="font-medium text-green-800 dark:text-green-200">
-                        Import Successful
+                        {result.skippedProducts?.length || result.protectedStock?.length ? 'Import finished with exceptions' : 'Import Successful'}
                       </p>
                       <p className="text-sm text-green-700 dark:text-green-300">
                         {result.insertedRows} new products added, {result.updatedRows} existing products updated
                       </p>
+                      {!!result.protectedStock?.length && (
+                        <details className="mt-2 text-sm">
+                          <summary>Kept {result.protectedStock.length} existing quantities. Review these in Edit Product.</summary>
+                          <p>{result.protectedStock.join(', ')}</p>
+                        </details>
+                      )}
+                      {!!result.skippedProducts?.length && (
+                        <details open className="mt-2 text-sm">
+                          <summary>Skipped {result.skippedProducts.length} products</summary>
+                          <p>{result.skippedProducts.join(', ')}</p>
+                        </details>
+                      )}
                     </>
                   ) : (
                     <>
@@ -555,11 +637,11 @@ export function InventoryImportDialog({ onSuccess }: InventoryImportDialogProps)
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={handleClose}>
+          <Button variant="outline" disabled={isLoading} onClick={handleClose}>
             {result?.success ? 'Close' : 'Cancel'}
           </Button>
           {!result?.success && (
-            <Button onClick={handleImport} disabled={!file || isLoading}>
+            <Button onClick={handleImport} disabled={!file || isLoading || !totalCount}>
               {isLoading ? 'Importing...' : `Import ${totalCount > 0 ? `${totalCount} Products` : ''}`}
             </Button>
           )}

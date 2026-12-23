@@ -17,15 +17,17 @@ import {
   ExternalLink,
   FileText,
   Megaphone,
+  Rows3,
   Search,
   ShoppingCart,
   Sparkles,
   Tag,
-  Users,
 } from 'lucide-react'
 import { ManagePosts } from '@/components/product-master/manage-posts'
 import { BulkPosterDialog, type BulkProduct } from '@/components/product-master/bulk-poster-dialog'
 import { mediaSrc } from '@/lib/media-url'
+import { MAURITIUS_TZ } from '@/lib/business-date'
+import { shelfStatus, LOW_STOCK_UNITS } from '@/lib/inventory/shelf-status'
 
 // A row tool click: which tool, for which product.
 // 'reels' is the single entry point from the table - Studio covers titles,
@@ -61,7 +63,7 @@ interface PurchaseOrder {
 }
 
 // Enriched product row from /api/product-master/overview:
-// inventory + merged POs + ads intelligence + client demand
+// Inventory, purchase orders, ads and order activity.
 interface OverviewProduct {
   id: string
   name: string
@@ -74,6 +76,8 @@ interface OverviewProduct {
   is_b1g1: boolean | null
   bundle_prices: Record<string, number | string> | null
   quantity: number | null
+  last_counted_at: string | null
+  has_variants: boolean | null
   image_url: string | null
   is_active: boolean
   soldOut: boolean
@@ -83,12 +87,13 @@ interface OverviewProduct {
   clientsPerWeek: number
   openPOs: number
   openPOQty: number
+  negotiatingPOs: number
   postsCount: number
   pos: PurchaseOrder[]
   aliases: string[]
 }
 
-const LOW_STOCK = 10
+type ProductRow = OverviewProduct & { shelf: ReturnType<typeof shelfStatus> }
 
 // Prices are Postgres `numeric`. supabase-js returns them as real numbers, but
 // raw SQL clients serialize the same column as a string ("475.00"), so coerce
@@ -104,18 +109,16 @@ const fetcher = (url: string) => fetch(url).then((r) => r.json())
 type SortKey = 'name' | 'stock' | 'ads' | 'clday' | 'clwk' | 'pos' | 'posts' | 'status'
 type SortDir = 'asc' | 'desc'
 
-// Status severity for sorting: sold out first, then low stock, then inactive, then ok
-function statusRank(p: OverviewProduct): number {
+function statusRank(p: ProductRow): number {
   if (p.soldOut) return 0
-  if ((p.quantity ?? 0) <= LOW_STOCK) return 1
-  if (!p.is_active) return 2
-  return 3
+  if (!p.is_active) return 1
+  return { zero: 2, low: 3, uncounted: 4, variants: 5, recorded: 6 }[p.shelf.kind]
 }
 
-function sortValue(p: OverviewProduct, key: SortKey): number | string {
+function sortValue(p: ProductRow, key: SortKey): number | string | null {
   switch (key) {
     case 'name': return p.name.toLowerCase()
-    case 'stock': return p.quantity ?? 0
+    case 'stock': return p.shelf.quantity
     case 'ads': return p.activeAds
     case 'clday': return p.clientsPerDay
     case 'clwk': return p.clientsPerWeek
@@ -131,7 +134,7 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
     fetcher,
   )
   const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState<'all' | 'low' | 'sold-out' | 'with-po' | 'advertised'>('all')
+  const [filter, setFilter] = useState<'all' | 'low' | 'zero' | 'uncounted' | 'sold-out' | 'with-po' | 'advertised'>('all')
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [togglingSoldOut, setTogglingSoldOut] = useState<string | null>(null)
   const [savingPromo, setSavingPromo] = useState<string | null>(null)
@@ -233,8 +236,9 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
     }
   }
 
+  const rows = useMemo(() => (data?.products ?? []).map(p => ({ ...p, shelf: shelfStatus(p) })), [data])
   const filtered = useMemo(() => {
-    let list = data?.products || []
+    let list = rows
     if (search.trim()) {
       const q = search.toLowerCase()
       list = list.filter(
@@ -245,7 +249,8 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
           p.aliases.some((a) => a.toLowerCase().includes(q)),
       )
     }
-    if (filter === 'low') list = list.filter((p) => (p.quantity ?? 0) <= LOW_STOCK && !p.soldOut)
+    if (filter === 'low') list = list.filter((p) => p.shelf.kind === 'low' && !p.soldOut)
+    if (filter === 'zero' || filter === 'uncounted') list = list.filter(p => p.shelf.kind === filter)
     if (filter === 'sold-out') list = list.filter((p) => p.soldOut)
     if (filter === 'with-po') list = list.filter((p) => p.openPOs > 0)
     if (filter === 'advertised') list = list.filter((p) => p.activeAds > 0)
@@ -253,11 +258,12 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
     return [...list].sort((a, b) => {
       const va = sortValue(a, sortKey)
       const vb = sortValue(b, sortKey)
+      if (va === null || vb === null) return va === vb ? a.name.localeCompare(b.name) : va === null ? 1 : -1
       if (va < vb) return -1 * dir
       if (va > vb) return 1 * dir
       return a.name.localeCompare(b.name)
     })
-  }, [data, search, filter, sortKey, sortDir])
+  }, [rows, search, filter, sortKey, sortDir])
 
   const toggle = (id: string) =>
     setExpanded((prev) => {
@@ -331,7 +337,9 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
           [
             ['all', 'All'],
             ['sold-out', 'Sold out'],
-            ['low', `Low stock (\u2264${LOW_STOCK})`],
+            ['low', `Low (1–${LOW_STOCK_UNITS})`],
+            ['zero', 'Recorded zero'],
+            ['uncounted', 'To count'],
             ['with-po', 'Has open PO'],
             ['advertised', 'Advertised'],
           ] as const
@@ -362,6 +370,9 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
         </div>
       </div>
 
+      <p className="text-xs text-muted-foreground">
+        Stock shows the recorded quantity and last approval date. Order rows include all statuses and use Mauritius time.
+      </p>
       <Card>
         <CardContent className="p-0">
           <div className="grid grid-cols-[28px_24px_1fr_80px_80px_72px_72px_70px_70px_96px] items-center gap-2 border-b px-4 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -379,13 +390,13 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
             {(
               [
                 ['name', 'Product', 'justify-start', 'Sort by product name'],
-                ['stock', 'Stock', 'justify-end', 'Sort by stock level'],
+                ['stock', 'Recorded', 'justify-end', 'Sort by recorded stock quantity'],
                 ['ads', 'Ads', 'justify-end', 'Sort by active ads'],
-                ['clday', 'Cl/day', 'justify-end', 'Sort by clients today'],
-                ['clwk', 'Cl/wk', 'justify-end', 'Sort by clients last 7 days'],
+                ['clday', 'Today', 'justify-end', 'Sort by order rows entered today'],
+                ['clwk', '7 days', 'justify-end', 'Sort by order rows entered in the last 7 days'],
                 ['pos', 'POs', 'justify-end', 'Sort by open purchase orders'],
                 ['posts', 'Posts', 'justify-end', 'Sort by number of posts in the library'],
-                ['status', 'Status', 'justify-end', 'Sort by status severity (sold out, low stock first)'],
+                ['status', 'Status', 'justify-end', 'Sort by product and stock status'],
               ] as const
             ).map(([key, label, align, title]) => (
               <button
@@ -409,7 +420,7 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
             <div className="px-4 py-10 text-center text-sm text-muted-foreground">No products match.</div>
           )}
           {filtered.map((p) => {
-            const qty = p.quantity ?? 0
+            const { shelf } = p
             const isOpen = expanded.has(p.id)
             return (
               <div key={p.id} className="border-b last:border-b-0">
@@ -515,9 +526,10 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
                     )}
                   </span>
                   <span className="text-right">
-                    <span className={`font-semibold tabular-nums ${p.soldOut ? 'text-muted-foreground line-through' : qty <= LOW_STOCK ? 'text-amber-500' : ''}`}>
-                      {qty}
+                    <span className={`font-semibold tabular-nums ${shelf.kind === 'low' ? 'text-amber-500' : ''}`}>
+                      {shelf.quantity ?? (shelf.kind === 'variants' ? 'Variants' : 'Unknown')}
                     </span>
+                    {shelf.countDate && <span className="block text-[11px] text-muted-foreground" title="Last count approved">{shelf.countDate}</span>}
                   </span>
                   <span className="text-right">
                     {p.activeAds > 0 ? (
@@ -582,17 +594,20 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
                     {/* One structured status flag per row - severity drives sorting too */}
                     {p.soldOut ? (
                       <Badge variant="outline" className="border-red-500/40 bg-red-500/10 text-red-400">Sold out</Badge>
-                    ) : qty <= LOW_STOCK ? (
-                      <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-500">Low stock</Badge>
                     ) : !p.is_active ? (
                       <Badge variant="secondary">Inactive</Badge>
+                    ) : shelf.kind === 'low' || shelf.kind === 'zero' ? (
+                      <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-500">{shelf.label}</Badge>
                     ) : (
-                      <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-emerald-500">In stock</Badge>
+                      <Badge variant="secondary">{shelf.label}</Badge>
                     )}
                   </span>
                 </div>
                 {isOpen && (
                   <div className="flex flex-col gap-3 bg-muted/30 px-10 py-3">
+                    <p className="text-xs text-muted-foreground">
+                      {shelf.label} · {shelf.countDate ? `Last count approved ${shelf.countDate}` : 'No count approval date'} · Sold out is set manually.
+                    </p>
                     {/* Pricing: the list price is read-only inventory data, the
                         promo price is set here and drives the Studio price tag */}
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
@@ -638,7 +653,7 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
                     {/* Demand + ads summary line + manual sold-out control */}
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                       <span className="flex items-center gap-1">
-                        <Users className="h-3 w-3" /> {p.clientsPerDay} client(s) today {'\u00b7'} {p.clientsPerWeek} this week
+                        <Rows3 className="h-3 w-3" /> Order rows · {p.clientsPerDay} today · {p.clientsPerWeek} in the last 7 days
                       </span>
                       {p.activeAds > 0 && (
                         <span className="flex items-center gap-1">
@@ -650,6 +665,7 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
                           <ShoppingCart className="h-3 w-3" /> {p.openPOQty} unit(s) incoming
                         </span>
                       )}
+                      {p.negotiatingPOs > 0 && <span>{p.negotiatingPOs} in negotiation, excluded from incoming units</span>}
                       <Button
                         variant="outline"
                         size="sm"
@@ -678,7 +694,7 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
                     )}
                     {/* Open POs detail */}
                     {p.pos.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">No open purchase orders for this product.</p>
+                      <p className="text-xs text-muted-foreground">No confirmed incoming purchase orders for this product.</p>
                     ) : (
                       <div className="flex flex-col gap-1.5">
                         {p.pos.slice(0, 8).map((po) => (
@@ -691,7 +707,7 @@ export function ProductsTab({ onOpenTool }: { onOpenTool?: (req: ToolRequest) =>
                             {po.supplier_name && <span className="text-muted-foreground">{po.supplier_name}</span>}
                             {po.tracking_number && <span className="font-mono text-muted-foreground">{po.tracking_number}</span>}
                             <span className="ml-auto text-muted-foreground">
-                              {new Date(po.created_at).toLocaleDateString()}
+                              {new Date(po.created_at).toLocaleDateString('en-GB', { timeZone: MAURITIUS_TZ })}
                             </span>
                           </div>
                         ))}

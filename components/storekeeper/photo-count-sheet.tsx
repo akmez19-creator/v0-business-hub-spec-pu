@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input'
 import { ImageLightbox } from '@/components/ui/image-lightbox'
 import { createCapture, confirmCaptureMatch, discardCapture } from '@/lib/stock-count-actions'
 import { searchCatalogue } from '@/lib/product-match'
+import { shelfTotal } from '@/lib/stock/count-reference'
 import type { MatchCandidate } from '@/lib/types'
 
 interface SearchableProduct {
@@ -243,9 +244,9 @@ export function PhotoCountSheet({
       setError('No active count session')
       return
     }
-    const qty = Number(qtyInput)
-    if (qtyInput.trim() === '' || !Number.isInteger(qty) || qty < 0) {
-      setError('Enter a whole number of 0 or more')
+    const qty = shelfTotal(qtyInput)
+    if (qty === null) {
+      setError('Enter a whole number from 0 to 1,000,000.')
       return
     }
     if (!photoUrl) {
@@ -278,7 +279,10 @@ export function PhotoCountSheet({
 
   async function handleConfirm(productId: string) {
     if (!captureId || saving) return
-    if (counted?.has(productId) && !window.confirm('This product is already in the draft. Replace its entire count with this photo quantity? To add another shelf, cancel and use the existing draft line.')) return
+    if (counted?.has(productId)) {
+      setError('This product is already counted. Your photo is saved for review. Close this screen and open the draft line to add a shelf or replace the total.')
+      return
+    }
     setSaving(true)
     setError(null)
     const result = await confirmCaptureMatch({ captureId, productId })
@@ -343,6 +347,7 @@ export function PhotoCountSheet({
           <X className="h-4 w-4" />
         </Button>
       </header>
+      {error && <p role="alert" className="shrink-0 border-b border-border px-4 py-3 text-sm text-destructive">{error}</p>}
 
       <div className="flex-1 overflow-y-auto px-4 py-4">
         {/* ---------------------------------------------------- capture */}
@@ -380,7 +385,6 @@ export function PhotoCountSheet({
                 <ImageIcon className="h-4 w-4" /> Choose an existing photo
               </Button>
             </div>
-            {error && <p className="text-[12px] text-rose-400">{error}</p>}
           </div>
         )}
 
@@ -495,7 +499,6 @@ export function PhotoCountSheet({
               </p>
             </div>
 
-            {error && <p className="text-[12px] text-rose-400">{error}</p>}
 
             <Button onClick={handleSaveDetails} disabled={saving} className="gap-2">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
@@ -772,8 +775,6 @@ export function PhotoCountSheet({
                 </ul>
               </div>
             )}
-
-            {error && <p className="text-[12px] text-rose-400">{error}</p>}
 
             <div className="flex gap-2 border-t border-border pt-3">
               <Button

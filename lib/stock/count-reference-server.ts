@@ -9,7 +9,7 @@ import { liveOpeningRows, OPENING_STOCK_COLUMNS, rolledNoStockFor } from './live
 import { countHistory, splitLoad, type CountCatalogue, type CountReferences } from './count-reference'
 import { countIssues, stockCampaigns } from './count-sources'
 
-async function roundLoad(db: SupabaseClient, day: string, products: CountCatalogue) {
+export async function roundLoad(db: SupabaseClient, day: string, products: CountCatalogue) {
   const [due, rolled, variants] = await Promise.all([
     fetchAll((a,b) => db.from('deliveries').select(OPENING_STOCK_COLUMNS).eq('active_date', day)
       .in('status', [...LOADED_STATUSES, 'picked_up']).or('sales_type.is.null,sales_type.neq.refund').order('id').range(a,b)),
