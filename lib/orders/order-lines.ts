@@ -27,6 +27,28 @@ export type OrderLine = {
   offerHonoured?: boolean
 }
 
+/** A single sale has a dedicated qty column. Only a combined basket needs
+ * counts in its text because the column holds the total across its lines. */
+export function saleProductText(items: { name: string; quantity: number }[]): string {
+  if (items.length === 1) return items[0].name
+  return items.map(({ name, quantity }) => quantity > 1 ? `${name} x${quantity}` : name).join(', ')
+}
+
+/** Editing quantity must not change an existing model, set or promised offer.
+ * Only retire an old count when it agrees with the original recorded qty. */
+export function editedSaleName(
+  product: QuickOrderProduct, variant: QuickOrderVariant | null, original: OrderLine | undefined,
+  order: { products: string | null; qty: number | null },
+): string {
+  const sameProduct = original?.product?.id === product.id
+  if (sameProduct && original.variant?.id === variant?.id && order.products) {
+    return original.qty > 1 && original.qty === order.qty && /\s+[x×]\d+$/.test(order.products)
+      ? original.rawText : order.products
+  }
+  const name = variant ? `${product.name} - ${variant.attribute_value}` : product.name
+  return product.is_b1g1 || (sameProduct && original.offerHonoured) ? `${name} - B1G1` : name
+}
+
 /**
  * The extension's wire format, reproduced exactly (content.js ~line 4323):
  * the line name is the product (plus " - {variant}" when one is chosen), then
@@ -194,12 +216,15 @@ export function resolveProductText(
  * Orders in the wild use commas, semicolons and plus signs as separators, so
  * all three are honoured. A trailing "x3" is read as the quantity.
  */
-function splitParts(text: string): { name: string; qty: number }[] {
+function splitParts(text: string, index: ReturnType<typeof buildProductIndex>): { name: string; qty: number }[] {
   return String(text || '')
     .split(/[,;+]/)
     .map((s) => s.trim())
     .filter(Boolean)
     .map((part) => {
+      // A real catalogue model (including a variant) wins over the legacy count syntax.
+      const key = part.toLowerCase()
+      if (index.byName.has(key) || index.byVariant.has(key)) return { name: part, qty: 1 }
       const m = part.match(/^(.*?)\s*[x×]\s*(\d+)$/i)
       if (m) return { name: m[1].trim(), qty: Math.max(1, Number.parseInt(m[2], 10) || 1) }
       return { name: part, qty: 1 }
@@ -220,13 +245,15 @@ export function parseOrderLines(
   text: string | null | undefined,
   products: QuickOrderProduct[],
 ): OrderLine[] {
-  const parts = splitParts(text ?? '')
-  if (!parts.length) return []
+  if (!text) return []
 
   // Index once: catalogues here run to ~850 products and an order can list
   // several parts.
   const index = buildProductIndex(products)
 
+  const key = text.trim().toLowerCase()
+  const parts = index.byName.has(key) || index.byVariant.has(key)
+    ? [{ name: text.trim(), qty: 1 }] : splitParts(text, index)
   return parts.map(({ name, qty }) => {
     // All the candidate rules (offer flag, set marker, variant) live in
     // resolveProductText so the importer cannot drift from the editor.
