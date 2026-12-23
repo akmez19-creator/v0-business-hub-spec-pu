@@ -9,10 +9,8 @@
  * the Chrome extension and the Quick Order panel use, so an amended order can
  * never disagree with how it was raised.
  *
- * One delivery row is one product: the extension creates a separate delivery
- * per product (content.js "Build one line per product"), and all 3,820 open
- * orders are single-product. So this edits a single product, exactly like the
- * form that created it.
+ * The extension creates one row per product. A combined marketing basket
+ * can still have its route and date edited without replacing its contents.
  */
 
 import { useEffect, useMemo, useState, useTransition } from 'react'
@@ -44,7 +42,7 @@ import {
   type QuickOrderProduct,
   type QuickOrderVariant,
 } from '@/lib/orders/quick-order'
-import { parseOrderLines, pricedProductFor } from '@/lib/orders/order-lines'
+import { editedSaleName, parseOrderLines, pricedProductFor } from '@/lib/orders/order-lines'
 import { OrderFollowUp } from '@/components/dashboard/order-follow-up'
 import { CANCEL_REASON_CHIPS, isMeaningfulReason } from '@/lib/orders/cancel-trail'
 
@@ -127,8 +125,13 @@ export function AgentOrderEditor({
   const [reason, setReason] = useState('')
   const [customAmount, setCustomAmount] = useState(false)
   const [amountText, setAmountText] = useState('')
-  /** The order was written with B1G1 for a product that no longer carries it. */
-  const [honouredOffer, setHonouredOffer] = useState(false)
+  const originalLines = useMemo(
+    () => mode === 'edit' ? parseOrderLines(order.products, products) : [],
+    [mode, order.products, products],
+  )
+  const original = originalLines[0]
+  const honouredOffer = !!original?.offerHonoured && original.product?.id === productId
+  const mixed = originalLines.length > 1
   /** The stored text matched no catalogue product - the agent must choose one. */
   const [unmatchedText, setUnmatchedText] = useState<string | null>(null)
   /** Variant chosen as the B1G1 free unit, saved as its own Rs 0 row. */
@@ -148,19 +151,17 @@ export function AgentOrderEditor({
   // the catalogue arrives; before that every lookup would fail.
   useEffect(() => {
     if (mode !== 'edit' || !products.length) return
-    const [line] = parseOrderLines(order.products, products)
+    const line = original
     if (line?.product) {
       setProductId(line.product.id)
       setVariantId(line.variant?.id ?? '')
-      setHonouredOffer(!!line.offerHonoured)
       setUnmatchedText(null)
     } else {
       setProductId('')
       setVariantId('')
-      setHonouredOffer(false)
       setUnmatchedText(order.products || null)
     }
-  }, [mode, products, order.products])
+  }, [mode, products, order.products, original])
 
   // Measured on live data: 14 open orders store a region that differs from the
   // canonical spelling only by case. Left alone they would be written back in
@@ -196,15 +197,7 @@ export function AgentOrderEditor({
   const routing = locality ? data?.regionDelivery?.[locality] : undefined
   const label = priced ? offerLabel(priced) : ''
 
-  /** Rebuilt in the extension's wire format so the picking list still parses it. */
-  function composeProducts() {
-    if (!product) return order.products ?? ''
-    let name = variant ? `${product.name} - ${variant.attribute_value}` : product.name
-    // The flag drives whether a free unit goes in the box, so it must survive
-    // an edit even after the offer was withdrawn from the catalogue.
-    if (priced?.is_b1g1 || (honouredOffer && product.id === productId)) name += ' - B1G1'
-    return qty > 1 ? `${name} x${qty}` : name
-  }
+  const b1g1 = !!priced?.is_b1g1 || honouredOffer
 
   function beginEdit() {
     setQty(order.qty && order.qty > 0 ? order.qty : 1)
@@ -221,7 +214,7 @@ export function AgentOrderEditor({
   }
 
   function save() {
-    if (!product) {
+    if (!mixed && !product) {
       setMessage('Choose a product from the list before saving.')
       return
     }
@@ -240,9 +233,13 @@ export function AgentOrderEditor({
       const res = await updateOrderAsAgent(
         order.id,
         {
-          products: composeProducts(),
-          qty,
-          amount: effectiveAmount,
+          // This picker edits one product. A date or region change must never
+          // replace a combined basket with its first line or reprice it.
+          ...(!mixed && product && {
+            products: editedSaleName(product, variant, original, order),
+            qty,
+            amount: effectiveAmount,
+          }),
           locality,
           delivery_date: date || null,
         },
@@ -342,7 +339,7 @@ export function AgentOrderEditor({
             {order.products || 'No product listed'}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {order.qty ? `${order.qty} x ` : ''}
+            {order.qty ? `Qty ${order.qty} · Total ` : ''}
             {money(order.amount)}
             {order.locality ? ` - ${order.locality}` : ''}
             {order.delivery_date ? ` - ${order.delivery_date}` : ''}
@@ -444,120 +441,129 @@ export function AgentOrderEditor({
             </p>
           ) : (
             <>
-              {unmatchedText && (
-                <p className="flex items-start gap-2 rounded-md bg-warning/10 p-2 text-xs text-warning">
-                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                  <span>
-                    {'"'}
-                    {unmatchedText}
-                    {'"'} is not in the catalogue under that name, so nothing is preselected. Pick
-                    the right product below - the order keeps its old text until you do.
-                  </span>
+              {mixed ? (
+                <p className="text-sm text-muted-foreground">
+                  This order has several products. You can change its delivery date and region here.
+                  Ask dispatch to change the items.
                 </p>
-              )}
-
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor={`prod-${order.id}`}>Product</Label>
-                <Select
-                  value={productId}
-                  onValueChange={(v) => {
-                    setProductId(v)
-                    setVariantId('')
-                  }}
-                >
-                  <SelectTrigger id={`prod-${order.id}`}>
-                    <SelectValue placeholder="Choose a product" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-[320px]">
-                    {products.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <div className="flex flex-wrap gap-2">
-                  {label && <span className="text-xs text-primary">{label}</span>}
-                  {honouredOffer && (
-                    <span className="text-xs text-warning">
-                      B1G1 honoured - offer since withdrawn, kept for this order
-                    </span>
+              ) : (
+                <>
+                  {unmatchedText && (
+                    <p className="flex items-start gap-2 rounded-md bg-warning/10 p-2 text-xs text-warning">
+                      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                      <span>
+                        {'"'}
+                        {unmatchedText}
+                        {'"'} is not in the catalogue under that name, so nothing is preselected. Pick
+                        the right product below - the order keeps its old text until you do.
+                      </span>
+                    </p>
                   )}
-                </div>
-              </div>
 
-              {variants.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor={`var-${order.id}`}>
-                    {variants[0].attribute_name || 'Variety'}
-                  </Label>
-                  <Select value={variantId} onValueChange={setVariantId}>
-                    <SelectTrigger id={`var-${order.id}`}>
-                      <SelectValue placeholder="Choose one" />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-[320px]">
-                      {/* A model quantity of 0 means NOBODY COUNTED IT, not
-                          "none left" - product_variants has no last_counted_at,
-                          so the column cannot tell the two apart. Calling it
-                          "sold out" told agents a stocked model was empty (66W
-                          Powerbank has 11 in zone D with all 3 models at 0).
-                          Only a positive count is real information. */}
-                      {variants.map((v: QuickOrderVariant) => (
-                        <SelectItem key={v.id} value={v.id}>
-                          {v.attribute_value}
-                          {typeof v.quantity === 'number' && v.quantity > 0
-                            ? ` (${v.quantity} left)`
-                            : ''}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor={`prod-${order.id}`}>Product</Label>
+                    <Select
+                      value={productId}
+                      onValueChange={(v) => {
+                        setProductId(v)
+                        setVariantId('')
+                      }}
+                    >
+                      <SelectTrigger id={`prod-${order.id}`}>
+                        <SelectValue placeholder="Choose a product" />
+                      </SelectTrigger>
+                      <SelectContent className="max-h-[320px]">
+                        {products.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <div className="flex flex-wrap gap-2">
+                      {label && <span className="text-xs text-primary">{label}</span>}
+                      {honouredOffer && (
+                        <span className="text-xs text-warning">
+                          B1G1 honoured - offer since withdrawn, kept for this order
+                        </span>
+                      )}
+                    </div>
+                  </div>
 
-              {/* B1G1 gives a second unit of THE SAME product free, so the only
-                  question is which model - hence this product's models and no
-                  others. Saved as its own Rs 0 row so stock deducts it without
-                  it counting as a second order. A product with no models has
-                  nothing to ask, so no picker is shown. */}
-              {(priced?.is_b1g1 || honouredOffer) && variants.length > 0 && (
-                <div className="flex flex-col gap-1.5 rounded-md border border-warning/30 bg-warning/5 p-2.5">
-                  <Label htmlFor={`free-${order.id}`} className="text-warning">
-                    Free model (B1G1)
-                  </Label>
-                  <Select
-                    value={freeItemId || 'none'}
-                    onValueChange={(v) => {
-                      setFreeVariantId(v === 'none' ? '' : v)
-                      setFreeTouched(true)
-                    }}
-                  >
-                    <SelectTrigger id={`free-${order.id}`}>
-                      <SelectValue placeholder="Not chosen yet" />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-[320px]">
-                      <SelectItem value="none">Not chosen yet</SelectItem>
-                      {/* Same rule as above: an uncounted model must never be
-                          unselectable, or the gift cannot be recorded at all. */}
-                      {variants.map((v: QuickOrderVariant) => (
-                        <SelectItem key={v.id} value={v.id}>
-                          {v.attribute_value}
-                          {typeof v.quantity === 'number' && v.quantity > 0
-                            ? ` (${v.quantity} left)`
-                            : ''}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-xs text-muted-foreground">
-                    Ships as a separate Rs 0 line on this order.
-                  </p>
-                </div>
+                  {variants.length > 0 && (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor={`var-${order.id}`}>
+                        {variants[0].attribute_name || 'Variety'}
+                      </Label>
+                      <Select value={variantId} onValueChange={setVariantId}>
+                        <SelectTrigger id={`var-${order.id}`}>
+                          <SelectValue placeholder="Choose one" />
+                        </SelectTrigger>
+                        <SelectContent className="max-h-[320px]">
+                          {/* A model quantity of 0 means NOBODY COUNTED IT, not
+                              "none left" - product_variants has no last_counted_at,
+                              so the column cannot tell the two apart. Calling it
+                              "sold out" told agents a stocked model was empty (66W
+                              Powerbank has 11 in zone D with all 3 models at 0).
+                              Only a positive count is real information. */}
+                          {variants.map((v: QuickOrderVariant) => (
+                            <SelectItem key={v.id} value={v.id}>
+                              {v.attribute_value}
+                              {typeof v.quantity === 'number' && v.quantity > 0
+                                ? ` (${v.quantity} left)`
+                                : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+
+                  {/* B1G1 gives a second unit of THE SAME product free, so the only
+                      question is which model - hence this product's models and no
+                      others. Saved as its own Rs 0 row so stock deducts it without
+                      it counting as a second order. A product with no models has
+                      nothing to ask, so no picker is shown. */}
+                  {b1g1 && variants.length > 0 && (
+                    <div className="flex flex-col gap-1.5 rounded-md border border-warning/30 bg-warning/5 p-2.5">
+                      <Label htmlFor={`free-${order.id}`} className="text-warning">
+                        Free model (B1G1)
+                      </Label>
+                      <Select
+                        value={freeItemId || 'none'}
+                        onValueChange={(v) => {
+                          setFreeVariantId(v === 'none' ? '' : v)
+                          setFreeTouched(true)
+                        }}
+                      >
+                        <SelectTrigger id={`free-${order.id}`}>
+                          <SelectValue placeholder="Not chosen yet" />
+                        </SelectTrigger>
+                        <SelectContent className="max-h-[320px]">
+                          <SelectItem value="none">Not chosen yet</SelectItem>
+                          {/* Same rule as above: an uncounted model must never be
+                              unselectable, or the gift cannot be recorded at all. */}
+                          {variants.map((v: QuickOrderVariant) => (
+                            <SelectItem key={v.id} value={v.id}>
+                              {v.attribute_value}
+                              {typeof v.quantity === 'number' && v.quantity > 0
+                                ? ` (${v.quantity} left)`
+                                : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">
+                        Ships as a separate Rs 0 line on this order.
+                      </p>
+                    </div>
+                  )}
+                </>
               )}
 
               <div className="flex flex-wrap gap-2">
-                <div className="flex w-[110px] flex-col gap-1.5">
-                  <Label htmlFor={`qty-${order.id}`}>Quantity</Label>
+                {!mixed && <div className="flex w-[110px] flex-col gap-1.5">
+                  <Label htmlFor={`qty-${order.id}`}>{b1g1 ? 'Paid offers' : 'Quantity'}</Label>
                   <Select value={String(qty)} onValueChange={(v) => setQty(Number(v))}>
                     <SelectTrigger id={`qty-${order.id}`}>
                       <SelectValue />
@@ -570,7 +576,7 @@ export function AgentOrderEditor({
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
+                </div>}
                 <div className="flex min-w-[160px] flex-1 flex-col gap-1.5">
                   <Label htmlFor={`date-${order.id}`}>Delivery date</Label>
                   <Input
@@ -612,7 +618,10 @@ export function AgentOrderEditor({
                 )}
               </div>
 
-              <div className="flex flex-col gap-1.5 rounded-md bg-muted/40 p-2">
+              {!mixed && <div className="flex flex-col gap-1.5 rounded-md bg-muted/40 p-2">
+                {b1g1 && !variants.length && !product?.has_variants && (
+                  <p className="text-sm font-medium">{qty} paid + {qty} free = {qty * 2} pieces total</p>
+                )}
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="text-xs text-muted-foreground">Amount</span>
                   <span className="text-base font-semibold">{money(effectiveAmount)}</span>
@@ -646,7 +655,7 @@ export function AgentOrderEditor({
                     aria-label="Custom amount"
                   />
                 )}
-              </div>
+              </div>}
 
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor={`why-${order.id}`}>Why are you changing this?</Label>

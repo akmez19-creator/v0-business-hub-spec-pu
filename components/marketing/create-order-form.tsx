@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
+import { saleProductText } from '@/lib/orders/order-lines'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { 
@@ -133,9 +134,8 @@ export function CreateOrderForm({ userId, products, recentClients, regions }: Pr
     setSaving(true)
     
     try {
-      // Save just the product name; only annotate quantity when more than one unit
-      const products = cart.map(c => c.quantity > 1 ? `${c.name} x${c.quantity}` : c.name).join(', ')
-      
+      const products = saleProductText(cart)
+
       // Generate reply token for client link
       const replyToken = uuidv4()
 

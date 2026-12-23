@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
-import { productFieldsFor } from '@/lib/orders/product-identity'
+import { agentSaleFields, productFieldsFor } from '@/lib/orders/product-identity'
 import { recordAgentActivity } from '@/lib/agent-activity'
 
 export interface AgentClientResult {
@@ -234,7 +234,7 @@ export async function updateOrderAsAgent(
 
   const { data: before, error: readErr } = await db
     .from('deliveries')
-    .select('id, products, qty, amount, locality, delivery_date, status, rider_id, stock_out')
+    .select('id, products, list_product, sales_type, qty, amount, locality, delivery_date, status, rider_id, stock_out')
     .eq('id', orderId)
     .single()
 
@@ -242,6 +242,14 @@ export async function updateOrderAsAgent(
   if (before.status === 'cancelled') return { error: 'This order is already cancelled' }
   const locked = agentLockReason(auth.role, before.status)
   if (locked) return { error: locked }
+
+  // Resolve the stored name before diffing. A quantity change alone should
+  // neither replace a packing label nor log a fictitious product change.
+  const saleFields = typeof patch.products === 'string' && patch.products !== before.products &&
+    /^sales?$/i.test(before.sales_type ?? 'sale')
+    ? await agentSaleFields(db, patch.products, Number(patch.qty ?? before.qty), before)
+    : null
+  if (saleFields) patch = { ...patch, products: saleFields.products }
 
   // Build the update from the whitelist only, and keep just the fields that
   // genuinely differ so the log does not fill with no-op rows.
@@ -282,7 +290,7 @@ export async function updateOrderAsAgent(
 
   if ('products' in updates) {
     if (updates.products !== null && typeof updates.products !== 'string') return { error: 'Invalid product name' }
-    Object.assign(updates, await productFieldsFor(db, updates.products))
+    Object.assign(updates, saleFields ?? await productFieldsFor(db, updates.products))
   }
   updates.updated_at = new Date().toISOString()
 
