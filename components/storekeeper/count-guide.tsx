@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ChevronRight, RefreshCw } from 'lucide-react'
 import type { CountReferences, LoadReference } from '@/lib/stock/count-reference'
+import { countQueue, type CountFilter } from '@/lib/stock/count-queue'
 import { cn } from '@/lib/utils'
 
 type Product = { id: string; name: string; shelf_code: string | null; last_counted_at: string | null }
@@ -34,6 +35,7 @@ export function CountContext({ refs, id }: { refs: CountReferences; id: string }
   const load = refs.load?.[id]
   return <div className="mb-3 space-y-2 text-xs">
     {load && <><p className="font-medium">Opening stock · {dateText(refs.day)} · order units</p><LoadNumbers line={load} /></>}
+    {!!refs.issued[id] && refs.issued[id] !== load?.issued && <p>Recorded store issues for {dateText(refs.day)} · {refs.issued[id]} units in total, including issues outside the current plan.</p>}
     {!refs.load && <p>Opening stock unavailable. Check the rider sheet.</p>}
     {history.length > 0 && <details>
       <summary className="cursor-pointer py-1 text-primary">Last approved count · {history[0].qty} on {dateText(history[0].day)}</summary>
@@ -48,16 +50,9 @@ export function CountGuide<T extends Product>({ refs, products, counted, onPick 
   refs: CountReferences; products: T[]; counted: Set<string>; onPick: (p: T) => void
 }) {
   const router = useRouter()
-  const [filter, setFilter] = useState<'priority' | 'ads' | 'round'>('priority')
+  const [filter, setFilter] = useState<CountFilter>('priority')
   const [limit, setLimit] = useState(6)
-  const advertised = new Set(refs.campaigns?.ids ?? [])
-  const queue = products.filter(p => {
-    const ad = advertised.has(p.id), round = !!refs.load?.[p.id]
-    return filter === 'ads' ? ad : filter === 'round' ? round : ad || round
-  }).sort((a,b) => Number(advertised.has(b.id)) - Number(advertised.has(a.id))
-    || Number(!!a.last_counted_at) - Number(!!b.last_counted_at)
-    || (refs.load?.[b.id]?.planned ?? 0) - (refs.load?.[a.id]?.planned ?? 0)
-    || a.name.localeCompare(b.name))
+  const { queue, advertised } = countQueue(refs, products, filter)
   const remaining = queue.filter(p => !counted.has(p.id))
   const snapshot = refs.campaigns && new Date(refs.campaigns.asOf)
   const previous = new Date(Date.parse(refs.today + 'T00:00:00Z') - 86400000).toISOString().slice(0,10)
@@ -85,8 +80,18 @@ export function CountGuide<T extends Product>({ refs, products, counted, onPick 
           onClick={() => { setFilter(f); setLimit(6) }}>{f==='priority'?'Priority':f==='ads'?'Advertised':'Round'}</button>)}
       </div>
       <div className="space-y-1 text-xs text-muted-foreground">
-        {filter!=='round' && <p>{snapshot ? 'Saved ad list · '+snapshot.toLocaleString('en-GB',{timeZone:'Indian/Mauritius',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+' MU'+(refs.campaigns?.unmapped ? ' · '+refs.campaigns.unmapped+' unlinked' : '') : 'Ad links unavailable. Use search to add products.'}</p>}
-        {filter!=='ads' && (!refs.load || refs.unresolved>0) && <p>{!refs.load?'Round unavailable. Check Opening stock.':refs.unresolved+(refs.unresolved===1?' order line needs':' order lines need')+' a product match. Check Opening stock.'}</p>}
+        {filter === 'priority' && <>
+          <p className="font-medium text-foreground">Products issued for {dateText(refs.day)} and products with active ads. Those in both groups come first.</p>
+          {refs.load && !Object.keys(refs.issued).length && refs.unmatchedIssues === 0 && <p>No stock recorded as issued yet. See Round for planned loads.</p>}
+          {refs.unmatchedIssues > 0 && <p>{refs.unmatchedIssues} issued order {refs.unmatchedIssues === 1 ? 'line needs' : 'lines need'} a product match. Check Stock out.</p>}
+        </>}
+        {filter !== 'round' && (snapshot && refs.campaigns ? <>
+          <p>MBM + Destockage · Saved {snapshot.toLocaleString('en-GB',{timeZone:'Indian/Mauritius',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})} MU{refs.campaigns.unmapped > 0 && ' · '+refs.campaigns.unmapped+' without a product match'}</p>
+          {refs.campaigns.partial && <p>Some ad data is incomplete. Check Ads Manager.</p>}
+          {refs.campaigns.stale && <p>The ad list is over 15 minutes old. Check Ads Manager for recent changes.</p>}
+        </> : <p>Ad links unavailable. Use search to add products.</p>)}
+        {filter !== 'ads' && !refs.load && <p>Round unavailable. Check Opening stock.</p>}
+        {filter === 'round' && refs.unresolved > 0 && <p>{refs.unresolved}{refs.unresolved === 1 ? ' order line needs' : ' order lines need'} a product match. Check Opening stock.</p>}
         <p className="flex justify-between font-medium text-foreground"><span>{remaining.length} left in this list</span><span>{queue.length-remaining.length} of {queue.length} in draft</span></p>
         {queue.length>0 && <progress aria-label="Products in this draft" className="h-1.5 w-full accent-primary" max={queue.length} value={queue.length-remaining.length} />}
       </div>
@@ -97,7 +102,10 @@ export function CountGuide<T extends Product>({ refs, products, counted, onPick 
             <span className="min-w-0 flex-1">
               <span className="block font-medium">{p.name}</span>
               <span className="block text-xs text-muted-foreground">
-                {[p.shelf_code,advertised.has(p.id)&&'Ad',!p.last_counted_at&&'First count',l && (l.planned+' planned · '+l.issued+' issued'),l?.carried && l.carried+' on van',l?.stillToIssue && l.stillToIssue+' to issue',l?.notLoaded && l.notLoaded+' not loaded'].filter(Boolean).join(' · ')}
+                {[p.shelf_code, advertised.has(p.id) && 'Ad', !p.last_counted_at && 'First count',
+                  l && l.planned+' planned', (l || refs.issued[p.id]) && (refs.issued[p.id] ?? 0)+' issued',
+                  l?.carried && l.carried+' on van', l?.stillToIssue && l.stillToIssue+' to issue',
+                  l?.notLoaded && l.notLoaded+' not loaded'].filter(Boolean).join(' · ')}
               </span>
             </span>
             <ChevronRight className="size-4 shrink-0 text-muted-foreground" />

@@ -6,12 +6,13 @@ import { muToday } from '../business-date'
 import { fetchAll } from '../supabase/fetch-all'
 import { LOADED_STATUSES } from '../stock-outgoing'
 import { liveOpeningRows, OPENING_STOCK_COLUMNS, rolledNoStockFor } from './live-opening-rows'
-import { advertisedProducts, countHistory, splitLoad, type CountCatalogue, type CountReferences } from './count-reference'
+import { countHistory, splitLoad, type CountCatalogue, type CountReferences } from './count-reference'
+import { countIssues, stockCampaigns } from './count-sources'
 
 async function roundLoad(db: SupabaseClient, day: string, products: CountCatalogue) {
   const [due, rolled, variants] = await Promise.all([
     fetchAll((a,b) => db.from('deliveries').select(OPENING_STOCK_COLUMNS).eq('active_date', day)
-      .in('status', LOADED_STATUSES).or('sales_type.is.null,sales_type.neq.refund').order('id').range(a,b)),
+      .in('status', [...LOADED_STATUSES, 'picked_up']).or('sales_type.is.null,sales_type.neq.refund').order('id').range(a,b)),
     fetchAll((a,b) => db.from('deliveries').select(OPENING_STOCK_COLUMNS).eq('no_stock', true)
       .like('reschedule_reason', rolledNoStockFor(day)).in('status', ['pending','assigned'])
       .or('sales_type.is.null,sales_type.neq.refund').order('id').range(a,b)),
@@ -24,18 +25,18 @@ async function roundLoad(db: SupabaseClient, day: string, products: CountCatalog
     byProduct.set(v.product_id, group)
   }
   const catalogue = products.map(p => ({ id: p.id, name: p.name, product_variants: byProduct.get(p.id) }))
-  return splitLoad(liveOpeningRows(due, rolled, day), catalogue)
+  return { ...splitLoad(liveOpeningRows(due, rolled, day), catalogue), ...countIssues(due, catalogue, day) }
 }
 
 async function campaigns(db: SupabaseClient, products: CountCatalogue) {
   // Only product IDs and the snapshot time leave the server. Never refresh ads,
   // expose campaign metrics or pass account credentials to the storekeeper.
   const [{ data, error }, links] = await Promise.all([
-    db.from('ads_cache').select('campaigns,last_refresh').eq('cache_key','today_spend').maybeSingle(),
+    db.from('ads_cache').select('accounts,campaigns,last_refresh').eq('cache_key','today_spend').maybeSingle(),
     readCampaignLinks(db, 'ids'),
   ])
-  if (error || !Array.isArray(data?.campaigns) || !Number.isFinite(Date.parse(data.last_refresh))) return null
-  return { ...advertisedProducts(data.campaigns, links, new Set(products.map(p => p.id))), asOf: data.last_refresh }
+  if (error || !data) return null
+  return stockCampaigns(data, links, new Set(products.map(p => p.id)), Date.now())
 }
 
 export async function countReferences(db: SupabaseClient, products: CountCatalogue, requested?: string): Promise<CountReferences> {
@@ -50,5 +51,6 @@ export async function countReferences(db: SupabaseClient, products: CountCatalog
       .select('product_id,counted_qty,stock_counts!inner(count_date,reviewed_at,status)')
       .eq('stock_counts.status','approved').order('id').range(a,b)).then(countHistory).catch(() => null),
   ])
-  return { today, day, next, load: round?.load ?? null, unresolved: round?.unresolved ?? 0, campaigns: ads, history }
+  return { today, day, next, load: round?.load ?? null, unresolved: round?.unresolved ?? 0,
+    issued: round?.issued ?? {}, unmatchedIssues: round?.unmatchedIssues ?? 0, campaigns: ads, history }
 }
