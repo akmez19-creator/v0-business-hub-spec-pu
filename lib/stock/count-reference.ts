@@ -11,7 +11,9 @@ export type CountReferences = {
   day: string; today: string; next: string
   load: Record<string, LoadReference> | null
   unresolved: number
-  campaigns: { ids: string[]; asOf: string; unmapped: number } | null
+  issued: Record<string, number>
+  unmatchedIssues: number
+  campaigns: { ids: string[]; asOf: string; unmapped: number; partial: boolean; stale: boolean } | null
   history: Record<string, PriorCount[]> | null
 }
 
@@ -28,8 +30,8 @@ export function splitLoad(rows: LiveOpeningRow[], catalogue: CountCatalogue) {
     }
     const item = load[id] ??= { planned: 0, carried: 0, issued: 0, stillToIssue: 0, priorIssue: 0, notLoaded: 0 }
     if (row.noStock) { item.notLoaded += row.qty; continue }
-    if (row.issuedWithoutCall) { if (row.issued) item.priorIssue += row.qty; continue }
     const carried = Math.max(0, Math.min(row.qty, row.vanQty ?? (row.fromVan ? row.qty : 0)))
+    if (row.issuedWithoutCall) { if (row.issued) item.priorIssue += row.qty - carried; continue }
     item.planned += row.qty
     item.carried += carried
     if (row.issued) item.issued += row.qty - carried
