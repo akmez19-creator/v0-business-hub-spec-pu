@@ -5,6 +5,7 @@ import { RecruitmentError } from './validation'
 import { ownerOf } from './ingest'
 import { conversation, dialogueMessages } from './conversation'
 import { acceptedWindow } from './invitations'
+import { isFollowUpInvitation } from './application'
 import { understandRecruitment, type Reading } from './understand'
 import type { Turn } from './store'
 
@@ -40,7 +41,9 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
   if (!t || t.inbound_id!==inbound || t.status || t.resolved || t.restricted || t.reason ||
       t.received<=c.mode_since || Date.now()-t.received.getTime()>600000 || Date.now()<t.received.getTime() ||
       turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))) return null
-  const {previous}=conversation(turns)
+  const {previous,followUp}=conversation(turns)
+  // Exact follow-ups on a completed application have a fixed, calendar-backed response.
+  if (followUp) return null
   // A direct acceptance is a deterministic transaction. Never delegate it to AI.
   if (previous?.reply && acceptedWindow(t.body,previous.reply,await slots(db),c.settings.location)) return null
   if (!await sameExchange(db,a,turns)) return null
@@ -85,8 +88,11 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
     if (!await sameExchange(db,a,turns)) return null
     const counts=(await db.query(`select count(*)::int as hourly,count(*) filter(where applicant_id=$1)::int as personal
       from recruitment.turns where claimed>now()-interval '1 hour'`,[id])).rows[0]
-    // Allow a single transactional confirmation after the five intake replies.
-    if (counts.hourly>=60 || counts.personal>=(booking?6:5)) return null
+    // Five regular replies. A window opened after intake can still get one
+    // invitation and its explicit acceptance, both within the shared cap.
+    const followUpOffer = isFollowUpInvitation(booking ? previous?.reply ?? '' : text)
+    const personalLimit = 5 + Number(followUpOffer) + Number(!!booking)
+    if (counts.hourly>=60 || counts.personal>=personalLimit) return null
   }
   const updated=await db.query(`update recruitment.turns set claimed=clock_timestamp(),status='sending',reply=$3,reason=null
     where channel=$1 and inbound_id=$2 and status is null and resolved=false returning inbound_id`,[a.channel,t.inbound_id,text])
