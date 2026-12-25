@@ -21,6 +21,7 @@ import { CmsReasonPopup } from './cms-reason-popup'
 import { NwdReasonPopup } from './nwd-reason-popup'
 import { Drive3D } from './drive-3d'
 import { MapAi } from './map-ai'
+import { PinAddressSearch } from './pin-address-search'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 
@@ -417,11 +418,6 @@ export function DeliveryMap({
   const [locationLinkInput, setLocationLinkInput] = useState<string | null>(null) // pin id being edited
   const [locationLinkValue, setLocationLinkValue] = useState('')
   const [savingPin, setSavingPin] = useState(false)
-  const [streetSearch, setStreetSearch] = useState('')
-  const [streetResults, setStreetResults] = useState<{ place_name: string; center: [number, number]; text: string }[]>([])
-  const [streetSearching, setStreetSearching] = useState(false)
-  const streetSearchTimeout = useRef<NodeJS.Timeout | null>(null)
-  
   // General map search (all Mauritius)
   const [showMapSearch, setShowMapSearch] = useState(false)
   const [mapSearchQuery, setMapSearchQuery] = useState('')
@@ -1927,7 +1923,6 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
     return
   }
   setPlacingPin(pin); setShowClientList(false); setClientSearch(''); setExpandedRegions(new Set()); setSelectedPin(null); setSelectedRegion(null)
-  setStreetSearch(''); setStreetResults([]); setNoStreetResults(false) // Clear street search
   const regionMatch = regions.find(r => r.locality === pin.locality)
   // Get current pitch from the map itself (most reliable)
   const currentPitch = mapRef.current?.getPitch() ?? 0
@@ -1954,7 +1949,7 @@ const confirmPinPlacement = useCallback(async () => {
   const ids = placingPin.itemIds?.length ? placingPin.itemIds : [placingPin.id]
   const pinLocality = placingPin.locality // Save the region before clearing
   await Promise.all(ids.map(id => updateDeliveryLocation(id, center.lat, center.lng, 'manual_pin')))
-  setSavingPin(false); setPlacingPin(null); setStreetSearch(''); setStreetResults([])
+  setSavingPin(false); setPlacingPin(null)
     // Re-open client list with the same region expanded so user can continue with next client
     if (pinLocality) {
       setClientSearch(pinLocality)
@@ -1963,168 +1958,6 @@ const confirmPinPlacement = useCallback(async () => {
     setShowClientList(true)
 router.refresh()
   }, [placingPin, router])
-  
-  // ── Street/Building search for pin placement ──
-  const [noStreetResults, setNoStreetResults] = useState(false)
-  
-  // Helper: calculate distance between two points in km
-  const getDistanceKm = (lat1: number, lng1: number, lat2: number, lng2: number) => {
-    const R = 6371 // Earth radius in km
-    const dLat = (lat2 - lat1) * Math.PI / 180
-    const dLng = (lng2 - lng1) * Math.PI / 180
-    const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-              Math.sin(dLng/2) * Math.sin(dLng/2)
-    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a))
-  }
-  
-  const searchStreet = useCallback(async (query: string) => {
-    console.log('[v0] searchStreet called with:', query, 'mapboxToken:', !!mapboxToken, 'placingPin:', !!placingPin)
-    if (!query.trim() || !mapboxToken || !placingPin) {
-      console.log('[v0] searchStreet early return - missing data')
-      setStreetResults([])
-      setNoStreetResults(false)
-      return
-    }
-    if (query.length < 2) {
-      console.log('[v0] searchStreet early return - query too short')
-      setStreetResults([])
-      setNoStreetResults(false)
-      return
-    }
-    console.log('[v0] searchStreet proceeding with search')
-    setStreetSearching(true)
-    setNoStreetResults(false)
-    
-    // Get region center coordinates
-    const regionMatch = regions.find(r => r.locality === placingPin.locality)
-    const regionLat = regionMatch?.lat ?? -20.2
-    const regionLng = regionMatch?.lng ?? 57.5
-    const MAX_DISTANCE_KM = 5 // Only show results within 5km of region
-    
-    const queryLower = query.toLowerCase()
-    const allResults: { place_name: string; center: [number, number]; text: string; distance: number }[] = []
-    const seen = new Set<string>()
-    
-    try {
-      // 1. Use Mapbox Tilequery API to search ALL POIs in the region (not just visible ones)
-      // This finds all POIs within 5km radius of the region center
-      const tilequeryUrl = `https://api.mapbox.com/v4/mapbox.mapbox-streets-v8/tilequery/${regionLng},${regionLat}.json?radius=5000&limit=50&layers=poi_label&access_token=${mapboxToken}`
-      console.log('[v0] Tilequery URL:', tilequeryUrl)
-      const tqRes = await fetch(tilequeryUrl)
-      const tqData = await tqRes.json()
-      console.log('[v0] Tilequery response:', tqData.features?.length || 0, 'features', tqData.message || '')
-      
-      if (tqData.features) {
-        tqData.features.forEach((f: any) => {
-          const name = f.properties?.name || f.properties?.name_en || ''
-          const nameKey = name.toLowerCase()
-          if (name && nameKey.includes(queryLower) && !seen.has(nameKey)) {
-            const coords = f.geometry?.coordinates
-            if (coords && coords.length >= 2) {
-              const dist = getDistanceKm(regionLat, regionLng, coords[1], coords[0])
-              if (dist <= MAX_DISTANCE_KM) {
-                seen.add(nameKey)
-                allResults.push({
-                  text: name,
-                  place_name: `${name}, ${placingPin.locality}`,
-                  center: [coords[0], coords[1]] as [number, number],
-                  distance: dist
-                })
-              }
-            }
-          }
-        })
-      }
-      
-      // 2. Also search visible map features (backup for any missed POIs)
-      if (mapRef.current) {
-        const features = mapRef.current.queryRenderedFeatures(undefined, {
-          layers: ['poi-label', 'poi-label-minor', 'road-label', 'road-label-simple']
-        })
-        
-        features.forEach((f: any) => {
-          const name = f.properties?.name || f.properties?.name_en || ''
-          const nameKey = name.toLowerCase()
-          if (name && nameKey.includes(queryLower) && !seen.has(nameKey)) {
-            const coords = f.geometry?.coordinates
-            if (coords && coords.length >= 2) {
-              const dist = getDistanceKm(regionLat, regionLng, coords[1], coords[0])
-              if (dist <= MAX_DISTANCE_KM) {
-                seen.add(nameKey)
-                allResults.push({
-                  text: name,
-                  place_name: `${name}, ${placingPin.locality}`,
-                  center: [coords[0], coords[1]] as [number, number],
-                  distance: dist
-                })
-              }
-            }
-          }
-        })
-      }
-      
-      // 3. Also search via Mapbox Geocoding API for addresses/streets
-      const delta = 0.05 // ~5km radius bbox
-      const bbox = `${regionLng - delta},${regionLat - delta},${regionLng + delta},${regionLat + delta}`
-      const proximity = `${regionLng},${regionLat}`
-      const url = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodeURIComponent(query)}.json?access_token=${mapboxToken}&bbox=${bbox}&proximity=${proximity}&limit=8&types=address,poi`
-      const res = await fetch(url)
-      const data = await res.json()
-      
-      if (data.features) {
-        data.features.forEach((f: any) => {
-          const text = f.text || f.place_name.split(',')[0]
-          const textKey = text.toLowerCase()
-          const [lng, lat] = f.center
-          const dist = getDistanceKm(regionLat, regionLng, lat, lng)
-          if (dist <= MAX_DISTANCE_KM && !seen.has(textKey)) {
-            seen.add(textKey)
-            allResults.push({
-              place_name: f.place_name,
-              center: f.center as [number, number],
-              text,
-              distance: dist
-            })
-          }
-        })
-      }
-      
-      // Sort by distance (closest first)
-      allResults.sort((a, b) => a.distance - b.distance)
-      console.log('[v0] Total results found:', allResults.length, allResults.map(r => r.text))
-      
-      if (allResults.length > 0) {
-        setStreetResults(allResults.slice(0, 10).map(r => ({ text: r.text, place_name: r.place_name, center: r.center })))
-        setNoStreetResults(false)
-      } else {
-        setStreetResults([])
-        setNoStreetResults(true)
-      }
-    } catch (e) {
-      console.error('[v0] Street search error:', e)
-      setStreetResults([])
-      setNoStreetResults(true)
-    }
-    setStreetSearching(false)
-  }, [mapboxToken, placingPin, regions])
-  
-  // Debounced street search
-  const handleStreetSearchChange = useCallback((value: string) => {
-    setStreetSearch(value)
-    if (streetSearchTimeout.current) clearTimeout(streetSearchTimeout.current)
-    streetSearchTimeout.current = setTimeout(() => searchStreet(value), 300)
-  }, [searchStreet])
-  
-  // Select a street result and fly to it
-  const selectStreetResult = useCallback((result: { center: [number, number]; place_name: string }) => {
-    if (!mapRef.current) return
-    // Get current pitch from the map itself (most reliable)
-    const currentPitch = mapRef.current.getPitch()
-    mapRef.current.flyTo({ center: result.center, zoom: 18, pitch: currentPitch, duration: 1200, essential: true })
-    setStreetResults([])
-    setStreetSearch('')
-  }, [])
   
   // ── Paste location link handler ──
   const handlePasteLocationLink = useCallback(async (pin: DeliveryPin, link: string) => {
@@ -4291,58 +4124,21 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
               <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-px h-12 bg-cyan-400/40" />
             </div>
           </div>
-          <div className="absolute top-3 left-3 right-3 z-40 flex flex-col gap-2">
-            {/* Compact pin info badge in top-left corner */}
-            {/* Compact header: name badge + search in one row */}
-            <div className="flex items-center gap-2">
-              <div className="flex-shrink-0 bg-cyan-500/20 backdrop-blur-xl border border-cyan-400/30 rounded-lg px-2 py-1 pointer-events-none">
-                <div className="flex items-center gap-1.5">
-                  <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                  <p className="text-[9px] font-bold text-white truncate max-w-[80px]">{placingPin.customerName}</p>
-                </div>
-              </div>
-              <div className="relative flex-1">
-                <div className="flex items-center gap-2 bg-black/80 backdrop-blur-xl border border-white/20 rounded-lg px-2.5 py-1.5">
-                  <Search className="w-3.5 h-3.5 text-white/50 flex-shrink-0" />
-                  <input
-                    type="text"
-                    value={streetSearch}
-                    onChange={(e) => handleStreetSearchChange(e.target.value)}
-                    placeholder="Search..."
-                    className="flex-1 bg-transparent text-white text-xs placeholder:text-white/40 outline-none min-w-0"
-                    autoComplete="off"
-                  />
-                  {streetSearching && (
-                    <div className="w-3.5 h-3.5 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin" />
-                  )}
-                </div>
-{/* Search Results Dropdown */}
-                {streetResults.length > 0 && (
-                  <div className="absolute top-full left-0 right-0 mt-1 bg-black/95 backdrop-blur-xl border border-white/20 rounded-xl overflow-hidden max-h-[180px] overflow-y-auto z-50">
-                    {streetResults.map((result, idx) => (
-                      <button
-                        key={idx}
-                        onClick={() => selectStreetResult(result)}
-                        className="w-full px-3 py-2 text-left hover:bg-white/10 active:bg-white/20 transition border-b border-white/5 last:border-0"
-                      >
-                        <p className="text-xs font-semibold text-white truncate">{result.text}</p>
-                        <p className="text-[9px] text-white/50 truncate">{result.place_name}</p>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {/* No Results Message */}
-                {noStreetResults && streetSearch.length >= 2 && !streetSearching && (
-                  <div className="absolute top-full left-0 right-0 mt-1 bg-black/95 backdrop-blur-xl border border-white/20 rounded-xl p-2 z-50">
-                    <p className="text-xs text-white/50 text-center">No results for "{streetSearch}"</p>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-          <div className="absolute bottom-36 left-3 right-3 z-40 flex items-center gap-2">
+          <PinAddressSearch
+            key={placingPin.id}
+            pin={placingPin}
+            token={mapboxToken}
+            mapRef={mapRef}
+            region={getRegionOverride(placingPin.locality) ?? regions.find(r => r.locality === placingPin.locality)}
+            onSelect={center => {
+              const map = mapRef.current
+              if (map) map.flyTo({ center, zoom: 18, pitch: map.getPitch(), duration: 1200, essential: true })
+            }}
+          />
+          <div className="absolute left-3 right-3 z-40 flex items-center gap-2"
+            style={{ bottom: 'max(calc(.75rem + env(safe-area-inset-bottom, 0px)), min(9rem, 50% - 6rem))' }}>
             {/* Compact action row - all in one line */}
-            <button onClick={() => { setPlacingPin(null); setStreetSearch(''); setStreetResults([]) }}
+            <button onClick={() => { setPlacingPin(null) }}
               className="h-10 px-4 flex items-center justify-center gap-1.5 rounded-lg bg-zinc-800/90 backdrop-blur-xl border border-white/10 text-white/60 font-semibold text-xs active:scale-95 transition">
               <X className="w-3.5 h-3.5" /> Cancel
             </button>
