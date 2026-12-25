@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { applicationReceipt, explainReview, isProgressQuestion, receiptLanguage } from './application'
-import { acceptedWindow, languages } from './invitations'
+import { acceptedWindow, alternateDateReply, languages } from './invitations'
 
 const window = { id:'open', autoInvite:true, paused:false, capacity:1, booked:4,
   start:'2088-01-05T06:00:00Z', end:'2088-01-05T08:00:00Z' }
@@ -30,7 +30,38 @@ it.each(languages)('requests the ID copy in person and still honours the exact e
     expect(acceptedWindow(consent,sent,[window],'Different venue')).toBeNull()
     expect(acceptedWindow(consent,sent.replace('10:00','11:00'),[window],place)).toBeNull()
     expect(acceptedWindow(consent,sent.replace('BRN','CV'),[window],place)).toBeNull()
+    const pasted='Sorry for the delay. '+sent.replace(/\s+/gu,' ')
+    expect(acceptedWindow(consent,pasted,[window],place)).toBeNull()
+    for(const source of [sent,pasted]){
+      const preference=alternateDateReply(source,[window],place)
+      expect(preference).toContain('10:00–12:00')
+      expect(acceptedWindow(consent,preference,[window],place)).toBeNull()
+      expect(alternateDateReply(source,[{...window,paused:true}],place)).toBeNull()
+      expect(alternateDateReply(source,[window],'Another venue')).toBeNull()
+      expect(alternateDateReply(source.replace('10:00','11:00'),[window],place)).toBeNull()
+    }
   }
+})
+
+it('compares dates in Mauritius and ignores disabled, paused, same-day and staff-only appointments',()=>{
+  const offered={...window,start:'2088-01-04T21:00:00Z',end:'2088-01-04T22:00:00Z'}
+  const next={...window,id:'other',start:'2088-01-06T06:00:00Z',end:'2088-01-06T08:00:00Z'}
+  const sent=applicationReceipt(true,'en',offered,place)
+  const sameDay={...window,id:'later'}
+  for(const other of [sameDay,{...next,autoInvite:false},{...next,paused:true},{...next,end:undefined}]){
+    const draft=alternateDateReply(sent,[offered,other],place)
+    expect(draft).toContain('01:00–02:00')
+    expect(draft).not.toContain('Reply YES')
+  }
+  const alternative=alternateDateReply(sent,[offered,sameDay,next],place)
+  expect(alternative).toContain('6 January 2088')
+  expect(alternative).toContain('photocopy of your National ID')
+  expect(acceptedWindow('YES',alternative,[offered,sameDay,next],place)?.slot).toBe(next)
+  const again=alternateDateReply(alternative!,[offered,sameDay,next],place)
+  expect(again).toMatch(/which day/i)
+  expect(again).not.toContain('Reply YES')
+  expect(acceptedWindow('YES',alternative,[offered,sameDay],place)).toBeNull()
+  expect(alternateDateReply('Can you come Monday?',[offered,next],place)).toBeNull()
 })
 
 it.each(languages)('keeps the receipt language and excludes prior invitations (%s)', lang=>{

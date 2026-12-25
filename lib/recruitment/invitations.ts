@@ -1,4 +1,5 @@
 import type { Slot } from './contract'
+import { todayInMauritius } from '../business-date'
 
 export type Lang = 'en' | 'fr' | 'mfe'
 export const languages = ['en','fr','mfe'] as const
@@ -42,23 +43,68 @@ function renderInvitation(slot:Slot, place:string, language:Lang, documents:stri
   }[language]
 }
 
-// Match what we actually offered. Never let the model or applicant choose a
-// slot ID, create an appointment from a generic yes, or switch to a newer date.
-export function acceptedWindow(text:string, sent:string|null, slots:Slot[], place:string) {
-  if (!sent || !place.trim() || !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présent[e]?)?|wi(?: mo pou vini)?)[.!\s]*$/iu.test(text.trim())) return null
+function offeredWindow(sent:string, slots:Slot[], place:string, purpose:'booking'|'question') {
+  if (!place.trim()) return null
+  // For a question only, tolerate a staff-pasted invitation with reflowed
+  // line breaks. Consent still requires the original, exact two-line separator.
+  const matches=(offer:string)=>sent.endsWith('\n\n'+offer) ||
+    (purpose==='question' && (' '+sent).replace(/\s+/gu,' ').endsWith(' '+offer.replace(/\s+/gu,' ')))
   for (const slot of slots) {
     if (!slot.autoInvite || !slot.end || slot.paused || Date.parse(slot.end)<=Date.now()) continue
     for (const lang of languages) {
-      if (!sent.endsWith('\n\n'+invitation(slot,place,lang)) &&
-          !sent.endsWith('\n\n'+renderInvitation(slot,place,lang,previousDocuments[lang]))) continue
-      const when=windowText(slot,lang)
-      const reply={
-        en:'Thanks, your rider interview is confirmed for '+when+'.\n'+place.trim(),
-        fr:'Merci, votre entretien de livreur est confirmé pour le '+when+'.\n'+place.trim(),
-        mfe:'Mersi, ou interview pou travay livreur konfirme pou le '+when+'.\n'+place.trim(),
-      }[lang]
-      return {slot,reply}
+      if (matches(invitation(slot,place,lang)) || matches(renderInvitation(slot,place,lang,previousDocuments[lang])))
+        return {slot,lang}
     }
   }
   return null
+}
+
+// Match what we actually offered. Never let the model or applicant choose a
+// slot ID, create an appointment from a generic yes, or switch to a newer date.
+export function acceptedWindow(text:string, sent:string|null, slots:Slot[], place:string) {
+  if (!sent || !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présent[e]?)?|wi(?: mo pou vini)?)[.!\s]*$/iu.test(text.trim())) return null
+  const offered=offeredWindow(sent,slots,place,'booking')
+  if (!offered) return null
+  const {slot,lang}=offered
+  const when=windowText(slot,lang)
+  const reply={
+    en:'Thanks, your rider interview is confirmed for '+when+'.\n'+place.trim(),
+    fr:'Merci, votre entretien de livreur est confirmé pour le '+when+'.\n'+place.trim(),
+    mfe:'Mersi, ou interview pou travay livreur konfirme pou le '+when+'.\n'+place.trim(),
+  }[lang]
+  return {slot,reply}
+}
+
+export function alternateDateReply(sent:string, slots:Slot[], place:string) {
+  const offered=offeredWindow(sent,slots,place,'question')
+  if (!offered) return null
+  const {slot,lang}=offered
+  const day=todayInMauritius(new Date(slot.start))
+  // Only admin-enabled open windows can be offered in chat. A second time
+  // on the same Mauritius calendar day is not an alternative date.
+  const alternatives=slots.filter(s=>s.autoInvite && !s.paused && s.end &&
+    Date.parse(s.start)>Date.now()+3600000 && Date.parse(s.end)>Date.parse(s.start) &&
+    todayInMauritius(new Date(s.start))!==day)
+  // The diary is chronological. Move forward rather than bouncing between
+  // the first two invitations when someone asks for another day again.
+  const alternative=alternatives.find(s=>todayInMauritius(new Date(s.start))>day)
+  if (alternative) {
+    const intro={en:'We have another date available.',fr:'Nous avons une autre date disponible.',
+      mfe:'Ena enn lot dat disponib.'}[lang]
+    return intro+'\n\n'+invitation(alternative,place,lang)
+  }
+  if (alternatives.length) return {
+    en:'I don’t have a later interview date to offer right now. Which day would suit you better? Our team can review your preference.',
+    fr:'Je n’ai pas de date d’entretien plus tardive à vous proposer pour le moment. Quel jour vous conviendrait mieux ? Notre équipe pourra examiner votre demande.',
+    mfe:'Pou lemoman, mo pena enn dat interview pli tar pou propoze. Ki zour pou pli bon pou ou? Nou lekip pou get ou demann.',
+  }[lang]
+  if (!(Date.parse(slot.start)>Date.now()+3600000)) return null
+  const when=windowText(slot,lang)
+  // This asks for a preference. Never append an invitation or treat a
+  // subsequent "yes" to this question as consent to the original date.
+  return {
+    en:'The only interview date I can offer right now is '+when+'. Which day would suit you better? Our team can review your preference.',
+    fr:'La seule date d’entretien que je peux vous proposer pour le moment est le '+when+'. Quel jour vous conviendrait mieux ? Notre équipe pourra examiner votre demande.',
+    mfe:'Pou lemoman, sel dat interview ki mo kapav propoze se '+when+'. Ki zour pou pli bon pou ou? Nou lekip pou get ou demann.',
+  }[lang]
 }
