@@ -36,12 +36,13 @@ beforeAll(async()=>{
   const migration=readFileSync('scripts/sql/20261225_recruitment.sql','utf8')
   await pg.exec(migration)
   await pg.exec(migration)
+  await pg.exec('create temp table defaults as select settings from recruitment.control')
 },30000)
 beforeEach(async()=>{
   await pg.exec(`truncate recruitment.applicants,recruitment.turns,recruitment.slots,recruitment.activity,messenger_messages,
     messenger_conversations,whatsapp_conversations,whatsapp_messages,inbox_ad_clicks;
     update recruitment.control set revision=0,installed_at=now()-interval '1 hour',last_scan=now()-interval '5 minutes',
-      settings=jsonb_set(settings,'{mode}','"paused"'),mode_since=now()-interval '1 hour';`)
+      settings=(select settings from defaults),mode_since=now()-interval '1 hour';`)
 })
 afterAll(()=>pg.close())
 it('starts paused with no direct grants and no order, payroll or stock tables',async()=>{
@@ -347,11 +348,164 @@ it('reserves a single approved automatic answer for a new enquiry and none once 
   expect(await reserve(db,second.id,second)).toBeNull()
 })
 
+async function openInterviewWindow(){
+  await pg.exec(`update recruitment.control set settings=settings||'{"invite":false,"location":"Made By Moris Office, La Marie"}'::jsonb`)
+  await save({type:'createWindow',start:'2088-01-05T06:00:00Z',end:'2088-01-05T08:00:00Z',autoInvite:true})
+}
+
+async function completedBeforeWindow(){
+  const {applicantId,exchange}=await messengerClarification()
+  const receipt=await exchange('full','Full time',35)
+  expect(receipt).toMatch(/received/i)
+  expect(receipt).not.toMatch(/interview/i)
+  return applicantId
+}
+
+async function unansweredWhy(){
+  const applicantId=await completedBeforeWindow()
+  // Reproduce the old receipt and the channel timeline before the next scan.
+  const original='Thank you. We’ve received your rider application details. Our team will review them.'
+  await pg.query("update recruitment.turns set reply=$1 where inbound_id='full'",[original])
+  await pg.query("update messenger_messages set body=$1,raw=jsonb_set(raw,'{message,text}',to_jsonb($1::text)) where mid='reply-full'",[original])
+  await pg.exec(`update inbox_ad_clicks set clicked_at=clicked_at-interval '370 seconds';
+    update messenger_messages set created_at=created_at-interval '370 seconds';
+    update recruitment.turns set received=received-interval '370 seconds',
+      claimed=received-interval '365 seconds',sent_at=received-interval '360 seconds';
+    update recruitment.control set last_scan=now()-interval '350 seconds';`)
+  await message('why','Why ?',345)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'why'}])
+  // The first question was already picked up but never answered. Do not replay it.
+  await openInterviewWindow()
+  expect(await ingest(db)).toEqual([])
+  return applicantId
+}
+
+it('offers one open interview when a previously acknowledged applicant follows “Why ?” with “??” 329 seconds later',async()=>{
+  const applicantId=await unansweredWhy()
+  await message('nudge','??',16)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'nudge'}])
+  expect(await reserve(db,applicantId,{inbound:'why'})).toBeNull()
+  expect(await contextForReading(db,applicantId,'nudge')).toBeNull()
+  const offer=await reserve(db,applicantId,{inbound:'nudge'})
+  expect(offer,'A delayed nudge after an unanswered application question should receive the new invitation').toBeTruthy()
+  expect(offer?.text).toMatch(/interview/i)
+  expect(offer?.text).toMatch(/10:00.*12:00/)
+  expect(offer?.text).toContain('Made By Moris Office, La Marie')
+  expect(offer?.text).toMatch(/character|morality/i)
+  expect(offer?.text).toMatch(/\bBRN\b/i)
+  expect(offer?.text).not.toMatch(/\b(?:glue|order|booked|scheduled|hired)\b/i)
+  await settle(db,offer!,'invite')
+  await message('invite',offer!.text,12,'out')
+  expect(await reserve(db,applicantId,{inbound:'nudge'})).toBeNull()
+  expect(await ingest(db)).toEqual([])
+  const {applicants,slots}=await desk()
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:'new',slotId:null})
+  expect(applicants[0].messages.filter(m=>m.direction==='out' && m.text.includes('La Marie'))).toHaveLength(1)
+  expect(slots[0].booked).toBe(0)
+  await message('attending','YES',5)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'attending'}])
+  const confirmation=await reserve(db,applicantId,{inbound:'attending'})
+  expect(confirmation?.text).toMatch(/interview/i)
+  await settle(db,confirmation!,'confirmed')
+  expect(await reserve(db,applicantId,{inbound:'attending'})).toBeNull()
+  const booked=await desk()
+  expect(booked.applicants[0]).toMatchObject({id:applicantId,stage:'scheduled',slotId:slots[0].id})
+  expect(booked.slots[0].booked).toBe(1)
+})
+
+it.each(['native reply','mixed enquiry'])('keeps a delayed nudge with staff after a %s',async scenario=>{
+  const applicantId=await unansweredWhy()
+  if(scenario==='native reply') await message('staff','Do you still want this rider job?',90,'out')
+  else await message('mixed','I want a rider job and a refund for my order',90)
+  await message('nudge','??',16)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'nudge'}])
+  expect(await reserve(db,applicantId,{inbound:'nudge'})).toBeNull()
+  const {applicants,slots}=await desk()
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:'new',slotId:null})
+  expect(slots[0].booked).toBe(0)
+})
+
+it('explains the team review for “Why ?” after a receipt when there is no open interview window',async()=>{
+  const applicantId=await completedBeforeWindow()
+  await message('why','Why ?',15)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'why'}])
+  const answer=await reserve(db,applicantId,{inbound:'why'})
+  expect(answer,'The applicant should receive an explanation of the review').toBeTruthy()
+  expect(answer?.text).toMatch(/team/i)
+  expect(answer?.text).toMatch(/review|check|look (?:at|over)/i)
+  expect(answer?.text).not.toMatch(/booked|scheduled|hired|La Marie|BRN|glue/i)
+  expect((await desk()).applicants[0]).toMatchObject({id:applicantId,stage:'new',slotId:null})
+})
+
+it.each([false,true])('allows only the offer and consent after five replies, including an older review explanation (%s)',async legacy=>{
+  const applicantId=await completedBeforeWindow()
+  await message('why','Why ?',20)
+  await ingest(db)
+  const explanation=await reserve(db,applicantId,{inbound:'why'})
+  expect(explanation?.text).toMatch(/review/i)
+  await settle(db,explanation!,'review')
+  const reply=legacy?'You’ve already applied through this chat. Our team will review your details. There’s no need to apply again.':explanation!.text
+  if(legacy) await pg.query("update recruitment.turns set reply=$1 where inbound_id='why'",[reply])
+  await message('review',reply,16,'out')
+  expect((await pg.query("select count(*)::int n from recruitment.turns where claimed is not null")).rows).toEqual([{n:5}])
+  await openInterviewWindow()
+  expect(await ingest(db)).toEqual([])
+  await message('next','When is the next interview?',9)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'next'}])
+  const invitation=await reserve(db,applicantId,{inbound:'next'})
+  expect(invitation?.text).toMatch(/La Marie[\s\S]+YES/)
+  expect((await desk()).slots[0].booked).toBe(0)
+  await settle(db,invitation!,'offer')
+  await message('offer',invitation!.text,7,'out')
+  await message('consent','YES',4)
+  await ingest(db)
+  expect((await reserve(db,applicantId,{inbound:'consent'}))?.text).toMatch(/interview is confirmed/)
+  expect(await reserve(db,applicantId,{inbound:'consent'})).toBeNull()
+  expect((await desk()).slots[0].booked).toBe(1)
+})
+
+it('does not extend the five-reply limit for normal questions',async()=>{
+  const {applicantId,exchange}=await messengerClarification()
+  await exchange('full','Full time',37)
+  await exchange('next','Why?',22)
+  await message('pay','How much do you pay?',6)
+  await ingest(db)
+  expect((await desk()).applicants[0].draft).toMatch(/Rs 75/)
+  expect(await reserve(db,applicantId,{inbound:'pay'})).toBeNull()
+})
+
+it.each(['takeover','paused','closed','faq off','collection off','resolved','withdrawn','timed out'])(
+  'keeps follow-up invitations off after %s',async scenario=>{
+    const id=await unansweredWhy()
+    if(scenario==='takeover') await save({type:'take',id},store)
+    if(scenario==='paused') await save({type:'pause'})
+    if(scenario==='closed') await pg.exec("update recruitment.control set settings=jsonb_set(settings,'{intake}','\"closed\"')")
+    if(scenario==='faq off') await pg.exec("update recruitment.control set settings=jsonb_set(settings,'{faq}','false')")
+    if(scenario==='collection off') await pg.exec("update recruitment.control set settings=jsonb_set(settings,'{collect}','false')")
+    if(scenario==='resolved') await save({type:'resolve',id})
+    if(scenario==='withdrawn') await save({type:'stage',stage:'withdrawn',id})
+    if(scenario==='timed out') await pg.exec("update recruitment.turns set received=received-interval '25 hours' where status='sent'")
+    await message('nudge','??',16)
+    await ingest(db)
+    expect(await reserve(db,id,{inbound:'nudge'})).toBeNull()
+    expect((await desk()).slots[0].booked).toBe(0)
+  })
+
+it('does not accept YES to an application receipt as consent to a newly opened interview',async()=>{
+  const applicantId=await completedBeforeWindow()
+  await openInterviewWindow()
+  await message('yes-without-offer','YES',15)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'yes-without-offer'}])
+  expect(await reserve(db,applicantId,{inbound:'yes-without-offer'})).toBeNull()
+  const {applicants,slots}=await desk()
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:'new',slotId:null})
+  expect(slots[0].booked).toBe(0)
+})
+
 async function offeredInterview(atPersonalLimit=false){
   const {applicantId,exchange}=await messengerClarification()
   if(atPersonalLimit) await exchange('pay-before-offer','How much do you pay?',46)
-  await pg.exec(`update recruitment.control set settings=settings||'{"invite":false,"location":"Made By Moris Office, La Marie"}'::jsonb`)
-  await save({type:'createWindow',start:'2088-01-05T06:00:00Z',end:'2088-01-05T08:00:00Z',autoInvite:true})
+  await openInterviewWindow()
   const invitation=await exchange('available','Full time',33)
   expect(invitation).toMatch(/interview/i)
   expect(invitation).toMatch(/10:00.*12:00/)

@@ -4,7 +4,8 @@ import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { RecruitmentError } from './validation'
 import { todayInMauritius } from '../business-date'
 import { bookable } from './contract'
-import { INTAKE_RECEIPTS, planRecruitmentReply } from './routing'
+import { planRecruitmentReply } from './routing'
+import { explainReview, INTAKE_RECEIPTS } from './application'
 import { conversation } from './conversation'
 import type { Reading } from './understand'
 import type { Applicant, Command, Desk, Role, Settings, Slot, Stage } from './contract'
@@ -99,7 +100,13 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   if (a.owner_id || settings.mode==='paused' || t.reason) return {...empty,open:true,reason:t.reason??'Waiting for a staff reply.'}
   const slot = diary.find(s=>bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const window = diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)
-  const {pending,previous}=conversation(turns)
+  const {pending,previous,followUp}=conversation(turns)
+  if (followUp && previous?.reply && a.stage==='new' && !a.slot_id) {
+    const draft=settings.intake==='open' && settings.collect && settings.faq && reading?.intent!=='staff'
+      ? explainReview(followUp,previous.reply,window,settings.location) : null
+    return {open:true,draft,automatic:!!draft && settings.mode==='automatic',
+      reason:draft?null:'Check the application and the latest question.'}
+  }
   const result=planRecruitmentReply({text:pending.map(x=>x.body).join('\n'),settings,stage:a.stage,slot:a.stage==='shortlisted'?slot:null,
     name:a.name, details:a.details, lastReply:previous?.reply, acknowledged:t.acknowledged,reading,window,
     history:turns.filter(x=>!x.restricted && !x.reason && t.received.getTime()-x.received.getTime()<7*86400_000).map(x=>x.body).reverse()})

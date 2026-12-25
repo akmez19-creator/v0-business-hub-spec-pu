@@ -1,8 +1,35 @@
 import type { Turn } from './store'
+import { explanationLanguage, isProgressQuestion, receiptLanguage } from './application'
+
+// Only link separated questions when every intervening turn is an unanswered
+// nudge about a confirmed receipt. sameExchange rechecks this entire sequence
+// against the original channel before sending anything.
+function progressExchange(turns: Turn[]) {
+  const current = turns[0]
+  if (!current?.acknowledged) return null
+  for (const [i,t] of turns.entries()) {
+    if (t.restricted || t.resolved || t.reason || current.received.getTime()-t.received.getTime() >= 86400_000) break
+    if (t.status) {
+      if (!i || t.status !== 'sent' || !t.outbound_id || !t.reply) break
+      // A generic "already applied" answer can also follow an invitation.
+      // Only follow it back to an actual receipt without an offer.
+      const prior = turns[i+1]
+      const followUp = receiptLanguage(t.reply) ?? (
+        prior?.status === 'sent' && prior.outbound_id && !prior.resolved && !prior.reason && !prior.restricted &&
+        receiptLanguage(prior.reply) ? explanationLanguage(t.reply) : undefined)
+      if (followUp) return { pending:turns.slice(0,i).reverse(), previous:t, followUp }
+      break
+    }
+    if (i >= 8 || !isProgressQuestion(t.body)) break
+  }
+  return null
+}
 
 // One applicant can send several bubbles before the minute watcher runs. Never
 // cross a manual resolution, a delivery attempt, a protected turn or a long gap.
 export function conversation(turns: Turn[]) {
+  const progress = progressExchange(turns)
+  if (progress) return progress
   const current = turns[0]
   let n = 1
   while (n < turns.length) {
@@ -14,7 +41,7 @@ export function conversation(turns: Turn[]) {
   const prior = turns[n]
   const previous = prior?.status === 'sent' && prior.outbound_id && !prior.restricted &&
     current.received.getTime() - prior.received.getTime() < 7 * 86400_000 ? prior : null
-  return { pending:turns.slice(0,n).reverse(), previous }
+  return { pending:turns.slice(0,n).reverse(), previous, followUp:undefined }
 }
 
 export function dialogueMessages(turns: Turn[]) {

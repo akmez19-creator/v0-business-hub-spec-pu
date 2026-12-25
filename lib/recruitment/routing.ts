@@ -3,6 +3,7 @@ import { zoneForLocality } from '../ads-region-zones'
 import type { Settings, Slot, Stage } from './contract'
 import type { Reading } from './understand'
 import { invitation, type Lang } from './invitations'
+import { alreadyApplied, applicationReceipt } from './application'
 
 const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -95,24 +96,6 @@ const CLARIFY = [
   'Vous cherchez bien un poste à plein temps ?',
   'Eski ou pe rod travay full-time?',
 ] as const
-const originalReceipts = [
-  'Thank you. We’ve received your rider application details. Our team will review them.',
-  'Merci, nous avons bien reçu les informations de votre candidature de livreur. Notre équipe les examinera.',
-  'Mersi, nou finn gagn ou bann detay pou travay livreur. Nou lekip pou get ou aplikasyon.',
-] as const
-const receipts = {
-  full: [
-    'Thanks, we’ve received your application here in the chat. I’ve noted that you’re looking for full-time work.',
-    'Merci, nous avons reçu votre candidature ici et bien noté que vous cherchez un poste à plein temps.',
-    'Mersi, nou finn gagn ou aplikasyon isi dan chat. Nou finn note ki ou pe rod travay full-time.',
-  ],
-  part: [
-    'Thanks, we’ve received your application here in the chat. I’ve noted that you’re looking for part-time work.',
-    'Merci, nous avons reçu votre candidature ici et bien noté que vous cherchez un poste à temps partiel.',
-    'Mersi, nou finn gagn ou aplikasyon isi dan chat. Nou finn note ki ou pe rod travay part-time.',
-  ],
-} as const
-export const INTAKE_RECEIPTS = [...originalReceipts, ...receipts.full, ...receipts.part]
 export function shortAffirmative(text: string) {
   return !text.includes('?') && /^(?:yes(?: please| that s right| that s correct| exactly| i do| correct| indeed)?|oui(?: c est ca| exactement)?|wi(?: wi| korek)?|that s right|exactly)$/.test(words(text))
 }
@@ -202,10 +185,7 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
     return reply(mentionsVehicle(known) ? own : own + ' ' + monthly)
   }
   if (question && !settings.faq) return hold('Application questions are with staff.')
-  if (question && input.acknowledged && stage==='new') return reply(local(
-    'You’ve already applied through this chat. Our team will review your details. There’s no need to apply again.',
-    'Votre candidature est déjà enregistrée ici. Notre équipe examinera vos informations. Inutile de postuler à nouveau.',
-    'Ou finn deza aplik isi dan chat. Nou lekip pou get ou bann detay. Pa bizin aplik ankor.'))
+  if (question && input.acknowledged && stage==='new') return reply(alreadyApplied[lang])
   const townAnswer = !!input.lastReply && /town or village|ville ou quel village|ki landrwa/.test(input.lastReply) &&
     !text.includes('?') && !!zoneForLocality(s)
   if (!collecting || (!initial && !question && !townAnswer && !mentionsVehicle(s) && !LICENCE.test(s) && !AVAILABILITY.test(s) && !FILL_TIME.test(s) && !confirmed)) return hold('Check the application and the latest question.')
@@ -228,13 +208,7 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
         (!text.includes('?') || question) && (correction || !UNCLEAR.test(s)) && answers.some(mentionsVehicle) && answers.some(mentionsHome) &&
         answers.some(h => LICENCE.test(h) && !UNCLEAR.test(h)) && (confirmed || correction || preference)) {
       const part = correction || (!confirmed && availability(preference!)==='part')
-      const receipt = part ? local(...receipts.part) : local(...receipts.full)
-      const window = input.window
-      if (window?.autoInvite && window.end && !window.paused && Date.parse(window.start)>Date.now()+3600000 &&
-          Date.parse(window.end)>Date.parse(window.start) && settings.location.trim()) {
-        return reply(receipt+'\n\n'+invitation(window,settings.location,lang))
-      }
-      return reply(receipt+' '+local('Our team will review your details.', 'Notre équipe examinera vos informations.', 'Nou lekip pou get ou bann detay.'))
+      return reply(applicationReceipt(part,lang,input.window,settings.location))
     }
     return hold('Application details received. Staff can review the next step.')
   }
