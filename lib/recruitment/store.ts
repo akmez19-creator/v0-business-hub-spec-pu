@@ -7,6 +7,7 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { conversation } from './conversation'
+import { alternateDateReply } from './invitations'
 import type { Reading } from './understand'
 import type { Applicant, Command, Desk, Role, Settings, Slot, Stage } from './contract'
 
@@ -100,7 +101,14 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   if (a.owner_id || settings.mode==='paused' || t.reason) return {...empty,open:true,reason:t.reason??'Waiting for a staff reply.'}
   const slot = diary.find(s=>bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const window = diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)
-  const {pending,previous,followUp}=conversation(turns)
+  const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
+  if (homeDraft || alternateDate) {
+    const eligible=a.stage==='new' && !a.slot_id && settings.intake==='open' && settings.collect && reading?.intent!=='staff'
+    const draft=eligible ? homeDraft ?? (settings.faq && previous?.reply
+      ? alternateDateReply(previous.reply,diary,settings.location) : null) : null
+    return {open:true,draft,automatic:!!draft && settings.mode==='automatic',
+      reason:draft?null:alternateDate?'Check the original invitation and available dates.':'Check the applicant’s area with them.'}
+  }
   if (followUp && previous?.reply && a.stage==='new' && !a.slot_id) {
     const draft=settings.intake==='open' && settings.collect && settings.faq && reading?.intent!=='staff'
       ? explainReview(followUp,previous.reply,window,settings.location) : null

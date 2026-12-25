@@ -7,6 +7,7 @@ import { ingest } from './ingest'
 import { contextForReading, reserve, settle } from './delivery'
 import { recruitmentSignal } from './lookup'
 import { parseCommand } from './validation'
+import { AUTOPILOT_BUSINESSES } from '../inbox-autopilot/contract'
 import type { Action } from './contract'
 vi.mock('server-only',()=>({}))
 vi.mock('@/lib/messenger/pg',()=>({}))
@@ -19,10 +20,10 @@ const desk=()=>readDesk(db,admin)
 async function save(action:Exclude<Action,{type:'reply'}>,user:Actor=admin){
   return change(db,user,{...action,revision:(await control(db)).revision})
 }
-async function message(mid:string,body:string,seconds=15,dir='in',contact=person){
-  await pg.query(`insert into messenger_conversations values($1,$2,'Example',now()) on conflict do nothing`,[page,contact])
+async function message(mid:string,body:string,seconds=15,dir='in',contact=person,owner=page){
+  await pg.query(`insert into messenger_conversations values($1,$2,'Example',now()) on conflict do nothing`,[owner,contact])
   await pg.query(`insert into messenger_messages values($1,$2,$3,$4,$5,now()-$6*interval '1 second',$7::jsonb)`,
-    [page,contact,mid,dir,body,seconds,JSON.stringify({message:{mid,text:body},sender:{id:contact}})])
+    [owner,contact,mid,dir,body,seconds,JSON.stringify({message:{mid,text:body},sender:{id:contact}})])
 }
 beforeAll(async()=>{
   await pg.exec(`create role anon;create role authenticated;
@@ -193,6 +194,30 @@ it('continues a Messenger application after an AK 12 March vehicle answer and ke
     'Hello wanted to be your contractor for delivery',opening!.text,details,next!.text,
   ])
 })
+it('clarifies the Destockage district after separate Yes and Grand port ? messages without inferring agreement',async()=>{
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)
+  const dbm=(id:string,body:string,age:number,dir='in')=>message(id,body,age,dir,person,AUTOPILOT_BUSINESSES.destockage.pageId)
+  await dbm('recruiting','Hello are you recruiting ?',95)
+  const [first]=await ingest(db)
+  const opening=await reserve(db,first.id,first)
+  expect(opening?.text).toMatch(/own vehicle.*town or village/i)
+  await settle(db,opening!,'questions')
+  await dbm('questions',opening!.text,80,'out')
+  await dbm('yes','Yes',54)
+  await dbm('district','Grand port ?',43)
+  expect(await ingest(db)).toEqual([{id:first.id,inbound:'district'}])
+  expect(await reserve(db,first.id,{inbound:'yes'})).toBeNull()
+  expect(await contextForReading(db,first.id,'district')).toBeNull()
+  const clarification=await reserve(db,first.id,{inbound:'district'})
+  expect(clarification?.text).toMatch(/live.*Grand Port.*work.*town or village/i)
+  expect(clarification?.text).not.toMatch(/confirmed|booked|licence|interview|order/i)
+  await settle(db,clarification!,'clarified')
+  await dbm('clarified',clarification!.text,33,'out')
+  expect(await reserve(db,first.id,{inbound:'district'})).toBeNull()
+  expect(await ingest(db)).toEqual([])
+  expect((await desk()).applicants).toMatchObject([{business:'DBM',stage:'new',slotId:null,sendStatus:'sent'}])
+})
+
 async function messengerClarification(){
   await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)
   await pg.query("insert into inbox_ad_clicks values('messenger',$1,$2,'8282','MBM - Nail Free Glue - 1',now()-interval '120 seconds')",[page,person])
@@ -546,6 +571,74 @@ async function offeredInterview(atPersonalLimit=false){
   expect(slots[0].booked).toBe(0)
   return {applicantId,slotId:slots[0].id}
 }
+
+async function delayedDateQuestion(nativeReply=false){
+  const {applicantId}=await offeredInterview()
+  // Two scans, seven minutes apart, with the first question still unanswered.
+  await pg.exec(`update messenger_messages set created_at=created_at-interval '470 seconds';
+    update recruitment.turns set received=received-interval '470 seconds',
+      claimed=received-interval '465 seconds',sent_at=received-interval '460 seconds';
+    update recruitment.control set last_scan=now()-interval '450 seconds';`)
+  await message('other-date','Any other date ?',440)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'other-date'}])
+  if(nativeReply) await message('staff','Do you still want to apply for this rider job?',85,'out')
+  await message('nudge','?',20)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'nudge'}])
+  return applicantId
+}
+
+it('answers a delayed date nudge once and never books a YES to a day preference question',async()=>{
+  const id=await delayedDateQuestion()
+  expect(await reserve(db,id,{inbound:'other-date'})).toBeNull()
+  expect(await contextForReading(db,id,'nudge')).toBeNull()
+  const reply=await reserve(db,id,{inbound:'nudge'})
+  expect(reply?.text).toMatch(/5 January 2088.*10:00.*12:00/)
+  expect(reply?.text).toMatch(/(?:which|what) (?:other )?(?:day|date).*\?/i)
+  expect(reply?.text).not.toMatch(/reply yes|confirmed|booked|glue/i)
+  await settle(db,reply!,'day-preference')
+  await message('day-preference',reply!.text,15,'out')
+  expect(await reserve(db,id,{inbound:'nudge'})).toBeNull()
+  expect(await ingest(db)).toEqual([])
+  await message('generic-yes','YES',5)
+  expect(await ingest(db)).toEqual([{id,inbound:'generic-yes'}])
+  expect(await reserve(db,id,{inbound:'generic-yes'})).toBeNull()
+  const {applicants,slots}=await desk()
+  expect(applicants[0]).toMatchObject({stage:'new',slotId:null})
+  expect(slots[0].booked).toBe(0)
+})
+
+it('offers only an enabled alternative and books that day only after explicit YES',async()=>{
+  const {applicantId:id}=await offeredInterview()
+  await save({type:'createWindow',start:'2088-01-06T06:00:00Z',end:'2088-01-06T08:00:00Z',autoInvite:false})
+  await save({type:'createWindow',start:'2088-01-07T06:00:00Z',end:'2088-01-07T08:00:00Z',autoInvite:true})
+  await message('alternative','Any other date ?',18)
+  expect(await ingest(db)).toEqual([{id,inbound:'alternative'}])
+  expect(await contextForReading(db,id,'alternative')).toBeNull()
+  const offer=await reserve(db,id,{inbound:'alternative'})
+  expect(offer?.text).toMatch(/7 January 2088.*10:00.*12:00/)
+  expect(offer?.text).toContain('Reply YES to confirm')
+  expect(offer?.text).not.toContain('6 January')
+  await settle(db,offer!,'new-offer')
+  await message('new-offer',offer!.text,12,'out')
+  expect((await desk()).slots.map(s=>s.booked)).toEqual([0,0,0])
+  await message('agree','YES',5)
+  expect(await ingest(db)).toEqual([{id,inbound:'agree'}])
+  const confirmation=await reserve(db,id,{inbound:'agree'})
+  expect(confirmation?.text).toMatch(/confirmed.*7 January 2088/i)
+  await settle(db,confirmation!,'new-confirmation')
+  expect(await reserve(db,id,{inbound:'agree'})).toBeNull()
+  const {applicants,slots}=await desk()
+  expect(applicants[0]).toMatchObject({stage:'scheduled',slotId:slots[2].id})
+  expect(slots.map(s=>s.booked)).toEqual([0,0,1])
+})
+
+it.each(['native reply','takeover','paused window'])('stops a delayed alternate-date answer after a %s',async scenario=>{
+  const id=await delayedDateQuestion(scenario==='native reply')
+  if(scenario==='takeover') await save({type:'take',id},store)
+  if(scenario==='paused window') await save({type:'windowState',id:(await desk()).slots[0].id,paused:true})
+  expect(await reserve(db,id,{inbound:'nudge'})).toBeNull()
+  expect((await desk()).slots[0].booked).toBe(0)
+})
 
 it.each([false,true])('books only the offered open interview on explicit consent, including at the normal personal cap (%s)',async atLimit=>{
   const {applicantId,slotId}=await offeredInterview(atLimit)

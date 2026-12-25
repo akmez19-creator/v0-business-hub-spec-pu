@@ -1,5 +1,7 @@
 import type { Turn } from './store'
 import { explanationLanguage, isProgressQuestion, receiptLanguage } from './application'
+import { contextualFollowUp } from './followup'
+import type { Lang } from './invitations'
 
 // Only link separated questions when every intervening turn is an unanswered
 // nudge about a confirmed receipt. sameExchange rechecks this entire sequence
@@ -27,7 +29,11 @@ function progressExchange(turns: Turn[]) {
 
 // One applicant can send several bubbles before the minute watcher runs. Never
 // cross a manual resolution, a delivery attempt, a protected turn or a long gap.
-export function conversation(turns: Turn[]) {
+export function conversation(turns: Turn[]): {
+  pending:Turn[], previous:Turn|null, followUp?:Lang, homeDraft?:string, alternateDate?:boolean
+} {
+  const contextual=contextualFollowUp(turns)
+  if (contextual) return contextual
   const progress = progressExchange(turns)
   if (progress) return progress
   const current = turns[0]

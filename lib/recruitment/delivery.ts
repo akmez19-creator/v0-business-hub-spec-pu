@@ -41,9 +41,9 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
   if (!t || t.inbound_id!==inbound || t.status || t.resolved || t.restricted || t.reason ||
       t.received<=c.mode_since || Date.now()-t.received.getTime()>600000 || Date.now()<t.received.getTime() ||
       turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))) return null
-  const {previous,followUp}=conversation(turns)
-  // Exact follow-ups on a completed application have a fixed, calendar-backed response.
-  if (followUp) return null
+  const {previous,followUp,homeDraft,alternateDate}=conversation(turns)
+  // These exchanges have a bounded clarification or a calendar-backed answer.
+  if (followUp || homeDraft || alternateDate) return null
   // A direct acceptance is a deterministic transaction. Never delegate it to AI.
   if (previous?.reply && acceptedWindow(t.body,previous.reply,await slots(db),c.settings.location)) return null
   if (!await sameExchange(db,a,turns)) return null
