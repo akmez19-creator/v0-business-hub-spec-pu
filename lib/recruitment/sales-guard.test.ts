@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { salesView, jobReply, previousReplyId } from './sales-guard'
 import { recruitmentSignal } from './lookup'
+import { fromMessenger } from '@/lib/inbox/unified'
+import { normaliseMessages } from '@/lib/inbox/lead-actions'
+import { isWaitingOnUs, newestConversations, presentTranscript } from '@/components/inbox/inbox-behavior'
 
 vi.mock('./lookup', () => ({ recruitmentSignal: vi.fn(async () => true) }))
 
@@ -9,6 +12,16 @@ const ours = (text: string) => ({ text, direction: 'out' as const })
 const invite = ours('Please attend a recruitment interview on Monday at La Marie.')
 
 describe('separate recruitment from sales in a shared conversation', () => {
+  it('stops a product pitch before the recruitment scan, including a repeated delivery contractor request', async () => {
+    const application = incoming('Hello wanted to be your contractor for delivery')
+    const ad = ours('Nail Free Glue is Rs 475. Would you like to order one?')
+    const purchase = incoming('I want to buy the glue now')
+    expect(salesView([application])).toEqual({held:true,messages:[]})
+    expect(salesView([application,ad,application])).toEqual({held:true,messages:[]})
+    expect(salesView([application,ad,application,incoming('I have a car'),purchase])).toEqual({held:false,messages:[purchase]})
+    expect(await jobReply({channel:'messenger',inboundId:'new',text:application.text,adName:'MBM - Nail Free Glue - B1G1 - 3'})).toBe(true)
+    expect(recruitmentSignal).not.toHaveBeenCalled()
+  })
   it.each(['I will be present', 'Mo pou vini', 'Oui, merci', 'Phoenix 50000000', '', 'Cancel it please'])('holds an interview reply %s', text => {
     expect(salesView([ours('Your fan is Rs 875'), invite, incoming(text)]).held).toBe(true)
   })
@@ -29,6 +42,33 @@ describe('separate recruitment from sales in a shared conversation', () => {
   it('does not follow up on a staff invitation or a short staff acknowledgement', () => {
     expect(salesView([incoming('Are you hiring?'), ours('Sure. Send your details.')]).held).toBe(true)
     expect(salesView([incoming('I want to buy a portable fan'), invite]).held).toBe(true)
+  })
+  it('protects vehicle details from a previous ad when the applicant answers the recruitment message', async () => {
+    const question = ours('Thanks for your interest in working with us as a delivery contractor. Do you have your own vehicle, and which town or village do you live in?')
+    const answer = incoming('Yes i have an ak 12 march i live in curepipe')
+    const sales = incoming('Please check my order AK-1023456')
+    const thread = [incoming('Hello wanted to be your contractor for delivery'),ours('Nail Free Glue is Rs 475'),question,answer]
+    expect(salesView(thread)).toEqual({held:true,messages:[]})
+    expect(salesView([question,answer]).held).toBe(true)
+    expect(salesView([...thread,sales])).toEqual({held:false,messages:[sales]})
+  })
+  it('keeps the full Lead Desk timeline, clears waiting when answered and reopens for the next inbound', () => {
+    const texts = ['Hello wanted to be your contractor for delivery', 'Nail Free Glue is Rs 475.',
+      'Hello wanted to be your contractor for delivery', 'Thanks for your interest in rider recruitment. Do you have your own vehicle?',
+      'Yes i have an ak 12 march i live in curepipe', 'Do you have a valid driving licence?',
+      'Can you check my order AK-1023456?']
+    const raw = texts.map((text,i)=>({text,id:String(i),fromPage:i%2===1,createdTime:new Date(Date.now()-(8-i)*1000).toISOString()}))
+    const thread = (i:number) => fromMessenger({id:'same',snippet:texts[i],product:'Nail Free Glue',messageCount:i+1,
+      lastFromCustomer:!raw[i].fromPage, updatedTime:raw[i].createdTime,unreadCount:raw[i].fromPage?0:1})
+    const answered = thread(5)
+    expect(newestConversations([answered],'all')).toEqual([answered])
+    expect(newestConversations([answered],'needs-reply-24h')).toEqual([])
+    expect(isWaitingOnUs(thread(4))).toBe(true)
+    expect(isWaitingOnUs(thread(6))).toBe(true)
+    const display = presentTranscript(normaliseMessages(answered,{messages:[...raw].reverse()}))
+    expect(display.map(m=>m.text)).toEqual(texts)
+    expect(display[5].fromBusiness).toBe(true)
+    expect(salesView(display).messages.map(m=>m.text)).toEqual([texts[6]])
   })
   it('does not attach an old application to a fresh customer thread', () => {
     const old = { ...invite, id: 'invite', createdAt: '2026-11-10T10:00:00Z' }
