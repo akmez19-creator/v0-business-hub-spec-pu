@@ -171,6 +171,63 @@ it('continues a Messenger application after an AK 12 March vehicle answer and ke
     'Hello wanted to be your contractor for delivery',opening!.text,details,next!.text,
   ])
 })
+async function messengerClarification(){
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)
+  await pg.query("insert into inbox_ad_clicks values('messenger',$1,$2,'8282','MBM - Nail Free Glue - 1',now()-interval '120 seconds')",[page,person])
+  let applicantId:string|undefined
+  async function exchange(inbound:string,body:string,seconds:number){
+    await message(inbound,body,seconds)
+    const pending=await ingest(db)
+    expect(pending).toHaveLength(1)
+    applicantId??=pending[0].id
+    expect(pending[0]).toEqual({id:applicantId,inbound})
+    const claim=await reserve(db,applicantId,{inbound})
+    expect(claim,`Expected a recruitment reply to ${inbound}`).toBeTruthy()
+    await settle(db,claim!,'reply-'+inbound)
+    await message('reply-'+inbound,claim!.text,seconds-10,'out')
+    expect(await reserve(db,applicantId,{inbound})).toBeNull()
+    return claim!.text
+  }
+  expect(await exchange('new','Hello wanted to be your contractor for delivery',110)).toMatch(/own vehicle.*town or village/i)
+  expect(await exchange('vehicle','Yes i have an ak 12 march i live in curepipe',85)).toMatch(/driving licence.*full-time or part-time/i)
+  const clarification=await exchange('licence','Yes i have a driving licence fill time',60)
+  expect(clarification).toMatch(/did you mean.*full-time.*\?/i)
+  expect(clarification.match(/\?/g)).toHaveLength(1)
+  expect(clarification).not.toMatch(/licence|part-time|vehicle|town|village/i)
+  return {applicantId:applicantId!,exchange,clarification}
+}
+it('does not treat a bare yes to a later native staff question as confirmation of full-time work',async()=>{
+  const {applicantId}=await messengerClarification()
+  await message('native-staff','Have you applied for this rider job before?',40,'out')
+  await message('answer-staff','Yes',25)
+  await ingest(db)
+  expect(await reserve(db,applicantId,{inbound:'answer-staff'})).toBeNull()
+  const {applicants}=await desk()
+  expect(applicants).toHaveLength(1)
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:'new',slotId:null})
+  expect(applicants[0].messages.at(-1)).toMatchObject({direction:'in',text:'Yes'})
+  expect(applicants[0].messages.filter(m=>m.direction==='out')).toHaveLength(3)
+})
+it.each(['Yes','Full time'])('clarifies “fill time” once and acknowledges the same Messenger applicant once after “%s”',async answer=>{
+  const {applicantId,exchange,clarification}=await messengerClarification()
+  const acknowledgement=await exchange('availability',answer,35)
+  expect(acknowledgement).toMatch(/received/i)
+  expect(acknowledgement).not.toMatch(/hir(?:e|ing)|shortlist|book|scheduled|accepted|\?/i)
+  await message('repeat',answer,10)
+  await ingest(db)
+  expect(await reserve(db,applicantId,{inbound:'repeat'})).toBeNull()
+  expect(await ingest(db)).toEqual([])
+  const {applicants}=await desk()
+  expect(applicants).toHaveLength(1)
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:'new',slotId:null})
+  expect(applicants[0].messages).toHaveLength(9)
+  expect(applicants[0].messages.at(-1)).toMatchObject({direction:'in',text:answer})
+  const sent=applicants[0].messages.filter(m=>m.direction==='out').map(m=>m.text)
+  expect(sent).toHaveLength(4)
+  expect(sent.filter(text=>/did you mean/i.test(text))).toEqual([clarification])
+  expect(sent.filter(text=>/received/i.test(text))).toEqual([acknowledgement])
+  expect(sent.join(' ')).not.toMatch(/glue|order|Rs \d/i)
+})
 it('answers a plain WhatsApp delivery contractor enquiry without an ad or prior job history',async()=>{
   const body='Can I work as a delivery contractor?'
   await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)

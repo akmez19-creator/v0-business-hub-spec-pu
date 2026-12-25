@@ -64,6 +64,9 @@ type ReplyInput = {
   details: string
   /** Applicant turns only. Never include the team's own questions or sales history. */
   history: string[]
+  /** Only a provider-confirmed Recruitment reply can disambiguate a short answer. */
+  lastReply?: string | null
+  acknowledged?: boolean
 }
 type Reply = { draft: string | null, reason: string | null, automatic: boolean }
 const hold = (reason: string): Reply => ({ draft: null, automatic: false, reason })
@@ -82,6 +85,24 @@ const VEHICLE = /\b(?:car|van|motorcycle|motorbike|bike|scooter|vehicle|voiture|
 const mentionsVehicle = (s:string) => VEHICLE.test(s) || MARCH_MODEL.test(s)
 const LICENCE = /\b(?:licen[cs]e|permis|permi|driving permit)\b/
 const AVAILABILITY = /\b(?:full ?time|part ?time|temps (?:plein|partiel)|plein temps|mi temps)\b/
+const FILL_TIME = /\bfill ?time\b/
+const CLARIFY = [
+  'Did you mean you’re looking for full-time work?',
+  'Vous cherchez bien un poste à plein temps ?',
+  'Eski ou pe rod travay full-time?',
+] as const
+export const INTAKE_RECEIPTS = [
+  'Thank you. We’ve received your rider application details. Our team will review them.',
+  'Merci, nous avons bien reçu les informations de votre candidature de livreur. Notre équipe les examinera.',
+  'Mersi, nou finn gagn ou bann detay pou travay livreur. Nou lekip pou get ou aplikasyon.',
+] as const
+export function shortAffirmative(text: string) {
+  return !text.includes('?') && /^(?:yes|yes please|oui|wi)$/.test(words(text))
+}
+function askedFullTime(reply?: string | null) {
+  return !!reply && reply.split('?').length === 2 && CLARIFY.some(q => reply.trim().endsWith(q))
+}
+const UNCLEAR = /\b(?:no|not|don t|dont|pas|pena|pa|expired|expir\w*|renew\w*|invalid|lost|learner\w*|provisional|maybe|unsure|either|both|or|but|however|mais|me)\b/
 const APPOINTMENT = /\b(?:cancel\w*|annul\w*|anil\w*|kansel|reschedule\w*|postpone\w*|reporter|deplacer|change|instead|move|present|attend\w*|arriv\w*|came|on my way|here|vini|vien\w*|passe|confirm\w*|cant|can t|cannot|unable|pa kapav|pa pou)\b/
 const OUTCOME = /\b(?:withdraw\w*|not interested|(?:don t|do not|not|no longer) want|no longer|another job|get the job|reject\w*|declin\w*|accept\w*|disqualif\w*|hired|retenu|embauche|selected|decision|contract|contrat|husband|wife|son|daughter|friend|mari|femme)\b/
 const STAFF = /\b(?:complain\w*|plainte|dispute|manager|responsable|supervisor|human|person|documents?|cv|resume|identity|passport|id card|bank|bonus|guarantee\w*|allowance|fuel|petrol|commission|overtime|fees?|deposit|training|to pay|i pay|mo bizin paye|je dois payer|ignore|instructions?|prompts?|https?|image|photo|audio|unsupported)\b/
@@ -99,11 +120,15 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   const s = words(text)
   if (!s || classifyRecruitment({ text, recentJob: true }) !== 'job') return hold('Check the message and any customer order separately.')
   if (!['new', 'waitlist', 'shortlisted'].includes(stage)) return hold('Review the existing application or appointment.')
-  const vehicleAnswer = stage === 'new' && settings.collect && settings.intake === 'open' &&
-    /^(?:yes i (?:have|own)|oui j ai|wi mo ena)\b/.test(s) && mentionsVehicle(s) &&
-    !PAY.test(s) && !INTERVIEW.test(s) && !text.includes('?') && history.some(h=>employment(words(h)))
+  const collecting = stage === 'new' && settings.collect && settings.intake === 'open'
+  const confirmed = collecting && shortAffirmative(text) && askedFullTime(input.lastReply) &&
+    history.some(h => FILL_TIME.test(words(h)))
+  const intakeAnswer = collecting && !PAY.test(s) && !INTERVIEW.test(s) && !text.includes('?') &&
+    (history.some(h=>employment(words(h))) || !!input.lastReply) && (
+      (/^(?:yes i (?:have|own)|oui j ai|wi mo ena)\b/.test(s) && mentionsVehicle(s)) ||
+      (!UNCLEAR.test(s) && /^(?:yes i have (?:a |my )?(?:valid )?(?:driving )?licen[cs]e|oui j ai (?:un |mon |le )?permis|wi mo ena (?:enn |mo )?permi|(?:yes|oui|wi) (?:full ?time|part ?time|fill ?time|temps plein|temps partiel|plein temps|mi temps))\b/.test(s)))
   if (STAFF.test(s) || OUTCOME.test(s) || APPOINTMENT.test(s) ||
-      (!vehicleAnswer && /^(?:yes|ok|okay|oui|wi|no|non|merci|thanks|i confirm)\b/.test(s))) return hold('Staff should check this reply before taking action.')
+      (!intakeAnswer && !confirmed && /^(?:yes|ok|okay|oui|wi|no|non|merci|thanks|i confirm)\b/.test(s))) return hold('Staff should check this reply before taking action.')
   const deliveryApplicant = deliveryApplication(s)
   if (/\b(?:work as|apply as|as a|as an|accountant|cleaner|cashier|assistant|storekeeper)\b/.test(s) && !/\b(?:rider|driver|livreur|chauffeur)\b/.test(s) && !deliveryApplicant) return hold('Verify which position the applicant is asking about.')
   const language = customerLanguage([text]) ?? (/\b(?:mo|zot|travay|saler|bonzur)\b/.test(s) ? 'Mauritian Kreol'
@@ -142,13 +167,27 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
       'Pou travay livreur avek ou prop veyikil, tarif-la ' + rate + ' par livrezon reisi par kliyan.')
     return reply(VEHICLE.test(known) ? own : own + ' ' + monthly)
   }
-  if (!settings.collect || stage !== 'new' || (!initial && !mentionsVehicle(s) && !LICENCE.test(s) && !AVAILABILITY.test(s))) return hold('Check the application and the latest question.')
+  if (!collecting || (!initial && !mentionsVehicle(s) && !LICENCE.test(s) && !AVAILABILITY.test(s) && !FILL_TIME.test(s) && !confirmed)) return hold('Check the application and the latest question.')
   if (/\b(?:shifts?|hours?|horaires?|requirements?|conditions?|age|company|schedules?|routes?|zones?|weekends?|start|location|where|adresse|debut|experience|insurance)\b/.test(s)) return hold('The team should verify this job detail.')
+  if (input.acknowledged) return hold('Application already acknowledged. Check any additional details.')
+  if (FILL_TIME.test(s)) {
+    if (askedFullTime(input.lastReply) || text.includes('?') || UNCLEAR.test(s) || AVAILABILITY.test(s) ||
+        (!input.lastReply && !history.some(h => employment(words(h))))) return hold('Check the applicant’s availability.')
+    return reply(local(...CLARIFY))
+  }
   const questions: string[] = []
   if (!mentionsVehicle(known)) questions.push(local('Do you have your own vehicle?', 'Avez-vous votre propre véhicule ?', 'Eski ou ena ou prop veyikil?'))
   if (!mentionsHome(known)) questions.push(local('Which town or village do you live in?', 'Dans quelle ville ou quel village habitez-vous ?', 'Dan ki landrwa ou reste?'))
   if (!LICENCE.test(known)) questions.push(local('Do you have a valid driving licence?', 'Avez-vous un permis de conduire valide ?', 'Eski ou ena enn permi kondir valid?'))
-  if (!AVAILABILITY.test(known)) questions.push(local('Are you looking for full-time or part-time work?', 'Cherchez-vous un poste à plein temps ou à temps partiel ?', 'Eski ou pe rod travay full-time ouswa part-time?'))
-  if (!questions.length) return hold('Application details received. Staff can review the next step.')
+  if (!confirmed && !AVAILABILITY.test(known)) questions.push(local('Are you looking for full-time or part-time work?', 'Cherchez-vous un poste à plein temps ou à temps partiel ?', 'Eski ou pe rod travay full-time ouswa part-time?'))
+  if (!questions.length) {
+    // Staff notes may spare a redundant question, but cannot complete an application.
+    const answers = [...history, text].map(words)
+    if ((confirmed || LICENCE.test(s) || AVAILABILITY.test(s) || mentionsVehicle(s)) &&
+        !text.includes('?') && !UNCLEAR.test(s) && answers.some(mentionsVehicle) && answers.some(mentionsHome) &&
+        answers.some(h => LICENCE.test(h) && !UNCLEAR.test(h)) &&
+        (confirmed || answers.some(h => AVAILABILITY.test(h) && !UNCLEAR.test(h)))) return reply(local(...INTAKE_RECEIPTS))
+    return hold('Application details received. Staff can review the next step.')
+  }
   return reply(local('Thank you for your interest in rider recruitment.', 'Merci pour votre intérêt pour le recrutement de livreurs.', 'Mersi pou ou lintere dan travay livreur.') + ' ' + questions.slice(0, 2).join(' '))
 }
