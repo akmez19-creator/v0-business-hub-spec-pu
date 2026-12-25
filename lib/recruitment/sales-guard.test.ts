@@ -1,0 +1,57 @@
+import { describe, expect, it, vi } from 'vitest'
+import { salesView, jobReply, previousReplyId } from './sales-guard'
+import { recruitmentSignal } from './lookup'
+
+vi.mock('./lookup', () => ({ recruitmentSignal: vi.fn(async () => true) }))
+
+const incoming = (text: string) => ({ text, direction: 'in' as const })
+const ours = (text: string) => ({ text, direction: 'out' as const })
+const invite = ours('Please attend a recruitment interview on Monday at La Marie.')
+
+describe('separate recruitment from sales in a shared conversation', () => {
+  it.each(['I will be present', 'Mo pou vini', 'Oui, merci', 'Phoenix 50000000', '', 'Cancel it please'])('holds an interview reply %s', text => {
+    expect(salesView([ours('Your fan is Rs 875'), invite, incoming(text)]).held).toBe(true)
+  })
+  it('a second inbound bubble does not hide a job request', () => {
+    expect(salesView([incoming('I want to apply for a delivery rider job'), incoming('Here is my number'), incoming('50000000')]).held).toBe(true)
+  })
+  it('holds mixed requests and preserves prior standalone customer issues', () => {
+    const order = incoming('Cancel my order please')
+    const request = incoming('Can I apply for a job? My order arrived damaged.')
+    expect(salesView([order, request])).toEqual({ held: true, messages: [order] })
+  })
+  it.each(['Where is my delivery rider?', 'Please cancel my order', 'I want to buy a portable fan', 'Ki pri humidifier la?'])('returns a customer enquiry to sales: %s', text => {
+    const order = incoming('Order number AK-1000000')
+    const issue = incoming(text)
+    const view = salesView([order, invite, incoming('My address is Phoenix, 50000000'), ours('Thanks'), issue])
+    expect(view).toEqual({ held: false, messages: [order, issue] })
+  })
+  it('does not follow up on a staff invitation or a short staff acknowledgement', () => {
+    expect(salesView([incoming('Are you hiring?'), ours('Sure. Send your details.')]).held).toBe(true)
+    expect(salesView([incoming('I want to buy a portable fan'), invite]).held).toBe(true)
+  })
+  it('does not attach an old application to a fresh customer thread', () => {
+    const old = { ...invite, id: 'invite', createdAt: '2026-11-10T10:00:00Z' }
+    const latest = { ...incoming('Hello, is this available?'), id: 'question', createdAt: '2026-12-24T10:00:00Z' }
+    expect(salesView([old, latest])).toEqual({ held: false, messages: [latest] })
+    expect(previousReplyId([old, latest])).toBeNull()
+    expect(previousReplyId([{ ...old, createdAt: '2026-12-24T09:00:00Z' }, latest])).toBe('invite')
+  })
+  it('keeps a normal sales conversation unchanged', () => {
+    const messages = [incoming('I want to buy two fans.'), ours('We offer free delivery'), incoming('My rider called me at work'), incoming('Yes')]
+    expect(salesView(messages)).toEqual({ held: false, messages })
+  })
+  it('supports both Lead Desk and server draft transcript shapes', () => {
+    expect(salesView([{ from: 'business', text: invite.text }, { from: 'customer', text: 'Yes' }]).held).toBe(true)
+    expect(salesView([{ fromBusiness: true, text: invite.text }, { fromBusiness: false, text: 'Yes' }]).held).toBe(true)
+  })
+  it('uses current ad and exact message evidence, never a person-wide block', async () => {
+    const input = { channel: 'messenger', inboundId: 'turn', text: 'Interested' }
+    expect(await jobReply({ ...input, adName: 'MBM - Delivery Rider - 1' })).toBe(true)
+    expect(recruitmentSignal).not.toHaveBeenCalled()
+    expect(await jobReply({ ...input, text: 'I want to buy a portable fan', adName: 'MBM - Delivery Rider - 1' })).toBe(false)
+    expect(recruitmentSignal).not.toHaveBeenCalled()
+    expect(await jobReply(input)).toBe(true)
+    expect(recruitmentSignal).toHaveBeenCalledWith(input)
+  })
+})

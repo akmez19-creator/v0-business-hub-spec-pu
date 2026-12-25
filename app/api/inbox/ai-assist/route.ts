@@ -13,6 +13,7 @@ import { productFromAdName } from '@/lib/facebook/ad-product-name'
 import { createHash } from 'node:crypto'
 import { generateText, Output } from 'ai'
 import { describeProviderFailure, standbyNotice, standbyTiersOf, withStandbyModel, type StandbyTier } from '@/lib/ai/standby'
+import { salesView } from '@/lib/recruitment/sales-guard'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
@@ -184,7 +185,15 @@ export async function POST(request: Request) {
         allowStandaloneQuote: automated,
       })
     }
-    const rawTurns = Array.isArray(body.messages) ? body.messages : []
+    // Sales drafts never use application details as order fields. Keep the
+    // original WhatsApp context for its version, attachment and pin checks.
+    const incoming = salesView(Array.isArray(body.messages) ? body.messages.filter(Boolean) : [])
+    const waSales = whatsappContext ? salesView(whatsappContext.turns) : null
+    if (waSales?.held ?? incoming.held) {
+      return NextResponse.json({ success: false, code: 'RECRUITMENT_REVIEW',
+        error: 'Recruitment enquiry. Review it separately and check any order issue with Lead Desk.' }, { status: 422 })
+    }
+    const rawTurns = incoming.messages
     // Messenger: look at the customer's photos, videos and shared reels first,
     // so the draft works from what they actually sent rather than pausing.
     const attachmentRead = body.channel !== 'whatsapp'
@@ -203,7 +212,7 @@ export async function POST(request: Request) {
       )
     }
     const turns = attachmentRead ? attachmentRead.turns.slice(-25) : rawTurns
-    const datedTurns = whatsappContext?.turns ?? turns
+    const datedTurns = waSales?.messages ?? turns
       .filter((t) => t && typeof t.text === 'string' && t.text.trim() && !isPlatformNotice(t.text))
       .slice(-25)
       .map((t): DatedTurn => {
@@ -214,7 +223,8 @@ export async function POST(request: Request) {
           at: Number.isFinite(at) ? at : undefined,
         }
       })
-    const readableTranscript = whatsappContext?.transcript ?? enquiryTranscript(datedTurns)
+    const readableTranscript = whatsappContext && datedTurns.length === whatsappContext.turns.length
+      ? whatsappContext.transcript : enquiryTranscript(datedTurns)
     // A Messenger thread whose only message Meta never delivered (a sticker or
     // unsupported item) used to be refused here as "No conversation to read
     // yet." The customer still opened a chat: it is read as the same gap marker

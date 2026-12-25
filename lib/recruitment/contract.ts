@@ -1,0 +1,56 @@
+export type Role = 'admin' | 'storekeeper'
+export type Settings = {
+  mode: 'paused' | 'drafts' | 'automatic'
+  intake: 'open' | 'waitlist' | 'closed'
+  rate: number
+  collect: boolean
+  faq: boolean
+  invite: boolean
+  location: string
+  adIds: string[]
+}
+export type Stage = 'new' | 'waitlist' | 'shortlisted' | 'scheduled' | 'attended' | 'missed' | 'hired' | 'declined' | 'withdrawn'
+export type Slot = {
+  id: string
+  start: string // ISO timestamp, display in Mauritius
+  capacity: number
+  booked: number
+  paused: boolean
+}
+export type Applicant = {
+  id: string
+  name: string
+  channel: 'messenger' | 'whatsapp' | 'manual'
+  business: 'MBM' | 'DBM'
+  details: string
+  stage: Stage
+  slotId: string | null
+  owner: string | null // staff name
+  mine: boolean
+  lastAt: string
+  messages: { direction: 'in'|'out', at: string, text: string }[]
+  draft: string | null
+  reason: string | null // staff follow-up needed
+  canReply: boolean
+  sendStatus: 'sending' | 'sent' | 'failed' | 'unknown' | null
+}
+export type Desk = {
+  role: Role
+  revision: number
+  settings: Settings
+  applicants: Applicant[]
+  slots: Slot[]
+  activity: { at: string, actor: string, action: string }[]
+}
+export type Action =
+  | { type: 'settings', settings: Settings }
+  | { type: 'pause' }
+  | { type: 'createSlot', start: string, capacity: number }
+  | { type: 'slot', id: string, capacity: number, paused: boolean }
+  | { type: 'add', name: string, details: string, business: 'MBM'|'DBM' }
+  | { type: 'edit', id: string, name: string, details: string }
+  | { type: 'stage', id: string, stage: Stage }
+  | { type: 'book', id: string, slotId: string }
+  | { type: 'take' | 'release' | 'resolve', id: string }
+  | { type: 'reply', id: string, text: string }
+export type Command = Action & { revision: number }

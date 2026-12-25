@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   Truck,
   Users,
+  UserRoundPlus,
   UserCog,
   Database,
   Bike,
@@ -288,6 +289,13 @@ export const navItems: NavItem[] = [
     label: 'Team',
     icon: Users,
     roles: ['admin', 'manager'],
+    color: '#6366f1',
+  },
+  {
+    href: '/dashboard/storekeeper/recruitment',
+    label: 'Recruitment',
+    icon: UserRoundPlus,
+    roles: ['admin', 'storekeeper'],
     color: '#6366f1',
   },
   {

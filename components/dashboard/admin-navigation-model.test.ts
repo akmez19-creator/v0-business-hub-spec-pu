@@ -3,6 +3,17 @@ import { adminModules, adminTvDestinations, canOpenSalesTv, findAdminDestination
 import { getNavigationDestinations } from './navigation-model'
 
 describe('admin workspace navigation', () => {
+  it('shows Recruitment to Admin and Storekeeper without granting Lead Desk access', () => {
+    const href = '/dashboard/storekeeper/recruitment'
+    expect(findAdminDestination(href, '')).toMatchObject({ href, group: 'people', section: 'Team' })
+    const storePages = getNavigationDestinations('storekeeper')
+    expect(storePages.filter(page => page.href === href)).toHaveLength(1)
+    expect(storePages.some(page => page.href === '/dashboard/inbox')).toBe(false)
+    for (const role of ['manager', 'marketing_agent', 'marketing_back_office', 'marketing_front_office', 'contractor', 'rider', 'supplier'] as const) {
+      expect(getNavigationDestinations(role).some(page => page.href === href)).toBe(false)
+    }
+  })
+
   it('keeps every permitted page exactly once and groups every tool', () => {
     const original = getNavigationDestinations('admin')
     const pages = getAdminNavigationDestinations()

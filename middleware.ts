@@ -86,7 +86,7 @@ export async function middleware(request: NextRequest) {
   // These scheduled routes check CRON_SECRET in their own handlers. Vercel
   // has no user session; do not make scheduled work depend on Supabase sign-in.
   // Keep the match exact so other API routes retain their session gate.
-  if (pathname === '/api/cron/inbox-reconcile' || pathname === '/api/cron/inbox-autopilot' || pathname === '/api/cron/inbox-followups' || pathname === '/api/cron/ad-intelligence' || pathname === '/api/cron/ai-agent' || pathname === '/api/cron/confirmation-recap') {
+  if (pathname === '/api/cron/recruitment' || pathname === '/api/cron/inbox-reconcile' || pathname === '/api/cron/inbox-autopilot' || pathname === '/api/cron/inbox-followups' || pathname === '/api/cron/ad-intelligence' || pathname === '/api/cron/ai-agent' || pathname === '/api/cron/confirmation-recap') {
     return NextResponse.next()
   }
 

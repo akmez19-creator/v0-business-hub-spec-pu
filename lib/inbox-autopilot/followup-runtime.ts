@@ -1,4 +1,6 @@
 import 'server-only'
+import { salesView } from '@/lib/recruitment/sales-guard'
+import { recruitmentSignal } from '@/lib/recruitment/lookup'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { getInboxPage, sendReply } from '@/lib/facebook/messages'
 import { recordMessengerMessage } from '@/lib/messenger/store'
@@ -154,12 +156,20 @@ async function scanChats(db: AutopilotDb, key: BusinessKey, now: Date): Promise<
 async function evaluate(db: AutopilotDb, key: BusinessKey, chat: { scope: AutopilotScope; customerName: string | null }, now: Date, thorough = false): Promise<FollowupCandidate & { messages: LadderMessage[] }> {
   const [messages, ledger] = await Promise.all([loadThread(db, chat.scope), loadLedger(db, key, chat.scope)])
   const first = ladderState({ channel: chat.scope.channel, messages, ledger, hasOrder: false, now })
+  const sales = salesView(messages)
+  if (first.action !== 'stop' && (sales.held || ((first.action === 'send' || thorough) && await recruitmentSignal({
+    channel: chat.scope.channel, inboundId: messages.findLast(m => m.direction === 'in')?.id ?? null,
+    outboundId: first.anchor.id, db,
+  })))) {
+    return { ...chat, decision: { action: 'stop', reason: 'recruitment_enquiry', anchor: first.anchor },
+      hasOrder: false, messages: [], lastText: null }
+  }
   let hasOrder = false
   // The run checks Deliveries only when a send is imminent (freshest answer, fewest queries); the
   // preview checks it for waiting chats too so staff see "order exists" at night, not a fake "wait".
   if ((first.action === 'send' || (thorough && first.action === 'wait')) && first.anchor) hasOrder = await hasExistingOrder(db, { channel: chat.scope.channel, customerId: customerOf(chat.scope), messages, anchorAt: first.anchor.at })
   const decision = hasOrder ? ladderState({ channel: chat.scope.channel, messages, ledger, hasOrder, now }) : first
-  return { ...chat, decision, hasOrder, messages, lastText: messages.at(-1)?.text ?? null }
+  return { ...chat, decision, hasOrder, messages: sales.messages, lastText: sales.messages.at(-1)?.text ?? null }
 }
 
 /** Read-only view for the dashboard and for verification: what WOULD happen now. Nothing is written or sent. */
@@ -278,6 +288,9 @@ export async function runFollowups(key: BusinessKey, deps: FollowupRunDeps = {})
           await record(db, key, chat.scope, anchor, step, 'skipped', drafted.reason, decision.dueAt, null)
           result.held++; continue
         }
+        // An applicant (or staff) may have spoken while the writer worked.
+        const current = await loadThread(db, chat.scope)
+        if (current.at(-1)?.id !== messages.at(-1)?.id || salesView(current).held) { result.held++; continue }
         const id = await record(db, key, chat.scope, anchor, step, 'sending', null, decision.dueAt, drafted.text)
         if (!id) { result.notes.push('ledger_conflict'); continue }
         try {

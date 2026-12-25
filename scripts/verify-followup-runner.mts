@@ -57,6 +57,14 @@ await test('disabled: scans nothing, sends nothing', async () => {
 })
 await db.query('update public.inbox_autopilot_followups_config set enabled=true where business_code=$1', [CODE])
 
+await test('a recruitment exchange cannot be chased by the sales ladder or consume its budget', async () => {
+  await wa('23057000099', 'job1', 'in', 120, 'I want to apply for a job as a delivery rider')
+  await wa('23057000099', 'job2', 'out', 60, 'Please let us know when you can come.')
+  const row = (await runtime.previewFollowups('made_by_moris', deps())).find(p => (p.scope as any).waId === '23057000099')!
+  assert.equal(row.decision.action, 'stop')
+  assert.equal((row.decision as any).reason, 'recruitment_enquiry')
+})
+
 await test('45 min after our message -> exactly one step-1 send, ledger sent with provider id', async () => {
   const r = await runtime.runFollowups('made_by_moris', deps())
   assert.equal(r.sent, 1); assert.equal(sent.length, 1); assert.equal(sent[0].customer, '23057000001')

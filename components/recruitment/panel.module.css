@@ -1,0 +1,82 @@
+.desk {
+  color-scheme: dark;
+  --paper: #14252e;
+  --line: #304750;
+  --soft: #afc8d0;
+  --mint: #a7edd1;
+  --pale: #203e39;
+  color: #f1f8f8;
+  width: 100%;
+  max-width: 1050px;
+  margin: 0 auto;
+  padding: 0 10px 32px;
+  font: 14px/1.5 var(--font-geist-sans, system-ui), sans-serif;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.desk * { min-width: 0 }
+.desk h1 { font-size: clamp(21px, 4cqw, 27px); letter-spacing: -.035em; font-weight: 650 }
+.desk h2 { font-size: 17px; font-weight: 600; letter-spacing: -.015em }
+.desk h3 { font-weight: 600; font-size: 15px }
+.desk small, .muted { display: block; color: var(--soft); font-size: 13px }
+.desk :is(button,input,select,textarea) {
+  border-radius: 10px;
+  border: 1px solid #43626d;
+  background: #0e1c23;
+  color: inherit;
+  min-height: 44px;
+  padding: 9px 12px;
+  max-width: 100%;
+  font-size: 14px;
+}
+.desk button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  background: #203640;
+  font-weight: 550;
+  cursor: pointer;
+}
+.desk button:hover:enabled { border-color: var(--mint) }
+.desk :focus-visible { outline: 3px solid var(--mint); outline-offset: 3px }
+.desk :disabled { opacity: .55; cursor: default }
+.desk button.primary { background: var(--mint); color: #10382c; border-color: transparent }
+.desk label { display: grid; gap: 6px; font-weight: 500; font-size: 13px }
+.desk :is(select,input,textarea) { width: 100%; font-weight: 400; margin: 0 }
+.desk textarea { resize: vertical }
+.desk input[type=checkbox] { min-height: 20px; width: 20px; accent-color: var(--mint) }
+.desk label.check { display: flex; min-height: 48px; align-items: center; gap: 12px; font-size: 14px }
+.desk :is(button, label) > svg, .check input { flex-shrink: 0 }
+.stack, .columns, .split { display: grid; gap: 14px; align-content: start }
+.row, .spread, .tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 9px }
+.spread { justify-content: space-between }
+.tabs { border-bottom: 1px solid var(--line); gap: 0 }
+.desk .tabs button { flex-grow: 1; padding-inline: 8px; border: 0; border-radius: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--soft) }
+.desk .tabs button[aria-pressed=true] { color: var(--mint); border-bottom-color: var(--mint); background: #172d31; border-radius: 10px 10px 0 0 }
+.pill { color: var(--mint); background: var(--pale); border-radius: 8px; padding: 4px 9px; font-weight: 550; font-size: 12px }
+.card { padding: clamp(14px, 3cqw, 22px); background: var(--paper); border: 1px solid var(--line); border-radius: 16px }
+.hint, .warn { border-radius: 10px; background: var(--pale); color: var(--mint); padding: 11px 14px; font-size: 13px }
+.warn { background: #423324; color: #ffdb9d }
+.item, .desk button.person { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; width: 100%; border: none; border-top: 1px solid var(--line); border-radius: 0; padding: 14px 0; text-align: left; background: transparent }
+.desk button.person:hover { background: #1b3038 }
+.item:last-child, .desk button.person:last-child { padding-bottom: 5px }
+.grow { flex: 1 1 160px }
+.desk .item input[type=number] { max-width: 100px }
+.preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: 13px; font-weight: 400; display: block; margin-top: 3px }
+.desk details summary { display: list-item; cursor: pointer; color: var(--mint); padding-block: 12px; font-weight: 550 }
+.desk details[open] summary { margin-bottom: 6px }
+.transcript { max-height: 345px; overflow-y: auto; padding: 0 5px; display: flex; flex-direction: column-reverse; gap: 10px }
+.bubble { align-self: flex-start; background: #223944; border-radius: 13px 13px 13px 3px; max-width: 91%; padding: 10px 13px; white-space: pre-wrap }
+.bubble small { margin-top: 5px; font-size: 11px }
+.bubble[data-out=true] { align-self: flex-end; background: #1c473b; border-radius: 13px 13px 3px }
+@container (min-width: 630px) {
+  .columns { grid-template-columns: 1fr 1fr; align-items: start }
+  .split { grid-template-columns: minmax(0,1.4fr) minmax(260px,1fr); align-items: start }
+}
+@container (max-width: 540px) {
+  .desk .tabs button { flex-basis: 33.333%; font-size: 13px; padding-inline: 3px }
+  .desk .tabs[data-store=true] button { flex-basis: 50% }
+  .desk :is(input,select,textarea) { font-size: 16px }
+  .desk .item input[type=number] { max-width: 78px }
+}
