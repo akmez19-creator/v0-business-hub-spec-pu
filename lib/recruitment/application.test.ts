@@ -6,6 +6,33 @@ const window = { id:'open', autoInvite:true, paused:false, capacity:1, booked:4,
   start:'2088-01-05T06:00:00Z', end:'2088-01-05T08:00:00Z' }
 const place='La Marie'
 
+it.each(languages)('requests the ID copy in person and still honours the exact earlier invitation (%s)', lang=>{
+  const copy = {en:'photocopy of your National ID card',fr:'photocopie de votre carte nationale d’identité',mfe:'fotokopi ou kart idantite nasional'}[lang]
+  const privacy = {en:'don’t send documents in chat',fr:'N’envoyez pas de documents ici',mfe:'Pa avoy dokiman isi'}[lang]
+  const consent = {en:'YES',fr:'OUI',mfe:'WI'}[lang]
+  const previous = {
+    en:'Please bring your Certificate of Character (morality) and your BRN certificate if you have one. If you don’t have a BRN yet, you can still attend if you’re willing to apply for one. No need to send documents here.',
+    fr:'Apportez votre certificat de moralité et votre certificat BRN si vous en avez un. Sans BRN, vous pouvez quand même venir si vous êtes prêt à en demander un. N’envoyez pas de documents ici.',
+    mfe:'Amenn ou sertifika moralite ek ou sertifika BRN si ou ena enn. Si ou pena BRN, ou kapav vini si ou dispoze fer demars pou gagn enn. Pa avoy dokiman isi.',
+  }[lang]
+  const offer = applicationReceipt(false,lang,window,place)
+  expect(offer).toContain(copy)
+  expect(offer).toContain(privacy)
+  expect(offer).toContain('BRN')
+  expect(applicationReceipt(true,lang,window,place)).toContain(copy)
+  expect(applicationReceipt(false,lang)).not.toContain(copy)
+  const old = offer.split('\n')
+  old[old.length-2] = previous
+  for (const sent of [old.join('\n'),offer]) {
+    expect(acceptedWindow(consent,sent,[window],place)?.slot).toBe(window)
+    expect(acceptedWindow('Maybe',sent,[window],place)).toBeNull()
+    expect(acceptedWindow(consent,sent,[{...window,paused:true}],place)).toBeNull()
+    expect(acceptedWindow(consent,sent,[window],'Different venue')).toBeNull()
+    expect(acceptedWindow(consent,sent.replace('10:00','11:00'),[window],place)).toBeNull()
+    expect(acceptedWindow(consent,sent.replace('BRN','CV'),[window],place)).toBeNull()
+  }
+})
+
 it.each(languages)('keeps the receipt language and excludes prior invitations (%s)', lang=>{
   for(const part of [false,true]){
     const receipt=applicationReceipt(part,lang)

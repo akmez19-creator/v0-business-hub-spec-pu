@@ -226,10 +226,10 @@ function Session({ slot, desk, save, open }: { slot: Slot, desk: Desk, save: Sav
       {slot.end ? <span className={s.pill}>{ended ? 'Ended' : slot.paused ? 'Paused' : started ? 'In progress' : 'Open'} · {slot.booked} booked · No limit</span>
         : <span className={s.pill}>{started ? 'Started' : slot.paused ? 'Paused' : slot.booked >= slot.capacity ? 'Full' : 'Open'} · {slot.booked}/{slot.capacity} booked</span>}
     </div>
-    {slot.end && <div className={s.stack + ' my-3'}>
+    {(slot.end ? !ended : !started) && <div className={s.stack + ' my-3'}>
       {slot.autoInvite && <small>Automatic invitations enabled for this window · Booking requires explicit agreement</small>}
       <small>{windowReminder}</small>
-      {!ended && <button type="button" className="justify-self-start" onClick={() => save({ type: 'windowState', id: slot.id, paused: !slot.paused })}>
+      {slot.end && <button type="button" className="justify-self-start" onClick={() => save({ type: 'windowState', id: slot.id, paused: !slot.paused })}>
         {slot.paused ? 'Reopen window' : 'Pause window'}
       </button>}
     </div>}
