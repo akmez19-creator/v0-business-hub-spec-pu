@@ -1,7 +1,8 @@
 import { redirect } from 'next/navigation'
 import { muToday } from '@/lib/business-date'
 import { filterRiderRound, findRiderMapDate } from '@/lib/rider-round-roster'
-import { createClient } from '@/lib/supabase/server'
+import { createAdminClient, createClient } from '@/lib/supabase/server'
+import { loadMapRegionOrders } from '@/lib/map-region-order.server'
 import { MapPageContent } from './map-content'
 
 export default async function ContractorMapPage() {
@@ -62,7 +63,7 @@ export default async function ContractorMapPage() {
 
   const roundDate = await findRiderMapDate(supabase, riderIds, muToday())
   const dayOrders = () => supabase.from('deliveries')
-    .select('id, customer_name, contact_1, contact_2, locality, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, address_pin_recheck, delivery_verified_addresses(detail, locality, verified_at), sales_type, return_product, is_modified, modification_count, delivered_at, pending_modification_id, rider_priority, rider_remarks')
+    .select('id, customer_name, contact_1, contact_2, locality, rte, products, qty, amount, status, rider_id, latitude, longitude, delivery_notes, client_response, delivery_date, active_date, rescheduled_to, location_flagged, client_lat, client_lng, location_source, address_pin_recheck, delivery_verified_addresses(detail, locality, verified_at), sales_type, return_product, is_modified, modification_count, delivered_at, pending_modification_id, rider_priority, rider_remarks')
     .eq('active_date', roundDate)
   const [assigned, unassigned] = await Promise.all([
     riderIds.length ? dayOrders().in('rider_id', riderIds).order('delivery_sequence') : Promise.resolve({ data: [], error: null }),
@@ -71,16 +72,15 @@ export default async function ContractorMapPage() {
   if (assigned.error || unassigned.error) throw new Error('Could not load your delivery map.')
   const deliveries = await filterRiderRound([...(assigned.data ?? []), ...(unassigned.data ?? [])], roundDate)
 
-  // Fetch warehouse from company_settings
-  const { data: companySettings, error: csError } = await supabase
-    .from('company_settings')
-    .select('warehouse_name, warehouse_lat, warehouse_lng')
-    .limit(1)
-    .single()
+  const [regionOrders, { data: companySettings }] = await Promise.all([
+    loadMapRegionOrders(createAdminClient(), roundDate, contractor.id, deliveries),
+    supabase.from('company_settings').select('warehouse_name, warehouse_lat, warehouse_lng').limit(1).single(),
+  ])
 
   return (
     <MapPageContent
       deliveries={deliveries}
+      regionOrders={regionOrders}
       riderMap={riderMap}
       deliveryDate={roundDate}
       apiKey={process.env.MAPBOX_TOKEN || ''}

@@ -1,6 +1,7 @@
 'use client'
 // DeliveryMap v2.1 — No weather effects, no neon animations. Clean Mapbox-native route display.
 // Dusk lighting, styled DOM driver marker, GeoJSON pins.
+import { clientListRegions, type MapRegionOrder } from '@/lib/map-region-order'
 import { customerReplyUrl, deliveryMessage } from '@/lib/customer-brand'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import {
@@ -179,6 +180,7 @@ interface DeliveryMapProps {
   deliveries: DeliveryPin[]
   regions?: RegionCluster[]
   regionGroups?: DeliveryRegionGroup[]
+  clientListOrder?: MapRegionOrder
   apiKey: string
   userName?: string
   userPhoto?: string | null
@@ -301,7 +303,7 @@ function getManeuverIcon(type: string, modifier: string) {
 // ██  DELIVERY MAP v2.0
 // ══════════════════════════════════════════════════════════
 export function DeliveryMap({
-  deliveries, regions = [], regionGroups = [], apiKey,
+  deliveries, regions = [], regionGroups = [], clientListOrder, apiKey,
   userName, userPhoto, centerLat, centerLng,
   warehouseLat, warehouseLng, warehouseName = 'Warehouse',
   className, backHref, customTemplates, riderColorMap, riderJuicePolicies = {},
@@ -482,6 +484,7 @@ export function DeliveryMap({
   }, [cmsPopup, nwdPopup, cmsRegions.length])
 
   const safeRegionGroups = regionGroups ?? []
+  const drawerGroups = useMemo(() => clientListRegions(safeRegionGroups, clientListOrder), [safeRegionGroups, clientListOrder])
   const filtered = deliveries
   const allPins = safeRegionGroups.flatMap(g => [...g.routable, ...g.unreachable])
   const totalDeliveryCount = allPins.length
@@ -3697,6 +3700,7 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-sm font-black text-white tracking-[0.2em] uppercase text-glow" style={{ textShadow: '0 0 20px rgba(0,200,255,0.3)' }}>My Deliveries</h2>
+                  {clientListOrder && <span className="text-xs text-cyan-200/80">{clientListOrder.source === 'sheet' ? 'Regions in sheet order' : 'Regions in route order'}</span>}
                   <div className="flex items-center gap-4 mt-1.5">
                     <div className="flex items-center gap-1.5">
                       <div className="w-1.5 h-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.6)]" />
@@ -3724,7 +3728,7 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
               </div>
             </div>
               <div className="flex-1 touch-scroll px-2 pb-6">
-              {safeRegionGroups.filter(g => {
+              {drawerGroups.filter(g => {
                 if (!clientSearch.trim()) return true
                 const q = clientSearch.toLowerCase()
                 return g.region.toLowerCase().includes(q) || (g.parentRegion || '').toLowerCase().includes(q) ||

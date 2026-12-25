@@ -4,6 +4,7 @@ import { useMemo, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 
 import { DeliveryMap, type DeliveryPin, type RegionCluster, type DeliveryRegionGroup } from '@/components/delivery-map/delivery-map'
+import { selectedRegionOrder, type MapRegionOrders } from '@/lib/map-region-order'
 import { getRegionCoords } from '@/lib/mauritius-regions'
 import { hasUsableDeliveryPin, verifiedAddress } from '@/lib/delivery-address'
 import { MapPin, Users, ChevronDown } from 'lucide-react'
@@ -42,6 +43,7 @@ function parseProductItem(products: string | null, fallbackQty: number, amount: 
 interface MapPageContentProps {
   deliveries: any[]
   riderMap: Record<string, string>
+  regionOrders?: MapRegionOrders
   deliveryDate: string
   apiKey: string
   userName?: string
@@ -56,7 +58,7 @@ interface MapPageContentProps {
   deviceType?: 'apple' | 'android'
 }
 
-export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, userName, userPhoto, warehouseLat, warehouseLng, warehouseName, customTemplates, defaultRiderId, riderJuicePolicies = {}, deviceType = 'apple' }: MapPageContentProps) {
+export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDate, apiKey, userName, userPhoto, warehouseLat, warehouseLng, warehouseName, customTemplates, defaultRiderId, riderJuicePolicies = {}, deviceType = 'apple' }: MapPageContentProps) {
   const router = useRouter()
   // Default to the contractor's own rider if they have multiple riders
   const [selectedRiderId, setSelectedRiderId] = useState<string>(
@@ -291,8 +293,8 @@ export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, use
         localityGroupMap[locKey].unreachable.push(pin)
       }
     }
-    // Also add fully unmapped deliveries (no locality at all)
-    for (const d of deliveries) {
+    // The unlocated section must respect the same rider filter as the route.
+    for (const d of activeDeliveries) {
       if (!d.latitude && !d.longitude && !d.client_response && !d.delivery_notes && !d.locality) {
         const pin: DeliveryPin = {
           id: d.id, itemIds: [d.id], customerName: d.customer_name || 'Unknown', contact1: d.contact_1,
@@ -334,7 +336,7 @@ export function MapPageContent({ deliveries, riderMap, deliveryDate, apiKey, use
   return (
     <div className="h-screen w-screen relative overflow-hidden bg-black">
       {(exactPins.length > 0 || regions.length > 0) ? (
-        <DeliveryMap deliveries={exactPins} regions={regions} regionGroups={regionGroups} apiKey={apiKey} userName={userName} userPhoto={userPhoto} warehouseLat={warehouseLat} warehouseLng={warehouseLng} warehouseName={warehouseName} className="h-full w-full" backHref="/dashboard/contractors" customTemplates={customTemplates} riderColorMap={hasMultipleRiders ? riderColorMapData : undefined} riderJuicePolicies={riderJuicePolicies} deviceType={deviceType} allDeliveriesCount={deliveries.length} riderDeliveryCounts={riderDeliveryCounts} />
+        <DeliveryMap deliveries={exactPins} regions={regions} regionGroups={regionGroups} clientListOrder={selectedRegionOrder(regionOrders, selectedRiderId)} apiKey={apiKey} userName={userName} userPhoto={userPhoto} warehouseLat={warehouseLat} warehouseLng={warehouseLng} warehouseName={warehouseName} className="h-full w-full" backHref="/dashboard/contractors" customTemplates={customTemplates} riderColorMap={hasMultipleRiders ? riderColorMapData : undefined} riderJuicePolicies={riderJuicePolicies} deviceType={deviceType} allDeliveriesCount={deliveries.length} riderDeliveryCounts={riderDeliveryCounts} />
       ) : (
         <div className="h-full flex items-center justify-center">
           <div className="text-center space-y-3 px-6">
