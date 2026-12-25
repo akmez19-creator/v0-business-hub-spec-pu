@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { approveUser, revokeUser, updateUserRole, deleteUser, assignRiderToContractor, linkUserToRider, linkUserToContractor, unlinkUserFromRider, unlinkUserFromContractor, getUnlinkedRiders, getUnlinkedContractors, resetUserPassword, createUser, updateUserProfile } from '@/lib/admin-actions'
+import { approveUser, revokeUser, updateUserRole, deleteUser, assignRiderToContractor, linkUserToRider, setupContractorAccount, unlinkUserFromRider, unlinkUserFromContractor, getUnlinkedRiders, getUnlinkedContractors, resetUserPassword, createUser, updateUserProfile } from '@/lib/admin-actions'
 import { Label } from '@/components/ui/label'
 import type { Profile, UserRole } from '@/lib/types'
 import { ROLE_LABELS } from '@/lib/types'
@@ -70,7 +70,12 @@ interface UnlinkedContractor {
   name: string
   phone: string | null
   email: string | null
+  is_active: boolean
 }
+
+const NEW_CONTRACTOR = 'new'
+const incompleteContractor = (user: Profile) =>
+  user.role === 'contractor' && (!user.contractor_id || !user.rider_id)
 
 export function UserManagementTable({ users, contractors, currentUserId }: Props) {
   const [search, setSearch] = useState('')
@@ -83,6 +88,12 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
   const [unlinkedRiders, setUnlinkedRiders] = useState<UnlinkedRider[]>([])
   const [unlinkedContractors, setUnlinkedContractors] = useState<UnlinkedContractor[]>([])
   const [selectedLinkId, setSelectedLinkId] = useState<string>('')
+  const [linkError, setLinkError] = useState('')
+  const [contractorList, setContractorList] = useState<'loading' | 'failed' | 'ready'>('ready')
+  const selectedContractor = unlinkedContractors.find(c => c.id === selectedLinkId)
+  const contractorDialog = selectedUser?.role === 'contractor'
+  const repair = contractorDialog && !!selectedUser.contractor_id
+  const fresh = contractorDialog && selectedLinkId === NEW_CONTRACTOR
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false)
   const [passwordUser, setPasswordUser] = useState<Profile | null>(null)
   const [newPassword, setNewPassword] = useState('')
@@ -94,18 +105,33 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
   const [newUser, setNewUser] = useState({ email: '', password: '', name: '', role: 'marketing_agent' as UserRole, phone: '' })
   const router = useRouter()
 
-  // Fetch unlinked riders and contractors
   useEffect(() => {
-    async function fetchUnlinked() {
-      const [ridersResult, contractorsResult] = await Promise.all([
-        getUnlinkedRiders(),
-        getUnlinkedContractors()
-      ])
-      if (ridersResult.riders) setUnlinkedRiders(ridersResult.riders)
-      if (contractorsResult.contractors) setUnlinkedContractors(contractorsResult.contractors)
-    }
-    fetchUnlinked()
+    getUnlinkedRiders().then(result => {
+      if (result.riders) setUnlinkedRiders(result.riders)
+    })
   }, [])
+
+  // Refresh when linking, since another admin may have claimed a record.
+  useEffect(() => {
+    if (!linkDialogOpen || !contractorDialog) return
+    let current = true
+    getUnlinkedContractors().then(result => {
+      if (!current) return
+      if (result.error) {
+        setLinkError(result.error)
+        setContractorList('failed')
+      } else {
+        setUnlinkedContractors(result.contractors)
+        setContractorList('ready')
+      }
+    }).catch(() => {
+      if (current) {
+        setLinkError('Could not load contractor records. Reopen the dialog to try again.')
+        setContractorList('failed')
+      }
+    })
+    return () => { current = false }
+  }, [linkDialogOpen, contractorDialog])
 
   const filteredUsers = users.filter(user => {
     const matchesSearch = 
@@ -124,11 +150,13 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
   const pendingCount = users.filter(u => !u.approved).length
   const approvedCount = users.filter(u => u.approved).length
   const unlinkedRiderUsers = users.filter(u => u.role === 'rider' && !u.rider_id).length
-  const unlinkedContractorUsers = users.filter(u => u.role === 'contractor' && !u.contractor_id).length
+  const unlinkedContractorUsers = users.filter(incompleteContractor).length
 
   async function handleApprove(userId: string) {
     setLoading(userId)
-    await approveUser(userId)
+    const result = await approveUser(userId)
+    if (result.error) alert(result.error)
+    else if ('warning' in result && result.warning) alert(String(result.warning))
     setLoading(null)
     router.refresh()
   }
@@ -142,7 +170,8 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
 
   async function handleRoleChange(userId: string, role: UserRole) {
     setLoading(userId)
-    await updateUserRole(userId, role)
+    const result = await updateUserRole(userId, role)
+    if (result.error) alert(result.error)
     setLoading(null)
     router.refresh()
   }
@@ -165,34 +194,43 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
   }
 
   async function handleLinkUser() {
-    if (!selectedUser || !selectedLinkId) return
+    if (!selectedUser || !selectedLinkId || loading === selectedUser.id) return
+    if (contractorDialog && contractorList !== 'ready') return
+    if (contractorDialog && !fresh) {
+      if (!selectedContractor) return
+      const action = selectedContractor.is_active === false ? 'Reactivate and link' : 'Link'
+      if (!window.confirm(`${action} ${selectedContractor.name} to ${selectedUser.email}? An approved login can see this contractor’s existing deliveries and earnings.`)) return
+    }
     setLoading(selectedUser.id)
-    
-    let result: { error?: string; success?: boolean } = {}
-    
-    if (selectedUser.role === 'rider') {
-      result = await linkUserToRider(selectedUser.id, selectedLinkId)
-      if (result.success) {
-        // Remove from unlinked list
-        setUnlinkedRiders(prev => prev.filter(r => r.id !== selectedLinkId))
+    setLinkError('')
+    try {
+      if (selectedUser.role === 'rider') {
+        const result = await linkUserToRider(selectedUser.id, selectedLinkId)
+        if (result.error) {
+          alert(`Failed to link: ${result.error}`)
+        } else if (result.success) {
+          setUnlinkedRiders(prev => prev.filter(r => r.id !== selectedLinkId))
+        }
+      } else if (contractorDialog) {
+        const result = await setupContractorAccount(selectedUser.id, fresh
+          ? { type: 'new' }
+          : { type: 'existing', contractorId: selectedLinkId, reactivate: selectedContractor?.is_active === false })
+        if (!('success' in result) || !result.success) {
+          setLinkError(result.error || 'Could not confirm the link. Refresh and check this account.')
+          return
+        }
+        if (!selectedUser.approved) alert('Contractor linked. Use Approve User when you are ready to grant access.')
       }
-    } else if (selectedUser.role === 'contractor') {
-      result = await linkUserToContractor(selectedUser.id, selectedLinkId)
-      if (result.success) {
-        // Remove from unlinked list
-        setUnlinkedContractors(prev => prev.filter(c => c.id !== selectedLinkId))
-      }
+    } catch {
+      setLinkError('Could not confirm the link. Refresh and check this account before retrying.')
+      return
+    } finally {
+      setLoading(null)
     }
-    
-    if (result.error) {
-      console.error('[v0] Link error:', result.error)
-      alert(`Failed to link: ${result.error}`)
-    }
-    
+
     setLinkDialogOpen(false)
     setSelectedUser(null)
     setSelectedLinkId('')
-    setLoading(null)
     router.refresh()
   }
 
@@ -230,6 +268,10 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
     if (result.error) {
       alert(`Failed: ${result.error}`)
     }
+    if ('needsLink' in result && result.needsLink) {
+      const reason = 'warning' in result && result.warning ? `\n${result.warning}` : ''
+      alert(`Login created and pending approval. In Users, choose “Finish contractor setup” for this account.${reason}`)
+    }
     setCreateDialogOpen(false)
     setNewUser({ email: '', password: '', name: '', role: 'marketing_agent', phone: '' })
     setLoading(null)
@@ -265,6 +307,9 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
 
   function openLinkDialog(user: Profile) {
     setSelectedUser(user)
+    setLinkError('')
+    setUnlinkedContractors([])
+    setContractorList(user.role === 'contractor' ? 'loading' : 'ready')
     setSelectedLinkId('')
     setLinkDialogOpen(true)
   }
@@ -278,13 +323,8 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
       await unlinkUserFromContractor(user.id)
     }
     
-    // Refresh unlinked lists
-    const [ridersResult, contractorsResult] = await Promise.all([
-      getUnlinkedRiders(),
-      getUnlinkedContractors()
-    ])
+    const ridersResult = await getUnlinkedRiders()
     if (ridersResult.riders) setUnlinkedRiders(ridersResult.riders)
-    if (contractorsResult.contractors) setUnlinkedContractors(contractorsResult.contractors)
     
     setLoading(null)
     router.refresh()
@@ -292,15 +332,14 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
 
   function isLinked(user: Profile): boolean {
     if (user.role === 'rider' && user.rider_id) return true
-    if (user.role === 'contractor' && user.contractor_id) return true
+    if (user.role === 'contractor' && !incompleteContractor(user)) return true
     return false
   }
 
   // Check if user needs linking
   function needsLinking(user: Profile): boolean {
     if (user.role === 'rider' && !user.rider_id) return true
-    if (user.role === 'contractor' && !user.contractor_id) return true
-    return false
+    return incompleteContractor(user)
   }
 
   // Get linked status badge
@@ -312,7 +351,7 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
       return <Badge variant="outline" className="bg-warning/10 text-warning border-warning/30"><Unlink className="w-3 h-3 mr-1" />Not Linked</Badge>
     }
     if (user.role === 'contractor') {
-      if (user.contractor_id) {
+      if (!incompleteContractor(user)) {
         return <Badge variant="outline" className="bg-success/10 text-success border-success/30"><Link2 className="w-3 h-3 mr-1" />Linked</Badge>
       }
       return <Badge variant="outline" className="bg-warning/10 text-warning border-warning/30"><Unlink className="w-3 h-3 mr-1" />Not Linked</Badge>
@@ -570,7 +609,7 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
                         {needsLinking(user) && (
                           <DropdownMenuItem onClick={() => openLinkDialog(user)}>
                             <Link2 className="w-4 h-4 mr-2" />
-                            Link to {user.role === 'rider' ? 'Rider' : 'Contractor'} Record
+                            {user.role === 'rider' ? 'Link to Rider Record' : 'Finish contractor setup'}
                           </DropdownMenuItem>
                         )}
                         {isLinked(user) && (
@@ -628,11 +667,12 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              Link User to {selectedUser?.role === 'rider' ? 'Rider' : 'Contractor'} Record
+              {contractorDialog ? 'Finish contractor setup' : 'Link User to Rider Record'}
             </DialogTitle>
             <DialogDescription>
-              Select the {selectedUser?.role === 'rider' ? 'rider' : 'contractor'} record from your imports to link with this user account.
-              This will connect their login to their delivery/payment records.
+              {contractorDialog
+                ? 'A contractor needs a business record and their own rider record. No deliveries are required.'
+                : 'Select the rider record from your imports to connect this login to its deliveries and payments.'}
             </DialogDescription>
           </DialogHeader>
           
@@ -641,15 +681,15 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
               <p className="text-sm font-medium">User Account</p>
               <p className="text-sm text-muted-foreground">{selectedUser?.name || selectedUser?.email}</p>
               <p className="text-xs text-muted-foreground">{selectedUser?.email}</p>
+              {contractorDialog && selectedUser.phone && <p className="text-xs text-muted-foreground">{selectedUser.phone}</p>}
             </div>
             
             <div className="space-y-2">
-              <label className="text-sm font-medium">
-                Select {selectedUser?.role === 'rider' ? 'Rider' : 'Contractor'} Record
-              </label>
-              <Select value={selectedLinkId} onValueChange={setSelectedLinkId}>
-                <SelectTrigger>
-                  <SelectValue placeholder={`Select a ${selectedUser?.role === 'rider' ? 'rider' : 'contractor'}...`} />
+              <Label htmlFor="user-link-choice">{contractorDialog ? 'Contractor setup' : 'Select Rider Record'}</Label>
+              <Select value={selectedLinkId} onValueChange={id => { setSelectedLinkId(id); setLinkError('') }}
+                disabled={contractorList !== 'ready' || loading === selectedUser?.id}>
+                <SelectTrigger id="user-link-choice">
+                  <SelectValue placeholder={contractorList === 'loading' ? 'Checking contractor records…' : contractorDialog ? 'Choose how to link' : 'Select a rider...'} />
                 </SelectTrigger>
                 <SelectContent>
                   {selectedUser?.role === 'rider' ? (
@@ -666,18 +706,18 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
                       ))
                     )
                   ) : (
-                    unlinkedContractors.length === 0 ? (
-                      <SelectItem value="none" disabled>No unlinked contractors available</SelectItem>
-                    ) : (
-                      unlinkedContractors.map((contractor) => (
+                    <>
+                      <SelectItem value={NEW_CONTRACTOR}>
+                        {repair ? 'Complete current setup' : 'Create new contractor and rider'}
+                      </SelectItem>
+                      {unlinkedContractors.map(contractor => (
                         <SelectItem key={contractor.id} value={contractor.id}>
-                          <div className="flex flex-col">
-                            <span>{contractor.name}</span>
-                            {contractor.email && <span className="text-xs text-muted-foreground">{contractor.email}</span>}
-                          </div>
+                          {contractor.name}{contractor.is_active === false ? ' · Inactive' : ' · Active'}
+                          {contractor.phone && ` · ${contractor.phone}`}
+                          {contractor.email && ` · ${contractor.email}`}
                         </SelectItem>
-                      ))
-                    )
+                      ))}
+                    </>
                   )}
                 </SelectContent>
               </Select>
@@ -687,11 +727,19 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
                   All imported riders have been linked. Import new deliveries to create more rider records.
                 </p>
               )}
-              {selectedUser?.role === 'contractor' && unlinkedContractors.length === 0 && (
+              {contractorDialog && contractorList === 'ready' && (
                 <p className="text-sm text-muted-foreground">
-                  All contractors have been linked. Create a new contractor in the import process first.
+                  {selectedContractor ? (
+                    <>
+                      {selectedContractor.is_active === false && <strong>This will reactivate the contractor. </strong>}
+                      Verify the owner before granting access to existing deliveries and earnings.
+                    </>
+                  ) : repair
+                    ? 'Check the existing link and finish setting up this contractor’s own rider record.'
+                    : 'Choose an existing record if this person already has one. Create a new pair only for a new contractor.'}
                 </p>
               )}
+              {linkError && <p role="alert" className="text-sm text-destructive">{linkError}</p>}
             </div>
           </div>
           
@@ -701,9 +749,10 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
             </Button>
             <Button 
               onClick={handleLinkUser} 
-              disabled={!selectedLinkId || loading === selectedUser?.id}
+              disabled={!selectedLinkId || contractorList !== 'ready' || loading === selectedUser?.id}
             >
-              {loading === selectedUser?.id ? 'Linking...' : 'Link Account'}
+              {loading === selectedUser?.id ? 'Linking...' : fresh ? repair ? 'Complete setup' : 'Create and link'
+                : selectedContractor?.is_active === false ? 'Reactivate and link' : 'Link Account'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -814,7 +863,9 @@ export function UserManagementTable({ users, contractors, currentUserId }: Props
           <DialogHeader>
             <DialogTitle>Create New User</DialogTitle>
             <DialogDescription>
-              Create a new user account. The user will be approved automatically and can login immediately.
+              {newUser.role === 'contractor'
+                ? 'New contractors get their own rider record immediately. Possible matches stay pending for you to review before approval.'
+                : 'Create a new user account. The user will be approved automatically and can login immediately.'}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
