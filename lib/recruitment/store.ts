@@ -2,7 +2,7 @@ import 'server-only'
 import type { Client } from 'pg'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { RecruitmentError } from './validation'
-import { planRecruitmentReply } from './routing'
+import { INTAKE_RECEIPTS, planRecruitmentReply } from './routing'
 import type { Applicant, Command, Desk, Role, Settings, Slot, Stage } from './contract'
 
 export type Actor = { id: string, name: string, role: Role }
@@ -14,6 +14,7 @@ export type RecordRow = {
 export type Turn = {
   inbound_id: string, received: Date, body: string, restricted: boolean, reason: string|null,
   resolved: boolean, status: Applicant['sendStatus'], claimed: Date|null, sent_at: Date|null, reply: string|null
+  outbound_id: string|null, acknowledged: boolean
 }
 export const closed = (s: Stage) => s === 'hired' || s === 'withdrawn' || s === 'declined'
 export const deny = () => { throw new RecruitmentError('You do not have permission for this action.',403) }
@@ -58,9 +59,12 @@ export async function byId(db:Client,id:string):Promise<RecordRow> {
   return (await db.query('select * from recruitment.applicants where id=$1',[id])).rows[0] ?? conflict('Application not found.')
 }
 export async function recentTurns(db:Client, id?:string):Promise<Map<string,Turn[]>> {
-  const rows=(await db.query(`select t.* from recruitment.applicants a cross join lateral (
+  // Check the whole application for an earlier receipt, even beyond the 12 visible turns.
+  const rows=(await db.query(`select t.*, exists(select from recruitment.turns r where r.applicant_id=a.id
+    and r.status='sent' and r.reply=any($2::text[])) as acknowledged
+    from recruitment.applicants a cross join lateral (
     select * from recruitment.turns where applicant_id=a.id order by received desc,inbound_id desc limit 12
-  ) t where ($1::uuid is null or a.id=$1) order by t.received desc,t.inbound_id desc`,[id??null])).rows
+  ) t where ($1::uuid is null or a.id=$1) order by t.received desc,t.inbound_id desc`,[id??null,INTAKE_RECEIPTS])).rows
   const result = new Map<string,Turn[]>()
   for (const row of rows) {
     const list = result.get(row.applicant_id)??[]
@@ -84,8 +88,11 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[])
   }
   if (a.owner_id || settings.mode==='paused' || t.reason) return {...empty,open:true,reason:t.reason??'Waiting for a staff reply.'}
   const slot = diary.find(s=>!s.paused && s.booked<s.capacity && Date.parse(s.start)>Date.now()+3600000)
+  const previous=turns[1]
+  const lastReply=previous?.status==='sent' && previous.outbound_id && !previous.restricted ? previous.reply : null
   const result=planRecruitmentReply({text:t.body,settings,stage:a.stage,slot:a.stage==='shortlisted'?slot:null,
-    name:a.name, details:a.details, history:turns.filter(x=>!x.restricted).map(x=>x.body).reverse()})
+    name:a.name, details:a.details, lastReply, acknowledged:t.acknowledged,
+    history:turns.filter(x=>!x.restricted).map(x=>x.body).reverse()})
   return {...result,open:true,automatic:result.automatic && settings.mode==='automatic' && !t.reason && !result.reason}
 }
 export async function readDesk(db:Client, actor:Actor):Promise<Desk> {

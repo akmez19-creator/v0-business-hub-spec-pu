@@ -112,6 +112,46 @@ describe('Recruitment routing', () => {
 })
 
 describe('approved recruitment wording', () => {
+  const application = ['Hello wanted to be your contractor for delivery', 'Yes i have an ak 12 march i live in curepipe']
+  const typo = 'Yes i have a driving licence fill time'
+  const manual = 'Thanks, Example. I’ve noted that you have a driving licence. Did you mean you’re looking for full-time work?'
+  it('asks one question for uncertain availability, then acknowledges only a direct answer', () => {
+    const clarification = plan(typo, {history:application})
+    expect(clarification).toMatchObject({automatic:true, draft:'Did you mean you’re looking for full-time work?'})
+    const history = [...application, typo]
+    for (const lastReply of [manual, clarification.draft]) {
+      expect(plan('Yes!', {history,lastReply})).toMatchObject({automatic:true, draft:expect.stringMatching(/received/)})
+      expect(plan('Part time', {history,lastReply}).draft).toMatch(/received/)
+      expect(plan(typo, {history,lastReply}).draft).toBeNull()
+    }
+    for (const lastReply of [null, 'Do you have a licence? Full-time or part-time?', 'Is Friday OK? '+manual, 'Can you come tomorrow?']) {
+      expect(plan('Yes', {history,lastReply}).draft).toBeNull()
+    }
+    expect(plan('Yes?', {history,lastReply:manual}).draft).toBeNull()
+    expect(plan('Yes', {history:application,lastReply:manual}).draft).toBeNull()
+    expect(plan('Yes', {history,lastReply:manual,acknowledged:true}).draft).toBeNull()
+  })
+  it('takes factual licence and availability replies while keeping notes and decisions separate', () => {
+    for (const text of ['Yes, I have a valid driving license. Full time.', 'Yes I have a driving licence part-time']) {
+      expect(plan(text,{history:application})).toMatchObject({automatic:true,draft:expect.stringMatching(/received/)})
+      expect(plan(text,{history:application,acknowledged:true}).draft).toBeNull()
+    }
+    expect(plan('Yes I have my driving licence', {history:application}).draft).toMatch(/full-time or part-time/)
+    expect(plan(typo,{history:['I have a car in Curepipe'],lastReply:'Do you have a licence?'}).automatic).toBe(true)
+    expect(plan(typo,{history:application,settings:{mode:'drafts'}})).toMatchObject({automatic:false,draft:expect.any(String)})
+    for (const settings of [{mode:'paused'}, {collect:false}, {intake:'closed'}, {intake:'waitlist'}] as const) {
+      expect(plan(typo,{history:application,settings}).draft).toBeNull()
+    }
+    expect(plan(typo,{history:application,stage:'shortlisted'}).draft).toBeNull()
+    expect(plan('Full time',{history:['I have a licence'],details:'car, Beau Bassin'}).draft).toBeNull()
+  })
+  it.each(['Yes I have a driving licence but it expired, full time', 'Yes full time or part time?',
+    'Yes I have a driving licence fill time, cancel my order', 'Yes I have a driving licence fill time. Salary?',
+    'Yes full time, I cannot attend', 'Yes I have a licence, change my interview', 'Yes I have a licence but not full time',
+    'Yes I have a driving licence fill time and buy glue', 'Yes part time, I want a manager',
+  ])('does not misinterpret another request or uncertainty as completed intake: %s', text => {
+    expect(plan(text, {history:application}).automatic).toBe(false)
+  })
   it('keeps a vehicle model and locality in an active application without overriding a genuine order', () => {
     const history=['Hello wanted to be your contractor for delivery']
     for (const text of ['Yes i have an ak 12 march i live in curepipe','I have a Nissan March AK12 and I live in Curepipe','Yes I have a car and I live in Curepipe']) {

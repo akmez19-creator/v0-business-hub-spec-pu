@@ -3,6 +3,7 @@ import type { Client } from 'pg'
 import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
 import { ownerOf } from './ingest'
+import { shortAffirmative } from './routing'
 
 type Manual = { user:string, revision:number, text:string }
 type Automatic = { inbound:string }
@@ -34,6 +35,17 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
     return conflict('The original conversation has changed. Review it before following up.')
   }
   if (automatic) {
+    // A native or sales message between our question and "yes" changes its meaning.
+    if (shortAffirmative(t.body)) {
+      const prior=(await db.query(a.channel==='messenger'
+        ? `select mid as id,direction,created_at from public.messenger_messages where page_id=$1 and psid=$2
+           and created_at<$3 and created_at>=$3::timestamptz-interval '7 days' order by created_at desc limit 2`
+        : `select id,direction,created_at from public.whatsapp_messages where phone_number_id=$1 and wa_id=$2
+           and created_at<$3 and created_at>=$3::timestamptz-interval '7 days' order by created_at desc limit 2`,
+        [ownerOf(a),a.contact,t.received])).rows
+      if (prior[0]?.direction!=='out' || prior[0].id!==turns[1]?.outbound_id ||
+          prior[0].created_at.getTime()===prior[1]?.created_at.getTime()) return null
+    }
     const counts=(await db.query(`select count(*)::int as hourly,count(*) filter(where applicant_id=$1)::int as personal
       from recruitment.turns where claimed>now()-interval '1 hour'`,[id])).rows[0]
     if (counts.hourly>=60 || counts.personal>=5) return null
