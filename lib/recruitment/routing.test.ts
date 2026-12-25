@@ -174,7 +174,9 @@ describe('approved recruitment wording', () => {
     expect(draft).toMatch(/received.*here.*full-time/)
     expect(draft).toMatch(/10:00–12:00/)
     expect(draft).toMatch(/without a BRN|don’t have a BRN/)
-    expect(draft).not.toMatch(/full-time or part-time|hired|booked|CV|photocopy/)
+    expect(draft).toContain('photocopy of your National ID card')
+    expect(draft).toContain('don’t send documents in chat')
+    expect(draft).not.toMatch(/full-time or part-time|hired|booked|CV|passport/)
     for (const other of [{...window,paused:true},{...window,autoInvite:false},{...window,start:'2000-01-01T00:00:00Z'}]) {
       expect(plan('Yes',{history,lastReply:manual,window:other}).draft).not.toMatch(/interview/)
     }
@@ -285,6 +287,8 @@ describe('approved recruitment wording', () => {
     const request = 'When can I come for an interview?'
     const ask = (opts: Options) => plan(request, { stage: 'shortlisted', slot, ...opts })
     expect(ask({})).toMatchObject({ automatic: true, draft: expect.stringMatching(/6 January 2088.*00:30.*La Marie.*team will confirm/) })
+    expect(ask({}).draft).toContain('photocopy of your National ID card')
+    expect(ask({slot:{...slot,end:'2088-01-05T22:30:00Z'}}).draft).toContain('photocopy of your National ID card')
     for (const opts of [{ stage: 'new' }, { stage: 'scheduled' }, { settings: { invite: false } }, { settings: { location: ' ' } },
       { settings: { intake: 'closed' } }, { settings: { intake: 'waitlist' } }, { slot: null }, { slot: { ...slot, paused: true } },
       { slot: { ...slot, booked: 2 } }, { slot: { ...slot, start: 'bad' } }, { slot: { ...slot, start: '2005-01-01T03:00:00Z' } }] satisfies Options[]) {

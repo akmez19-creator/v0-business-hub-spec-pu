@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Send } from 'lucide-react'
 import { MAURITIUS_TZ } from '../../lib/business-date'
+import { interviewDocuments } from '@/lib/recruitment/invitations'
 import { bookable, type Action, type Applicant, type Desk, type Slot, type Stage } from '@/lib/recruitment/contract'
 import s from './panel.module.css'
 
@@ -15,7 +16,7 @@ const stamp = new Intl.DateTimeFormat('en-GB', { timeZone: MAURITIUS_TZ, weekday
 export const when = (value: string) => stamp.format(new Date(value))
 const clock = new Intl.DateTimeFormat('en-GB', { timeZone: MAURITIUS_TZ, hour: '2-digit', minute: '2-digit' })
 export const interviewTime = (slot: Slot) => when(slot.start) + (slot.end ? '–' + clock.format(new Date(slot.end)) : '')
-export const windowReminder = 'Bring your Certificate of Character (morality) and your BRN certificate if you have one. You can attend without a BRN if you’re willing to apply. Please don’t send documents in chat.'
+export const windowReminder = interviewDocuments.en
 export const needsAttention = (a: Applicant) => Boolean(a.reason || a.draft || a.canReply)
 const final = (stage: Stage) => ['hired', 'declined', 'withdrawn'].includes(stage)
 
@@ -150,7 +151,7 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
         <div className={s.card + ' ' + s.stack}>
           <h3>Interview</h3>
           {scheduled ? <div><strong>{interviewTime(scheduled)}</strong><small>Mauritius · {desk.settings.location || 'Location pending'}</small></div> : <small>No booking yet.</small>}
-          {scheduled?.end && <small>{windowReminder}</small>}
+          {scheduled && Date.parse(scheduled.end || scheduled.start) > Date.now() && <small>{windowReminder}</small>}
           {editable && a.stage !== 'attended' && (future.length ?
             <form className={s.stack} onSubmit={e => {
               e.preventDefault()

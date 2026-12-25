@@ -2,7 +2,7 @@ import { customerLanguage } from '../inbox/customer-language'
 import { zoneForLocality } from '../ads-region-zones'
 import type { Settings, Slot, Stage } from './contract'
 import type { Reading } from './understand'
-import { invitation, type Lang } from './invitations'
+import { interviewDocuments, invitation, type Lang } from './invitations'
 import { alreadyApplied, applicationReceipt } from './application'
 
 const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -194,7 +194,7 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
     return reply(local(
       'Would you be available for a rider interview on ' + when + ' at ' + place + '? The team will confirm the booking.',
       'Seriez-vous disponible pour un entretien de recrutement le ' + when + ' à ' + place + ' ? Notre équipe vous confirmera le rendez-vous.',
-      'Eski ou disponib pou enn interview pou travay livreur le ' + when + ' kot ' + place + '? Nou lekip pou konfirm randevou-la.'))
+      'Eski ou disponib pou enn interview pou travay livreur le ' + when + ' kot ' + place + '? Nou lekip pou konfirm randevou-la.') + '\n' + interviewDocuments[lang])
   }
   if (settings.intake !== 'open' || stage === 'waitlist') {
     if (!initial || !settings.faq) return hold('Check the application status with staff.')
