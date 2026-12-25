@@ -19,7 +19,7 @@ import { createClient } from '@/lib/supabase/client'
  * is what releases the claim. That failure mode is the safe one: a crashed tab
  * frees the lead rather than locking it forever.
  */
-export type InboxViewer = { id: string; name: string }
+export type InboxViewer = { id: string; name: string; canReviewMessenger?: boolean }
 export type PresenceEntry = {
   userId: string
   name: string

@@ -42,6 +42,7 @@ export function CoverageCheck() {
     { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false },
   )
   const behindTotal = data?.pages.reduce((sum, page) => sum + page.behind.length, 0) ?? 0
+  const incomplete = !data?.pages.length || data.pages.some(page => page.error || page.metaActive >= 600)
   const checking = isLoading || (requestedAt !== null && !data && !error)
 
   return (
@@ -60,9 +61,11 @@ export function CoverageCheck() {
 
       {data ? (
         <div className="flex flex-col gap-3">
-          <p className={behindTotal === 0 ? 'flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400' : 'flex items-center gap-1.5 text-amber-600 dark:text-amber-400'}>
-            {behindTotal === 0
-              ? <><CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />Everything Meta lists for the last 24h is in the system (checked {clock(data.checkedAt)}).</>
+          <p className={!incomplete && behindTotal === 0 ? 'flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400' : 'flex items-center gap-1.5 text-amber-600 dark:text-amber-400'}>
+            {incomplete
+              ? <><TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" />Partial check. A Page was unavailable or reached the conversation limit. See each Page below.</>
+              : behindTotal === 0
+              ? <><CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />Latest activity matched for the chats checked at {clock(data.checkedAt)}.</>
               : <><TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" />{behindTotal} thread{behindTotal === 1 ? '' : 's'} where Meta holds something newer than we do (checked {clock(data.checkedAt)}).</>}
           </p>
 
@@ -73,11 +76,10 @@ export function CoverageCheck() {
                 {page.error ? <p className="text-amber-600 dark:text-amber-400">{page.error}</p> : (
                   <>
                     <p className="text-muted-foreground">
-                      Meta: {page.metaActive} active thread{page.metaActive === 1 ? '' : 's'} · we hold {page.held} fully{page.behind.length ? `, ${page.behind.length} behind` : ''}
+                      {page.metaActive} active chats checked · {page.held} up to date{page.behind.length ? `, ${page.behind.length} behind` : ''}
                     </p>
                     <p className="text-muted-foreground">
-                      {page.inbound.total} customer message{page.inbound.total === 1 ? '' : 's'} in 24h: {page.inbound.live} arrived live, {page.inbound.recovered} filled in by the recovery
-                      {page.inbound.recovered > 0 ? ' (Meta never delivered those to the webhook)' : ''}
+                      {page.inbound.total} customer messages in 24h · {page.inbound.live} saved within a minute · {page.inbound.recovered} saved later
                     </p>
                     <p className="text-muted-foreground">
                       Recovery last ran {clock(page.recovery.lastRunAt)} · {page.recovery.pending} queued{page.recovery.blocked ? `, ${page.recovery.blocked} blocked` : ''}
@@ -99,7 +101,7 @@ export function CoverageCheck() {
             ))}
           </div>
           <p className="text-muted-foreground text-pretty">
-            &ldquo;Arrived live&rdquo; means the webhook delivered it within a minute. &ldquo;Filled in by the recovery&rdquo; means Meta skipped the webhook and the 5-minute recovery pass fetched it - that is the normal path for those, not an error, but it means a delay of up to ~10 minutes before an agent sees them.
+            This compares the latest activity times for one-to-one chats. It cannot verify every message or confirm that a customer received an answer. Recovery counts can include older chats.
           </p>
         </div>
       ) : null}

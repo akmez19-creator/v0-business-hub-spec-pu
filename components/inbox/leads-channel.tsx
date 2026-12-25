@@ -13,6 +13,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { MessengerReview } from './messenger-review'
 import useSWR, { useSWRConfig } from 'swr'
 import { ArrowLeft, CheckCheck, ChevronDown, Inbox, Info, MessageCircle, MessageSquare, Phone, RefreshCw, Search, SlidersHorizontal, Smartphone, Star, ThumbsUp, UserX, PackageCheck } from 'lucide-react'
 import { effectiveMark, THREAD_MARK_LABELS, type ThreadMark, type ThreadMarkKind } from '@/lib/inbox/thread-marks'
@@ -367,7 +368,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       return
     }
     void marksMutate()
-  }, [marksData, marksMutate, toast])
+    if (key.startsWith('messenger:')) void mutateCache('/api/inbox/messenger-review')
+  }, [marksData, marksMutate, toast, mutateCache])
 
   const moderateComment = useCallback(async (thread: UnifiedThread, action: CommentModeration) => {
     const res = await fetch('/api/inbox/comments', {
@@ -534,10 +536,14 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
     if (campaign !== 'all' && !campaigns.some((c) => c.id === campaign)) setCampaign('all')
   }, [products, campaigns, product, campaign])
 
-  const selected = useMemo(
-    () => all.find((r) => r.key === selectedKey) ?? (selectedSnapshot.current?.key === selectedKey ? selectedSnapshot.current : null),
-    [all, selectedKey],
-  )
+  const selected = useMemo(() => {
+    const loaded = all.find(r => r.key === selectedKey)
+    if (loaded) return loaded
+    const saved = selectedSnapshot.current
+    if (!saved || saved.key !== selectedKey) return null
+    if (saved.channel !== 'messenger') return saved
+    return { ...saved, mark: effectiveMark(marksByKey.get(saved.key), saved.updatedAt), star: starsByKey[saved.key] ?? null }
+  }, [all, selectedKey, marksByKey, starsByKey])
 
   useEffect(() => { if (selected) selectedSnapshot.current = selected }, [selected])
 
@@ -864,6 +870,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       if (!result.success) throw new Error(result.error ?? 'The server could not confirm this send.')
       updateSession(thread.key, (state) => completeSend(state, text, version))
       humanSentAt.current.set(thread.key, Date.now())
+      if (thread.channel === 'messenger') void mutateCache('/api/inbox/messenger-review')
       const url = stableMessengerTranscriptUrl(thread) ?? transcriptUrl(thread)
       if (url && activeTranscript.current === url) void mutateCache(url)
       void mutateCache(thread.channel === 'messenger' ? messengerListKey : thread.channel === 'whatsapp' ? '/api/inbox/whatsapp' : '/api/inbox/comments?pageId=all')
@@ -1074,6 +1081,26 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             ) : null}
           </div>
 
+          {!deliveryFocus && viewer?.canReviewMessenger ? (
+            <MessengerReview active={active} onOpen={row => {
+              // Never add a recovered conversation to the automatic draft/send
+              // queue. The normal transcript, ownership and send checks remain.
+              const current = all.find(item => item.key === row.key)
+              const snapshot = current ?? fromMessenger({
+                id: row.conversationId || 'psid:' + row.psid,
+                pageId: row.pageId, pageName: row.pageName,
+                customer: { id: row.psid, name: row.customerName ?? undefined },
+                messageCount: row.messageCount, unreadCount: row.unreadCount,
+                updatedTime: row.lastAt, snippet: row.preview,
+                lastFromCustomer: row.cause !== 'capture' && row.cause !== 'handover',
+                outsideWindow: Date.now() - Date.parse(row.incomingAt) >= NEEDS_REPLY_WINDOW_MS,
+              })
+              autoDraftAttempted.current.add(row.key)
+              selectedSnapshot.current = { ...snapshot, key: row.key }
+              setSelectedKey(row.key)
+              setMobilePane('conversation')
+            }} />
+          ) : null}
           {deliveryFocus ? (
             <div className="flex items-start justify-between gap-2 rounded-md border px-2.5 py-2 text-xs">
               <div role="status" className="min-w-0">
@@ -1222,10 +1249,10 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
           <details className="group hidden border-b px-4 py-1.5 text-xs text-muted-foreground sm:block">
             <summary className="flex cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
               <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">Newest 300 loaded · older threads via search</span>
+              <span className="truncate">Search covers loaded chats</span>
               <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
-            <p className="pb-1 pl-5 pt-1.5 leading-relaxed text-pretty">Showing the newest 200 Messenger and 100 WhatsApp conversations, plus every thread where the customer spoke last in the past 7 days and everything starred. The count above is what is loaded, not your total. Older, answered threads load through search.</p>
+            <p className="pb-1 pl-5 pt-1.5 leading-relaxed text-pretty">The list includes recent chats, stars and a selection of older leads. Messenger review checks both Pages for unanswered requests over the last 30 days.</p>
           </details>
         ) : null}
         {throttled ? (

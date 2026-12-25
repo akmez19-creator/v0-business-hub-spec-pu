@@ -18,12 +18,26 @@ export function isRecruitmentAdName(text?: string | null) {
 const EMPLOYMENT = /\b(?:hiring|vacanc(?:y|ies)|recruit\w*|recrut\w*|postul\w*|postil\w*|employment|emplois?|l?interviews?|entretien d embauche|(?:mon|un|l) entretien|candidature|applicant|job application|driver position|(?:my|mo|mon|un|send|envoyer) (?:cv|resume)|looking for work)\b/
 const RIDER_JOB = /\b(?:post(?:e)? (?:of |de |pou )?(?:delivery |chauffeur )?(?:driver|rider|chauffeur|livreur)|(?:join|joining) (?:the |our |your )?(?:made by moris )?delivery team|(?:looking for|need) (?:any |more )?(?:delivery )?(?:drivers|riders)|(?:become|work(?: part time| full time)? as|apply (?:for|as)) (?:a |an |the )?(?:delivery )?(?:rider|driver))\b/
 const WORK_REQUEST = /\b(?:(?:rod|roder|cherche|recherche|bizin|ena) (?:enn? |1 |un |du |ene )?(?:travay|travail)|travay (?:kouma |comme )?(?:livreur|driver|rider)|(?:livreur|driver|rider) pou travay|zot pe rod (?:enn? )?(?:livreur|driver|rider))\b/
-// A product ad can be the way someone contacts us about work. Require both
-// an application and a delivery role. Customers also talk about *their*
-// contractor collecting a parcel, or about problems with our delivery team.
+// A product ad can be the way someone contacts us about work. Customers
+// also talk about *their* contractor collecting a parcel or using a product.
+// Only accept a bare contractor title as part of an explicit application.
+const CONTRACTOR = /\b(?:contractor|kontrakter|kontrakteur|contracteur|sous traitant)\b/
+function contractorApplication(s: string) {
+  if (!CONTRACTOR.test(s)) return false
+  // Match the complete phrase so “interested in contractor tools” and
+  // “not interested for contractor” cannot start a recruitment exchange.
+  const request = s.replace(/^(?:hi|hello|bonjour|bonsoir|bonzur|bonzour|please) /, '')
+    .replace(/ (?:please|pls|svp|merci|thanks|how to apply)$/, '')
+  return /^(?:i am |i m )?interested (?:for|in|in becoming|in being) (?:a |your |the )?contractor$/.test(request)
+    || /^(?:(?:i )?(?:need to|want to|would like to) |can i |how (?:do i|can i|to) )?apply (?:for|as) (?:a |your |the )?contractor$/.test(request)
+    || /^(?:(?:i )?(?:want to|would like to)|can i) (?:be|become|work as|join as) (?:a |your )?contractor$/.test(request)
+    || /^mo (?:anvi|oule|le|ti anvi|ti pou kontan) (?:vinn?|travay kouma) (?:enn? |zot )?(?:contractor|kontrakter|kontrakteur)$/.test(request)
+    || /^(?:(?:je (?:veux|souhaite|voudrais)|j aimerais) (?:devenir|travailler comme)|(?:je suis )?interessee? (?:par|pour) le poste de) (?:votre |un )?(?:contracteur|sous traitant|contractor)$/.test(request)
+}
 const deliveryRole = /^(?:your |a |an |the )?(?:(?:delivery )?(?:driver|rider)|delivery contract(?:or|er)s?|contract(?:or|er)s? (?:for|in|to do) (?:the |your )?(?:delivery|deliveries))\b/
 const applying = /\b(?:(?:want(?:ed)? to|like to|can i|could i|may i|how do i|i can|we can) (?:be|become|work (?:with you |for you )?as|join (?:you )?as)|apply (?:as|for)|interested in (?:being|becoming)|are you looking for|do you need|are you recruiting) /
 function deliveryApplication(s: string) {
+  if (contractorApplication(s)) return true
   const request = applying.exec(s)
   if (request && deliveryRole.test(s.slice(request.index + request[0].length))) return true
   return /\binterest in working with us as a delivery (?:contractor|driver|rider)\b/.test(s)
@@ -51,10 +65,20 @@ export function classifyRecruitment({ text, recentJob, jobAd, recentSales }: Int
   const s = words(text)
   const job = employment(s)
   const orderText = job || recentJob || jobAd ? s.replace(MARCH_MODEL, ' ') : s
-  if (ORDER.test(orderText) || /\bak\d{5,}\b/.test(orderText) || SHOPPING.test(s)) return job ? 'mixed' : 'other'
+  const contractor = CONTRACTOR.test(s)
+  const cancellation = /\b(?:cancel|anil\w*|annul\w*|kansel)\b/.test(s)
+  const mixedContractor = contractor && s.split(/ (?:and |also |et |ek |(?=cancel |buy |where |please cancel ))/).some(contractorApplication)
+  if (ORDER.test(orderText) || /\bak\d{5,}\b/.test(orderText) || SHOPPING.test(s) ||
+      /\bapply (?:it|this|(?:my |your |the )?(?:(?:nail free |super )?glue|tape|adhesive|product))\b/.test(s)) {
+    return job || mixedContractor ? 'mixed' : 'other'
+  }
+  if (cancellation && mixedContractor) return 'mixed'
+  if (contractor && /\b(?:not|don t|dont|no longer|pa|pas) (?:interested|apply|want|anvi|oule|vinn?|devenir|interessee?|postuler)\b/.test(s)) {
+    return job || recentJob || jobAd ? 'mixed' : 'other'
+  }
   if (job) return 'job'
   if (!recentJob && !jobAd) return 'other'
-  if (recentSales || /\b(?:cancel|anil\w*|annul\w*|kansel)\b/.test(s)) return 'mixed'
+  if (recentSales || cancellation) return 'mixed'
   return 'job'
 }
 
@@ -129,7 +153,11 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   const apply = APPLY.test(s) || reading?.intent==='apply'
   const next = NEXT.test(s) || reading?.intent==='next'
   const question = apply || next
-  const first = text.split('\n')[0]
+  const [first, ...rest] = text.split('\n')
+  // “Yes how to apply” asks for guidance. Do not infer consent to a visit,
+  // hiring, or a purchase from the leading “yes”.
+  const asksToApply = /^(?:yes how (?:to|can i|do i) apply|oui comment postuler|wi kouma (?:mo )?(?:kapav )?(?:aplike|postile))$/.test(words(first))
+    && (rest.length === 1 ? contractorApplication(words(rest[0])) : !rest.length && (!!input.lastReply || history.some(h => employment(words(h)))))
   const agreed = shortAffirmative(first) || (question && /^(?:yes|oui|wi)[,!.\s]+(?:how|where|what|comment|kouma)\b/i.test(first)) ||
     (reading?.affirmative===true && /^(?:yes|yep|yeah|oui|wi|correct|indeed|absolutely|exactement|korek)\b/.test(s))
   const confirmed = collecting && agreed && !UNCLEAR.test(s) && !AVAILABILITY.test(s) && askedFullTime(input.lastReply) &&
@@ -140,7 +168,7 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
       (/^(?:yes i (?:have|own)|oui j ai|wi mo ena)\b/.test(s) && mentionsVehicle(s)) ||
       (!UNCLEAR.test(s) && /^(?:yes i have (?:a |my )?(?:valid )?(?:driving )?licen[cs]e|oui j ai (?:un |mon |le )?permis|wi mo ena (?:enn |mo )?permi|(?:yes|oui|wi) (?:full ?time|part ?time|fill ?time|temps plein|temps partiel|plein temps|mi temps))\b/.test(s)))
   if (STAFF.test(s) || OUTCOME.test(s) || APPOINTMENT.test(s) ||
-      (!intakeAnswer && !confirmed && !correction && /^(?:yes|ok|okay|oui|wi|no|non|merci|thanks|i confirm)\b/.test(s))) return hold('Staff should check this reply before taking action.')
+      (!intakeAnswer && !confirmed && !correction && !asksToApply && /^(?:yes|ok|okay|oui|wi|no|non|merci|thanks|i confirm)\b/.test(s))) return hold('Staff should check this reply before taking action.')
   const deliveryApplicant = deliveryApplication(s)
   if (/\b(?:work as|apply as|as a|as an|accountant|cleaner|cashier|assistant|storekeeper)\b/.test(s) && !/\b(?:rider|driver|livreur|chauffeur)\b/.test(s) && !deliveryApplicant) return hold('Verify which position the applicant is asking about.')
   const language = reading ? ({en:'English',fr:'French',mfe:'Mauritian Kreol'} as const)[reading.language] :

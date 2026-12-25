@@ -13,6 +13,14 @@ function plan(text: string, opts: Options = {}) {
 
 describe('Recruitment routing', () => {
   it.each([
+    ['Interested for contractor', 'own vehicle'],
+    ['Need to apply for contractor', 'own vehicle'],
+    ['Hello, I want to become a contractor.', 'own vehicle'],
+    ['Can I apply as a contractor?', 'own vehicle'],
+    ['Mo anvi vinn contractor', 'ou prop veyikil'],
+    ['Mo ti anvi vinn enn kontrakter', 'ou prop veyikil'],
+    ['Je voudrais devenir contracteur.', 'votre propre véhicule'],
+    ['Je suis intéressée par le poste de sous-traitant', 'votre propre véhicule'],
     ['Hello wanted to be your contractor for delivery', 'own vehicle'],
     ['I would like to work with you as a delivery contractor', 'own vehicle'],
     ['I can do deliveries for you', 'own vehicle'],
@@ -37,6 +45,11 @@ describe('Recruitment routing', () => {
     expect(reply.draft).not.toMatch(/glue|order|Rs \d/i)
   })
   it.each([
+    'Interested in contractor tools', 'I want to apply for contractor insurance',
+    'My contractor will collect the parcel', 'Your contractor damaged my wall',
+    'I am not interested for contractor', 'I don’t want to apply for contractor',
+    'Mo pa anvi vinn contractor', 'Je ne veux pas devenir contracteur',
+    'How to apply?', 'Yes how to apply', 'Can I apply the glue as a contractor?',
     'My contractor wants this glue for delivery', 'I am a contractor. How much for the glue?',
     'Will there be a delivery rider today?', 'Will it be your driver who calls me?',
     'I deliver for you already, where is my pay?', 'We deliver for you now.',
@@ -59,6 +72,21 @@ describe('Recruitment routing', () => {
     expect(plan('I do not want to be your contractor for delivery').automatic).toBe(false)
     expect(plan('I want to be your contractor for delivery. I have a car.').draft).not.toContain('own vehicle')
   })
+  it('only answers a short application follow-up inside a recruitment exchange', () => {
+    const history = ['Interested for contractor']
+    const ask = 'Yes how to apply'
+    expect(plan(ask).automatic).toBe(false)
+    expect(plan(ask, { history }).draft).toMatch(/apply right here.*own vehicle/)
+    expect(plan(ask + '\nNeed to apply for contractor', { history }).draft).toMatch(/apply right here.*own vehicle/)
+    expect(plan(ask + '\nCancel my order', { history }).automatic).toBe(false)
+    expect(plan(ask, { history, settings: {faq:false} }).draft).toBeNull()
+    expect(plan(ask, { history, settings: {mode:'paused'} }).draft).toBeNull()
+    expect(plan(ask, { history, settings: {mode:'drafts'} }).automatic).toBe(false)
+    expect(plan(ask, { history, reading:{intent:'staff',language:'en',affirmative:false} }).draft).toBeNull()
+  })
+  it.each(['I don’t want to apply for contractor', 'Mo pa anvi vinn contractor', 'Je ne veux pas devenir contracteur'])('does not take a refusal as an application even with a positive model reading: %s', text => {
+    expect(plan(text, {history:['Interested for contractor'], reading:{intent:'interest',language:'en',affirmative:true}}).draft).toBeNull()
+  })
   it.each([
     'MBM - Delivery Rider - 1', 'DBM - Delivery Rider - 12', 'Delivery Rider', 'Driver Recruitment', 'Recrutement livreur',
   ])('recognises campaign %s', name => expect(isRecruitmentAdName(name)).toBe(true))
@@ -77,6 +105,8 @@ describe('Recruitment routing', () => {
     expect(classifyRecruitment({ text, recentJob: false, recentSales: true })).toBe('job')
   })
   it.each([
+    'How to apply Nail Free Glue?', 'How can I apply it to a wall?', 'Yes how to apply the tape?',
+    'I do not want my order delivered by that contractor.',
     'Do you deliver to Port Louis on Saturday?', 'I want to buy two portable fans, how much?',
     'Je voudrais commander le tapis de bain, c’est combien ?', 'Ki pri humidifier la?',
     'Can the rider accept cash on delivery for the fan?', 'Where is my delivery rider? My order was due today.',
@@ -97,6 +127,8 @@ describe('Recruitment routing', () => {
     expect(classifyRecruitment({ text, recentJob: false })).toBe('other')
   })
   it.each([
+    'Need to apply for contractor, cancel my order', 'Cancel my order and I want to apply for contractor',
+    'Interested for contractor and buy glue', 'Mo anvi vinn contractor ek anil mo komann.', 'Need to apply for contractor and cancel it',
     'I confirm the interview and want to order a humidifier too.', 'Mo anvi postile kouma livreur ek anil mo komann.',
     'Please cancel my interview, not my order.', 'I want to apply as a driver, and my order arrived damaged.',
   ])('defers mixed topics: %s', text => {

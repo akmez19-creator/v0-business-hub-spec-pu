@@ -232,8 +232,7 @@ it('hands an unanswered cancellation to staff before redrafting, even with a sec
   expect(io.markRead).not.toHaveBeenCalled()
 })
 
-it('hands a delivery contractor application to Recruitment before any product draft, order or retry', async () => {
-  const text='Hello wanted to be your contractor for delivery'
+it.each(['Hello wanted to be your contractor for delivery', 'Interested for contractor', 'Need to apply for contractor'])('hands a contractor application to Recruitment before any product draft, order or retry: %s', async text => {
   turns[0].messages[0].text=text
   Object.assign(turns[0].row,{snippet:text,adName:'MBM - Nail Free Glue - B1G1 - 3',product:'Nail Free Glue',adClickedAt:ago(30)})
   expect((await pass()).held).toBe(1)

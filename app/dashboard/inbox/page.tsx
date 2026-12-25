@@ -1,4 +1,5 @@
 import { headers } from 'next/headers'
+import { canReviewMessenger } from '@/lib/messenger/review-access'
 import { createClient } from '@/lib/supabase/server'
 import { loadDeliveryConversation } from '@/lib/inbox/delivery-conversation'
 import { InboxWorkspace } from '@/components/inbox/inbox-workspace'
@@ -17,7 +18,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   const { data: profile } = user ? await supabase.from('profiles').select('name, email, role, approved').eq('id', user.id).maybeSingle() : { data: null }
-  const viewer = user ? { id: user.id, name: profile?.name || profile?.email || user.email || 'Someone' } : null
+  const viewer = user ? { id: user.id, name: profile?.name || profile?.email || user.email || 'Someone', canReviewMessenger: canReviewMessenger(profile, user.email) } : null
   const { delivery } = await searchParams
   const deliveryConversation = typeof delivery === 'string'
     ? await loadDeliveryConversation(delivery, profile && user ? { ...profile, email: user.email } : null)
