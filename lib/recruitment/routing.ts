@@ -15,10 +15,24 @@ export function isRecruitmentAdName(text?: string | null) {
 const EMPLOYMENT = /\b(?:hiring|vacanc(?:y|ies)|recruit\w*|recrut\w*|postul\w*|postil\w*|employment|emplois?|l?interviews?|entretien d embauche|(?:mon|un|l) entretien|candidature|applicant|job application|driver position|(?:my|mo|mon|un|send|envoyer) (?:cv|resume)|looking for work)\b/
 const RIDER_JOB = /\b(?:post(?:e)? (?:of |de |pou )?(?:delivery |chauffeur )?(?:driver|rider|chauffeur|livreur)|(?:join|joining) (?:the |our |your )?(?:made by moris )?delivery team|(?:looking for|need) (?:any |more )?(?:delivery )?(?:drivers|riders)|(?:become|work(?: part time| full time)? as|apply (?:for|as)) (?:a |an |the )?(?:delivery )?(?:rider|driver))\b/
 const WORK_REQUEST = /\b(?:(?:rod|roder|cherche|recherche|bizin|ena) (?:enn? |1 |un |du |ene )?(?:travay|travail)|travay (?:kouma |comme )?(?:livreur|driver|rider)|(?:livreur|driver|rider) pou travay|zot pe rod (?:enn? )?(?:livreur|driver|rider))\b/
+// A product ad can be the way someone contacts us about work. Require both
+// an application and a delivery role. Customers also talk about *their*
+// contractor collecting a parcel, or about problems with our delivery team.
+const deliveryRole = /^(?:your |a |an |the )?(?:(?:delivery )?(?:driver|rider)|delivery contract(?:or|er)s?|contract(?:or|er)s? (?:for|in|to do) (?:the |your )?(?:delivery|deliveries))\b/
+const applying = /\b(?:(?:want(?:ed)? to|like to|can i|could i|may i|how do i|i can|we can) (?:be|become|work (?:with you |for you )?as|join (?:you )?as)|apply (?:as|for)|interested in (?:being|becoming)|are you looking for|do you need|are you recruiting) /
+function deliveryApplication(s: string) {
+  const request = applying.exec(s)
+  if (request && deliveryRole.test(s.slice(request.index + request[0].length))) return true
+  return /\binterest in working with us as a delivery (?:contractor|driver|rider)\b/.test(s)
+    || /\b(?:can i|could i|i can|we can|want to|wanted to|like to) (?:deliver|do (?:delivery|deliveries)) for (?:you|your company|made by moris)\b/.test(s)
+    || /\b(?:devenir|travailler (?:comme|en tant que)) (?:votre |un )?(?:livreur|chauffeur livreur|(?:sous traitant|contracteur) (?:pour |de |en )?(?:la |les )?livraisons?)\b/.test(s)
+    || /\b(?:je (?:veux|souhaite|voudrais|peux)|j aimerais|puis je) faire des livraisons pour vous\b/.test(s)
+    || /\bmo (?:anvi|oule|kapav|le|ti anvi|ti pou kontan) (?:vinn? (?:enn? |ou |zot )?(?:livreur|delivery (?:rider|driver|contractor)|(?:kontrakter|kontrakteur|contractor) pou (?:fer )?(?:delivery|livrezon))|fer (?:delivery|livrezon) pou (?:zot|ou))\b/.test(s)
+}
 function employment(s: string) {
   // Product instructions and service requests often include “emploi” or “entretien”.
   const topic = s.replace(/\b(?:mode d emploi|pret a l emploi|(?:l|un) entretien (?:de|du|des|pour))\b/g, ' ')
-  return EMPLOYMENT.test(topic) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) ||
+  return EMPLOYMENT.test(topic) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplication(s) ||
     /\bjobs?\b/.test(s.replace(/\b(?:good|nice|great|excellent|my|your|does the|do the|did the) job\b/g, '')) ||
     /^(?:travay|travail|entretien|how (?:can|do) i apply|can i apply|i want to apply)$/.test(s)
 }
@@ -26,11 +40,15 @@ function employment(s: string) {
 const ORDER = /\b(?:ak \d+|my (?:existing |current |previous )?(?:order|delivery|parcel|package|rider)|existing order|(?:cancel|change|amend|place|track|the|this|an|your|wrong|our|new) order|order (?:number|status|confirmation|id)|delivery (?:address|time|date)|komann|komand|commande|ma livraison|mo livrezon|colis|wrong (?:item|product)|mauvais produit|refund\w*|remboursement|echange|return my|not received|where is (?:the |my )?(?:delivery )?(?:rider|driver)|(?:rider|driver) (?:called|has not|hasn t|didn t|did not)|kot (?:mo |sa )?livreur)\b/
 const SHOPPING = /\b(?:buy|purchase|to order|please order|commander|achete\w*|aste|ki pri|price|prix|delivery (?:fee|cost|charge)|do you deliver|do you sell|cash on delivery|mode d emploi|pret a l emploi|en stock|in stock|how much (?:is|for) (?:the |a |an )?(?:fan|humidifier|tape|wallet)|portable fan|humidifier|b1g1|add to cart)\b/
 
+// A vehicle model can look like an AK reference after punctuation is removed.
+// Only discount the model itself, never the rest of a purchase or cancellation.
+const MARCH_MODEL = /\b(?:(?:nissan )?march ak ?12|ak ?12 (?:nissan )?march|nissan march)\b/
 type Intent = { text: string, recentJob: boolean, jobAd?: boolean, recentSales?: boolean }
 export function classifyRecruitment({ text, recentJob, jobAd, recentSales }: Intent): 'job' | 'mixed' | 'other' {
   const s = words(text)
   const job = employment(s)
-  if (ORDER.test(s) || SHOPPING.test(s)) return job ? 'mixed' : 'other'
+  const orderText = job || recentJob || jobAd ? s.replace(MARCH_MODEL, ' ') : s
+  if (ORDER.test(orderText) || /\bak\d{5,}\b/.test(orderText) || SHOPPING.test(s)) return job ? 'mixed' : 'other'
   if (job) return 'job'
   if (!recentJob && !jobAd) return 'other'
   if (recentSales || /\b(?:cancel|anil\w*|annul\w*|kansel)\b/.test(s)) return 'mixed'
@@ -61,6 +79,7 @@ function mentionsHome(text: string) {
   })
 }
 const VEHICLE = /\b(?:car|van|motorcycle|motorbike|bike|scooter|vehicle|voiture|moto|vehicule|loto|transpor|veyikil)\b/
+const mentionsVehicle = (s:string) => VEHICLE.test(s) || MARCH_MODEL.test(s)
 const LICENCE = /\b(?:licen[cs]e|permis|permi|driving permit)\b/
 const AVAILABILITY = /\b(?:full ?time|part ?time|temps (?:plein|partiel)|plein temps|mi temps)\b/
 const APPOINTMENT = /\b(?:cancel\w*|annul\w*|anil\w*|kansel|reschedule\w*|postpone\w*|reporter|deplacer|change|instead|move|present|attend\w*|arriv\w*|came|on my way|here|vini|vien\w*|passe|confirm\w*|cant|can t|cannot|unable|pa kapav|pa pou)\b/
@@ -80,14 +99,19 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   const s = words(text)
   if (!s || classifyRecruitment({ text, recentJob: true }) !== 'job') return hold('Check the message and any customer order separately.')
   if (!['new', 'waitlist', 'shortlisted'].includes(stage)) return hold('Review the existing application or appointment.')
-  if (STAFF.test(s) || OUTCOME.test(s) || APPOINTMENT.test(s) || /^(?:yes|ok|okay|oui|wi|no|non|merci|thanks|i confirm)\b/.test(s)) return hold('Staff should check this reply before taking action.')
-  if (/\b(?:work as|apply as|as a|as an|accountant|cleaner|cashier|assistant|storekeeper)\b/.test(s) && !/\b(?:rider|driver|livreur|chauffeur)\b/.test(s)) return hold('Verify which position the applicant is asking about.')
+  const vehicleAnswer = stage === 'new' && settings.collect && settings.intake === 'open' &&
+    /^(?:yes i (?:have|own)|oui j ai|wi mo ena)\b/.test(s) && mentionsVehicle(s) &&
+    !PAY.test(s) && !INTERVIEW.test(s) && !text.includes('?') && history.some(h=>employment(words(h)))
+  if (STAFF.test(s) || OUTCOME.test(s) || APPOINTMENT.test(s) ||
+      (!vehicleAnswer && /^(?:yes|ok|okay|oui|wi|no|non|merci|thanks|i confirm)\b/.test(s))) return hold('Staff should check this reply before taking action.')
+  const deliveryApplicant = deliveryApplication(s)
+  if (/\b(?:work as|apply as|as a|as an|accountant|cleaner|cashier|assistant|storekeeper)\b/.test(s) && !/\b(?:rider|driver|livreur|chauffeur)\b/.test(s) && !deliveryApplicant) return hold('Verify which position the applicant is asking about.')
   const language = customerLanguage([text]) ?? (/\b(?:mo|zot|travay|saler|bonzur)\b/.test(s) ? 'Mauritian Kreol'
     : /\b(?:emploi|salaire|bonjour|entretien|postuler)\b/.test(s) ? 'French' : customerLanguage(history))
   const local = (en: string, fr: string, kr: string) => language === 'French' ? fr : language === 'Mauritian Kreol' ? kr : en
   const reply = (draft: string): Reply => ({ draft, reason: null, automatic: settings.mode === 'automatic' })
   const known = ' ' + words([...history, details, text].join(' ')) + ' '
-  const initial = ENQUIRY.test(s) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) ||
+  const initial = ENQUIRY.test(s) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplicant ||
     /^(?:(?:hi|hello|bonjour|bonzur) )?(?:i am |i m |mo |je suis )?(?:interested|interess?e?e?)(?: in (?:this|the post))?$/.test(s)
   if (INTERVIEW.test(s)) {
     // An offered time is never proof of acceptance or a reservation.
@@ -118,10 +142,10 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
       'Pou travay livreur avek ou prop veyikil, tarif-la ' + rate + ' par livrezon reisi par kliyan.')
     return reply(VEHICLE.test(known) ? own : own + ' ' + monthly)
   }
-  if (!settings.collect || stage !== 'new' || (!initial && !VEHICLE.test(s) && !LICENCE.test(s) && !AVAILABILITY.test(s))) return hold('Check the application and the latest question.')
+  if (!settings.collect || stage !== 'new' || (!initial && !mentionsVehicle(s) && !LICENCE.test(s) && !AVAILABILITY.test(s))) return hold('Check the application and the latest question.')
   if (/\b(?:shifts?|hours?|horaires?|requirements?|conditions?|age|company|schedules?|routes?|zones?|weekends?|start|location|where|adresse|debut|experience|insurance)\b/.test(s)) return hold('The team should verify this job detail.')
   const questions: string[] = []
-  if (!VEHICLE.test(known)) questions.push(local('Do you have your own vehicle?', 'Avez-vous votre propre véhicule ?', 'Eski ou ena ou prop veyikil?'))
+  if (!mentionsVehicle(known)) questions.push(local('Do you have your own vehicle?', 'Avez-vous votre propre véhicule ?', 'Eski ou ena ou prop veyikil?'))
   if (!mentionsHome(known)) questions.push(local('Which town or village do you live in?', 'Dans quelle ville ou quel village habitez-vous ?', 'Dan ki landrwa ou reste?'))
   if (!LICENCE.test(known)) questions.push(local('Do you have a valid driving licence?', 'Avez-vous un permis de conduire valide ?', 'Eski ou ena enn permi kondir valid?'))
   if (!AVAILABILITY.test(known)) questions.push(local('Are you looking for full-time or part-time work?', 'Cherchez-vous un poste à plein temps ou à temps partiel ?', 'Eski ou pe rod travay full-time ouswa part-time?'))

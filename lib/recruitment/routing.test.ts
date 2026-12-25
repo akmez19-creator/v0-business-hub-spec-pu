@@ -13,6 +13,53 @@ function plan(text: string, opts: Options = {}) {
 
 describe('Recruitment routing', () => {
   it.each([
+    ['Hello wanted to be your contractor for delivery', 'own vehicle'],
+    ['I would like to work with you as a delivery contractor', 'own vehicle'],
+    ['I can do deliveries for you', 'own vehicle'],
+    ['Can I do delivery for you?', 'own vehicle'],
+    ['Are you looking for contractors for deliveries?', 'own vehicle'],
+    ['Je voudrais faire des livraisons pour vous', 'votre propre véhicule'],
+    ['Mo anvi fer delivery pou ou', 'ou prop veyikil'],
+    ['I would like to become a delivery contractor', 'own vehicle'],
+    ['Can I work as a delivery contractor?', 'own vehicle'],
+    ['How can I apply as a contractor for deliveries?', 'own vehicle'],
+    ['Are you looking for delivery contractors?', 'own vehicle'],
+    ['I want to be your delivery rider', 'own vehicle'],
+    ['I want to do deliveries for you', 'own vehicle'],
+    ['Je voudrais devenir votre sous-traitant pour la livraison', 'votre propre véhicule'],
+    ['Mo anvi vinn enn kontrakter pou fer delivery', 'ou prop veyikil'],
+    ['Mo anvi fer delivery pou zot', 'ou prop veyikil'],
+  ])('routes a delivery application through a product ad and offers only recruitment intake: %s', (text, question) => {
+    expect(classifyRecruitment({text, recentJob:false, recentSales:true, jobAd:false})).toBe('job')
+    const reply = plan(text)
+    expect(reply.automatic).toBe(true)
+    expect(reply.draft).toContain(question)
+    expect(reply.draft).not.toMatch(/glue|order|Rs \d/i)
+  })
+  it.each([
+    'My contractor wants this glue for delivery', 'I am a contractor. How much for the glue?',
+    'Will there be a delivery rider today?', 'Will it be your driver who calls me?',
+    'I deliver for you already, where is my pay?', 'We deliver for you now.',
+    'Your delivery contractor was rude', 'Can my contractor accept the delivery?',
+    'Has your contractor left for delivery?', 'Please ask your contractor to deliver on Saturday',
+    'The contractor for delivery has my parcel', 'Mo kontrakter pou pran li',
+    'I need a contractor for delivery', 'Can you deliver for me?', 'Je suis entrepreneur, livraison possible ?',
+  ])('keeps a contractor mention without an application out of recruitment: %s', text => {
+    expect(classifyRecruitment({text,recentJob:false})).toBe('other')
+  })
+  it('holds mixed requests, respects intake controls and never assumes an application was accepted', () => {
+    const text='I want to be your contractor for delivery'
+    for(const extra of ['and cancel my order', 'and buy Nail Free Glue', 'but where is my delivery?']) {
+      expect(classifyRecruitment({text:text+' '+extra,recentJob:false})).toBe('mixed')
+      expect(plan(text+' '+extra).automatic).toBe(false)
+    }
+    expect(plan(text,{settings:{mode:'paused'}}).draft).toBeNull()
+    expect(plan(text,{settings:{mode:'drafts'}}).automatic).toBe(false)
+    expect(plan(text,{settings:{collect:false}}).draft).toBeNull()
+    expect(plan('I do not want to be your contractor for delivery').automatic).toBe(false)
+    expect(plan('I want to be your contractor for delivery. I have a car.').draft).not.toContain('own vehicle')
+  })
+  it.each([
     'MBM - Delivery Rider - 1', 'DBM - Delivery Rider - 12', 'Delivery Rider', 'Driver Recruitment', 'Recrutement livreur',
   ])('recognises campaign %s', name => expect(isRecruitmentAdName(name)).toBe(true))
   it.each(['Delivery Rider Helmet', 'MBM - Delivery Rider Helmet - 1', 'Driver Gloves', 'Free delivery', null])('keeps product ad %s out', name => {
@@ -65,6 +112,24 @@ describe('Recruitment routing', () => {
 })
 
 describe('approved recruitment wording', () => {
+  it('keeps a vehicle model and locality in an active application without overriding a genuine order', () => {
+    const history=['Hello wanted to be your contractor for delivery']
+    for (const text of ['Yes i have an ak 12 march i live in curepipe','I have a Nissan March AK12 and I live in Curepipe','Yes I have a car and I live in Curepipe']) {
+      expect(classifyRecruitment({text,recentJob:true})).toBe('job')
+      expect(classifyRecruitment({text,recentJob:false})).toBe('other')
+      const result=plan(text,{history})
+      expect(result.automatic).toBe(true)
+      expect(result.draft).toMatch(/valid driving licence.*full-time or part-time/i)
+      expect(result.draft).not.toMatch(/vehicle|village|town|order|glue|Curepipe/i)
+    }
+    for (const text of ['AK-1023456','AK 1023456','AK1023456','My order AK 12','I have an AK 12 March, please cancel my order','What is the price of the glue?']) {
+      expect(classifyRecruitment({text,recentJob:true})).toBe('other')
+      expect(plan(text,{history}).automatic).toBe(false)
+    }
+    for(const text of ['Yes','Yes, I have an interview','Yes I have a car but I cannot attend','Yes I have a car, what is the salary?','Yes I have a car, talk to a manager']) {
+      expect(plan(text,{history}).automatic).toBe(false)
+    }
+  })
   it.each([
     ['Are you hiring riders? I have a car.', 'Which town', 'Do you have your own vehicle'],
     ['Bonjour, je souhaite postuler. J’ai une moto.', 'quel village', 'votre propre véhicule'],

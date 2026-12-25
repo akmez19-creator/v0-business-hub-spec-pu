@@ -43,6 +43,10 @@ export function salesView<T extends Message>(messages: readonly T[]) {
 export async function jobReply(input: Parameters<typeof recruitmentSignal>[0] & {
   text: string | null, adName?: string | null, campaignName?: string | null
 }) {
-  if (classifyRecruitment({ text: input.text ?? '', recentJob: true }) === 'other') return false
+  // Explicit applications and mixed requests do not depend on an ad lookup or
+  // the next recruitment scan. Only ambiguous short replies need that context.
+  const text = input.text ?? ''
+  if (classifyRecruitment({ text, recentJob: false }) !== 'other') return true
+  if (classifyRecruitment({ text, recentJob: true }) === 'other') return false
   return isRecruitmentAdName(input.adName) || isRecruitmentAdName(input.campaignName) || recruitmentSignal(input)
 }
