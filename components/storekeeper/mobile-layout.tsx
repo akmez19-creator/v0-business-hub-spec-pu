@@ -23,6 +23,7 @@ import {
   Loader2,
   Truck,
   UserCheck,
+  UserRoundPlus,
   Clock,
   Wallet,
   CreditCard,
@@ -61,6 +62,7 @@ const groups = [
     page('/balance', 'Balance', Wallet), page('/payments', 'Payments', CreditCard),
     page('/rider-pay', 'Rider pay', HandCoins), page('/history', 'History', History), primary[0],
   ] },
+  { title: 'Team', pages: [page('/recruitment', 'Recruitment', UserRoundPlus)] },
 ]
 
 interface StorekeeperLayoutProps {

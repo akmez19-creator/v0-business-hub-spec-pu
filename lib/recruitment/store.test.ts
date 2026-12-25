@@ -1,0 +1,162 @@
+import { readFileSync } from 'node:fs'
+import { PGlite } from '@electric-sql/pglite'
+import type { Client } from 'pg'
+import { beforeAll, afterAll, beforeEach, it, expect, vi } from 'vitest'
+import { actorFor, change, control, readDesk, type Actor } from './store'
+import { ingest } from './ingest'
+import { reserve, settle } from './delivery'
+import { recruitmentSignal } from './lookup'
+import { parseCommand } from './validation'
+import type { Action } from './contract'
+vi.mock('server-only',()=>({}))
+vi.mock('@/lib/messenger/pg',()=>({}))
+const pg=new PGlite()
+const db={query:(q:string,args?:unknown[])=>pg.query(q,args)} as unknown as Client
+const admin={id:'11111111-1111-4111-a111-111111111111',role:'admin',name:'A'} as const
+const store={id:'22222222-2222-4222-a222-222222222222',role:'storekeeper',name:'S'} as const
+const page='308584892331429', number='1090043534186338', person='23050000000'
+const desk=()=>readDesk(db,admin)
+async function save(action:Exclude<Action,{type:'reply'}>,user:Actor=admin){
+  return change(db,user,{...action,revision:(await control(db)).revision})
+}
+async function message(mid:string,body:string,seconds=15,dir='in',contact=person){
+  await pg.query(`insert into messenger_conversations values($1,$2,'Example',now()) on conflict do nothing`,[page,contact])
+  await pg.query(`insert into messenger_messages values($1,$2,$3,$4,$5,now()-$6*interval '1 second',$7::jsonb)`,
+    [page,contact,mid,dir,body,seconds,JSON.stringify({message:{mid,text:body},sender:{id:contact}})])
+}
+beforeAll(async()=>{
+  await pg.exec(`create role anon;create role authenticated;
+    create table profiles(id uuid,role text,approved boolean,name text);
+    insert into profiles values('${admin.id}','admin',true,'A'),('${store.id}','storekeeper',true,'S');
+    create table messenger_conversations(page_id text,psid text,customer_name text,last_message_at timestamptz,primary key(page_id,psid));
+    create table messenger_messages(page_id text,psid text,mid text primary key,direction text,body text,created_at timestamptz,raw jsonb);
+    create table inbox_ad_clicks(channel text,page_id text,customer_id text,ad_id text,ad_name text,clicked_at timestamptz);
+    create table whatsapp_conversations(phone_number_id text,wa_id text,profile_name text,last_message_at timestamptz);
+    create table whatsapp_messages(phone_number_id text,wa_id text,id text,direction text,body text,created_at timestamptz,raw jsonb,ad_id text,ad_headline text,type text,status text);`)
+  const migration=readFileSync('scripts/sql/20261225_recruitment.sql','utf8')
+  await pg.exec(migration)
+  await pg.exec(migration)
+},30000)
+beforeEach(async()=>{
+  await pg.exec(`truncate recruitment.applicants,recruitment.turns,recruitment.slots,recruitment.activity,messenger_messages,
+    messenger_conversations,whatsapp_conversations,whatsapp_messages,inbox_ad_clicks;
+    update recruitment.control set revision=0,installed_at=now()-interval '1 hour',last_scan=now()-interval '5 minutes',
+      settings=jsonb_set(settings,'{mode}','"paused"'),mode_since=now()-interval '1 hour';`)
+})
+afterAll(()=>pg.close())
+it('starts paused with no direct grants and no order, payroll or stock tables',async()=>{
+  expect((await desk()).settings.mode).toBe('paused')
+  expect((await pg.query("select has_schema_privilege('authenticated','recruitment','USAGE') as allowed")).rows).toEqual([{allowed:false}])
+  expect((await pg.query("select count(*)::int n from pg_class where relnamespace='recruitment'::regnamespace and relrowsecurity")).rows).toEqual([{n:5}])
+  expect(()=>parseCommand({type:'take',revision:0,id:admin.id,role:'admin'})).toThrow()
+  expect(()=>parseCommand({type:'reply',revision:0,id:admin.id,recipient:'any',text:'Hi'})).toThrow()
+})
+it('checks approved roles and makes pause the only staff setting',async()=>{
+  for (const [i,role] of ['rider','contractor','marketing_agent','manager','storekeeper','admin'].entries()) {
+    const id='33333333-3333-4333-a333-33333333333'+i
+    await pg.query('insert into profiles values($1,$2,$3,$4)',[id,role,i<4,'Other'])
+    await expect(actorFor(db,id)).rejects.toMatchObject({status:403})
+  }
+  expect(await actorFor(db,store.id)).toEqual(store)
+  const settings={...(await desk()).settings,mode:'automatic' as const}
+  await expect(save({type:'settings',settings},store)).rejects.toMatchObject({status:403})
+  await save({type:'settings',settings})
+  await change(db,store,{type:'pause',revision:0})
+  expect((await desk()).settings.mode).toBe('paused')
+  await expect(change(db,admin,{type:'settings',settings,revision:1})).rejects.toMatchObject({status:409})
+})
+it('keeps appointments on closure, locks capacity, protects moves and verifies attendance',async()=>{
+  for (const name of ['One','Two']) await save({type:'add',name,details:'',business:'MBM'},store)
+  for (const d of [1,2]) await save({type:'createSlot',capacity:1,start:new Date(Date.now()+d*86400000).toISOString()},store)
+  const {applicants:[one,two],slots:[s,t],settings}=await desk()
+  await save({type:'book',id:one.id,slotId:s.id},store)
+  await save({type:'settings',settings:{...settings,intake:'closed'}})
+  await expect(save({type:'book',id:two.id,slotId:s.id},store)).rejects.toThrow(/free place/)
+  await save({type:'slot',id:t.id,paused:true,capacity:2})
+  await expect(save({type:'book',id:one.id,slotId:t.id},store)).rejects.toThrow(/free place/)
+  expect((await desk()).slots[0].booked).toBe(1)
+  await save({type:'slot',id:t.id,paused:false,capacity:2})
+  await save({type:'book',id:one.id,slotId:t.id},store)
+  expect((await desk()).slots.map(x=>x.booked)).toEqual([0,1])
+  await expect(save({type:'stage',stage:'attended',id:one.id},store)).rejects.toThrow(/starts/)
+  await pg.query('update recruitment.slots set starts=now()-interval \'1 hour\' where id=$1',[t.id])
+  await save({type:'stage',stage:'attended',id:one.id},store)
+  await expect(save({type:'stage',stage:'hired',id:one.id},store)).rejects.toMatchObject({status:403})
+  await save({type:'stage',stage:'hired',id:one.id})
+  expect((await desk()).activity[0].action).toContain('hired')
+})
+it('separates a job RSVP from an old sales ad and a later real purchase, ignores repeats and protects manual takeover',async()=>{
+  await message('old','This humidifier is Rs 999',60,'out')
+  await message('invite','Please attend a recruitment interview on Monday',50,'out')
+  await message('accept','I will be present',40)
+  await message('buy','I want to buy two portable fans',20)
+  await message('other','Where is my delivery rider?',10,'in','23050000001')
+  expect(await ingest(db)).toEqual([])
+  expect(await ingest(db)).toEqual([])
+  const {applicants}=await desk()
+  expect(applicants).toHaveLength(1)
+  expect(applicants[0].messages.map(m=>m.text)).toEqual(['I will be present'])
+  const id=applicants[0].id
+  await save({type:'take',id},store)
+  await expect(save({type:'edit',name:'X',details:'',id})).rejects.toMatchObject({status:409})
+  await expect(reserve(db,id,{revision:(await control(db)).revision,user:store.id,text:'Hello'})).rejects.toThrow(/conversation has changed/)
+  expect(await recruitmentSignal({db,channel:'messenger',inboundId:'accept'})).toBe(true)
+  expect(await recruitmentSignal({db,channel:'messenger',inboundId:'buy'})).toBe(false)
+})
+it('supports a fresh recruitment ad before the watcher and never replays a backlog on activation',async()=>{
+  await pg.query("insert into inbox_ad_clicks values('messenger',$1,$2,'1212','MBM - Delivery Rider - 1',now()-interval '40 seconds')",[page,person])
+  await message('lead','Interested')
+  expect(await recruitmentSignal({db,channel:'messenger',inboundId:'lead'})).toBe(true)
+  await ingest(db)
+  const {applicants:[a],settings}=await desk()
+  expect(a.draft).toBeNull()
+  await save({type:'settings',settings:{...settings,intake:'open',mode:'automatic'}})
+  expect(await reserve(db,a.id,{inbound:'lead'})).toBeNull()
+  expect(await ingest(db)).toEqual([])
+})
+it('reserves once, blocks expired replies, and never retries unknown outcomes',async()=>{
+  await message('lead','Are you hiring riders?')
+  await ingest(db)
+  const {applicants:[a],revision}=await desk()
+  const claim=await reserve(db,a.id,{user:admin.id,revision,text:'Please let us know your area.'})
+  expect(claim).toBeTruthy()
+  await expect(reserve(db,a.id,{user:admin.id,revision,text:'Duplicate'})).rejects.toMatchObject({status:409})
+  await settle(db,claim!,null)
+  expect((await desk()).applicants[0]).toMatchObject({sendStatus:'unknown',canReply:false})
+  await pg.exec("update recruitment.turns set status=null,received=now()-interval '25 hours'")
+  expect((await desk()).applicants[0]).toMatchObject({canReply:false,reason:expect.stringMatching(/closed/)})
+})
+it('withholds mixed orders and never copies customer issue text to store staff',async()=>{
+  await message('lead','I want a job and a refund on my order')
+  await ingest(db)
+  const a=(await desk()).applicants[0]
+  expect(a.canReply).toBe(false)
+  expect(JSON.stringify(a)).not.toContain('refund')
+})
+it('monitors WhatsApp failures, ignores imported history, and stops staff takeover from sending automatically',async()=>{
+  await pg.query("insert into whatsapp_conversations values($1,$2,'Rider',now())",[number,person])
+  await pg.query(`insert into whatsapp_messages values($1,$2,'wa1','in','Are you hiring riders?',now()-interval '15 seconds',$3::jsonb,null,null,'text',null),
+    ($1,$2,'wa2','in','I want a job',now()-interval '30 seconds','{"imported":true}',null,null,'text',null)`,
+    [number,person,JSON.stringify({id:'wa1',from:person,text:{body:'Are you hiring riders?'},_inbox:{contentSource:'webhook'}})])
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)
+  const [key]=await ingest(db)
+  expect((await desk()).applicants[0].messages).toHaveLength(1)
+  await save({type:'take',id:key.id},store)
+  expect(await reserve(db,key.id,key)).toBeNull()
+  const claim=await reserve(db,key.id,{user:store.id,revision:(await control(db)).revision,text:'Thanks.'})
+  await settle(db,claim!,'out1')
+  await pg.query(`insert into whatsapp_messages values($1,$2,'out1','out','Thanks.',now(),'{}',null,null,'text','failed')`,[number,person])
+  await ingest(db)
+  expect((await desk()).applicants[0]).toMatchObject({sendStatus:'failed',canReply:false})
+})
+it('reserves a single approved automatic answer for a new enquiry and none once paused',async()=>{
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)
+  await message('new-one','Are you hiring delivery riders?')
+  await message('new-two','I want a rider job',20,'in','23050000002')
+  const [first,second]=await ingest(db)
+  const automatic=await reserve(db,first.id,first)
+  expect(automatic?.text).toMatch(/recruitment/)
+  expect(await reserve(db,first.id,first)).toBeNull()
+  await save({type:'pause'},store)
+  expect(await reserve(db,second.id,second)).toBeNull()
+})

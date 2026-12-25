@@ -1,4 +1,5 @@
 import 'server-only'
+import { jobReply, previousReplyId, salesView } from '@/lib/recruitment/sales-guard'
 import { scopeIdentity, type AutopilotJob, type AutopilotScope, type BusinessKey } from './contract'
 import type { TrustedContext } from './context'
 import { buildReplyPlan, catalogueFingerprint, knownStaffIssue, type CatalogueProduct, type ReplyDecision } from './policy'
@@ -107,11 +108,16 @@ export function createAutopilotEngine(deps: EngineDependencies) {
         })
         return result('needs_review',held.ok?knownIssue:held.reason)
       }
+      const sales = salesView(context.messages)
+      if (sales.held || await jobReply({ channel: job.scope.channel, inboundId: job.inboundMessageId,
+        text: context.messages.at(-1)?.text ?? null, outboundId: previousReplyId(context.messages) })) {
+        return review('recruitment_enquiry')
+      }
       stage = 'catalogue'
       const products = await deps.catalogue(job.scope)
       // No model call is made before the current controls, cap, scope and readable context pass.
       stage = 'classification'
-      const decision = await bounded(() => deps.classify(context, products), timeoutLimit(deps.timeouts?.classifyMs, 30000))
+      const decision = await bounded(() => deps.classify({ ...context, messages: sales.messages }, products), timeoutLimit(deps.timeouts?.classifyMs, 30000))
       const plan = buildReplyPlan(decision, context, products, config.deliveryDate, now())
       if(plan.action==='review'&&(plan.reason==='customer_issue'||plan.reason==='exchange_or_change_request')){
         const kind=plan.reason

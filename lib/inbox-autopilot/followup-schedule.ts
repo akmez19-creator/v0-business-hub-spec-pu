@@ -18,7 +18,7 @@ export type LadderDecision =
   | { action: 'wait'; until: string; step: number; anchor: LadderMessage }
   | { action: 'stop'; reason: LadderStopReason; anchor: LadderMessage | null }
 export type LadderStopReason = 'no_anchor' | 'customer_replied' | 'order_exists' | 'done_in_business_suite' |
-  'messenger_window_closed' | 'anchor_too_old' | 'ladder_complete'
+  'messenger_window_closed' | 'anchor_too_old' | 'ladder_complete' | 'recruitment_enquiry'
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE
 export const FOLLOWUP_STEPS: readonly number[] = Object.freeze([30 * MINUTE, 3 * HOUR, 6 * HOUR, 24 * HOUR])

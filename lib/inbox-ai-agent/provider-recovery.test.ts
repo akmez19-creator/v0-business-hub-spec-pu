@@ -12,6 +12,7 @@ const io = vi.hoisted(() => ({
 }))
 
 vi.mock('server-only', () => ({}))
+vi.mock('@/lib/recruitment/lookup', () => ({ recruitmentSignal: async () => false }))
 vi.mock('./identity', () => ({ ensureAiAgentUser: async () => ({ userId: 'agent', email: 'agent@example.invalid' }) }))
 vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ cookieHeader: '' }) }))
 vi.mock('@/lib/facebook/rate-pause', () => ({ metaRecentlyPaused: async () => false }))
@@ -238,6 +239,32 @@ it('does not turn an interview acceptance into a sale on retry', async () => {
   expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ decision: 'held', reason: 'agent_has_it' }))
   expect(io.draft).not.toHaveBeenCalled()
   expect(io.send).not.toHaveBeenCalled()
+})
+
+it('keeps job requests and contact details out of sales on provider recovery', async () => {
+  turns[0].messages.unshift({ id: 'job', text: 'Are you hiring riders?', createdTime: ago(31), fromPage: false })
+  turns[0].messages[1].text = 'Phoenix 50000000'
+  expect((await pass()).held).toBe(1)
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.amend).not.toHaveBeenCalled()
+})
+
+it('preserves order cancellation review even if the previous message was about recruitment', async () => {
+  turns[0].messages.unshift({ id: 'invite', text: 'Can you attend a job interview?', createdTime: ago(65), fromPage: true })
+  turns[0].messages[1].text = 'Cancel my order please'
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'complaint_or_after_sales' }))
+  expect(io.draft).not.toHaveBeenCalled()
+})
+
+it('a later explicit sales question runs normally, without application details in the model request', async () => {
+  turns[0].messages.unshift({ id: 'job', text: 'Are you hiring riders? My phone is 50000000.', createdTime: ago(66), fromPage: false },
+    { id: 'invite', text: 'Can you attend a job interview?', createdTime: ago(65), fromPage: true })
+  expect((await pass()).sent).toBe(1)
+  expect(io.draft).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+    messages: [expect.objectContaining({ text: 'Do you deliver on Saturdays?' })],
+  }))
 })
 
 it('holds a cancellation claim that the AI invents on a normal question', async () => {

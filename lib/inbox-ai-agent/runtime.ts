@@ -1,4 +1,5 @@
 import 'server-only'
+import { jobReply, previousReplyId, salesView } from '@/lib/recruitment/sales-guard'
 import { isCancellationRequest, latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
 import { reviewMatches } from '@/lib/inbox/address-review'
 import { claimedOrderQuantity } from '@/lib/inbox/quantity-change-review'
@@ -278,14 +279,21 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
       tally.held++
       return
     }
-    // A reply accepting an interview can include a full delivery address,
-    // phone and an affirmative answer. It must never create a sale.
-    if (thread.channel !== 'comment' && /\b(?:recruitment interview|job interview|entretien d['’]embauche|joining (?:the |our )?(?:made by moris )?delivery team)\b/i.test(lastOurs?.text ?? '')) {
+    // Check the latest topic before drafting, on retries as well as on new turns.
+    const sales = salesView(transcript.messages)
+    const sinceClick = Date.parse(inbound.at ?? '') - Date.parse(thread.adClickedAt ?? '')
+    const freshAd = sinceClick >= -60_000 && sinceClick <= 10 * 60_000
+    if (sales.held || (thread.channel === 'comment' && salesView([{ text: inbound.text }]).held) || await jobReply({
+      channel: thread.channel, inboundId: inbound.id, text: inbound.text,
+      outboundId: previousReplyId(transcript.messages),
+      ...(freshAd ? { adId: thread.adId, adName: thread.adName, campaignName: thread.campaignName } : {}),
+    })) {
       await settleAction(actionId, { decision: 'held', reason: 'agent_has_it',
-        reasonDetail: 'The previous message was about recruitment. Check the applicant’s reply separately from sales.' })
+        reasonDetail: 'Recruitment enquiry. Review it separately from sales and check any customer request with Lead Desk.' })
       tally.held++
       return
     }
+    if (thread.channel !== 'comment') transcript.messages = sales.messages
     if (thread.channel === 'whatsapp') {
       const identityWa = whatsappIdentity({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId })
       if (identityWa) {

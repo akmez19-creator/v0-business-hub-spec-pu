@@ -1,4 +1,5 @@
 import 'server-only'
+import { salesView } from '@/lib/recruitment/sales-guard'
 import { randomUUID } from 'node:crypto'
 import type { GreenBinding } from '@/lib/whatsapp-green/contract'
 import { createGreenNativeSender, type GreenSendDb, type GreenSendScope, type GreenSendResult } from './green-native-send'
@@ -159,7 +160,9 @@ export function createGreenNativeEngine(deps:NativeEngineDependencies){
   try{
    const issue=knownStaffIssue(context)
    if(issue){await review(job,issue,{kind:issue,evidence:{},catalogueFingerprint:null,deliveryDate:null});return{state:'needs_review',reason:issue,jobId:job.id}}
-   const products=await deps.catalogue(scope),decision=await deps.classify(context,products)
+   const sales=salesView(context.messages)
+   if(sales.held){await review(job,'recruitment_enquiry');return{state:'needs_review',reason:'recruitment_enquiry',jobId:job.id}}
+   const products=await deps.catalogue(scope),decision=await deps.classify({...context,messages:sales.messages},products)
    const plan=buildReplyPlan(decision,context,products,config.delivery_date,new Date(now()))
    if(plan.action!=='send'){const kind=plan.reason==='customer_issue'||plan.reason==='exchange_or_change_request'?plan.reason:null;await review(job,plan.reason,kind?{kind,evidence:{},catalogueFingerprint:null,deliveryDate:null}:undefined);return{state:'needs_review',reason:plan.reason,jobId:job.id}}
    const sender=createGreenNativeSender({connect:deps.connect,authorizeScope:deps.authorizeScope,getBinding:deps.getBinding,fetchImpl:deps.fetchImpl,
