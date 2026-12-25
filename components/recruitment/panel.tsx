@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarDays, History, Inbox, Pause, RefreshCw, Settings2, Users } from 'lucide-react'
 import { muToday } from '../../lib/business-date'
 import type { Action, Desk, Settings, Slot } from '@/lib/recruitment/contract'
-import { ApplicantDetail, Applicants, needsAttention, when, type Save } from './applicants'
+import { ApplicantDetail, Applicants, interviewTime, needsAttention, when, windowReminder, type Save } from './applicants'
 import s from './panel.module.css'
 
 const tabs = [
@@ -170,6 +170,32 @@ function Interviews({ desk, save, open }: { desk: Desk, save: Save, open: (id: s
     <div className={s.card}>
       <h2>Interview diary</h2>
       <small>All times in Mauritius · {desk.settings.location || 'Ask Admin to set the interview location'}</small>
+      <details><summary>Add open interview window</summary>
+        <small>Applicants can arrive any time during the window. There’s no limit on places. Saving sends no messages.</small>
+        <form className={s.row + ' mt-2'} onSubmit={async e => {
+          e.preventDefault()
+          const form = e.currentTarget
+          const data = new FormData(form)
+          const time = (key: string) => new Date(data.get('day') + 'T' + data.get(key) + ':00+04:00').toISOString()
+          const autoInvite = desk.role === 'admin' && data.has('autoInvite')
+          if (await save({ type: 'createWindow', start: time('start'), end: time('end'), ...(autoInvite ? { autoInvite } : {}) })) {
+            form.reset()
+            form.closest('details')?.removeAttribute('open')
+          }
+        }}>
+          <label>Interview date<input name="day" type="date" min={muToday()} required /></label>
+          <label>From<input name="start" type="time" required /></label>
+          <label>Until<input name="end" type="time" required /></label>
+          {desk.role === 'admin' && <div className="basis-full">
+            <label className={s.check}><input type="checkbox" name="autoInvite" disabled={!desk.settings.location.trim()} />
+              Invite new applicants automatically and book on explicit agreement
+            </label>
+            <small>{desk.settings.location.trim() ? 'Applies only to this window once applicants provide their details. Recruitment AI must be automatic.'
+              : 'Save the interview location in Controls to enable automatic invitations.'}</small>
+          </div>}
+          <button className={s.primary + ' self-end'}>Add window</button>
+        </form>
+      </details>
       <details><summary>Add interview slot</summary>
         <form className={s.row} onSubmit={async e => {
           e.preventDefault()
@@ -185,20 +211,29 @@ function Interviews({ desk, save, open }: { desk: Desk, save: Save, open: (id: s
         </form>
       </details>
     </div>
-    {!desk.slots.length && <p className={s.hint}>Add your first slot to start booking interviews.</p>}
+    {!desk.slots.length && <p className={s.hint}>Add a window or a fixed slot to start booking interviews.</p>}
     {desk.slots.map(slot => <Session key={slot.id} {...{ desk, slot, open, save }} />)}
   </div>
 }
 
 function Session({ slot, desk, save, open }: { slot: Slot, desk: Desk, save: Save, open: (id: string) => void }) {
   const started = Date.parse(slot.start) <= Date.now()
+  const ended = !!slot.end && Date.parse(slot.end) <= Date.now()
   const booked = desk.applicants.filter(person => person.slotId === slot.id)
   return <div className={s.card}>
     <div className={s.spread}>
-      <h3>{when(slot.start)}</h3>
-      <span className={s.pill}>{started ? 'Started' : slot.paused ? 'Paused' : slot.booked >= slot.capacity ? 'Full' : 'Open'} · {slot.booked}/{slot.capacity} booked</span>
+      <h3>{interviewTime(slot)}</h3>
+      {slot.end ? <span className={s.pill}>{ended ? 'Ended' : slot.paused ? 'Paused' : started ? 'In progress' : 'Open'} · {slot.booked} booked · No limit</span>
+        : <span className={s.pill}>{started ? 'Started' : slot.paused ? 'Paused' : slot.booked >= slot.capacity ? 'Full' : 'Open'} · {slot.booked}/{slot.capacity} booked</span>}
     </div>
-    {!started && <details><summary>Manage slot</summary>
+    {slot.end && <div className={s.stack + ' my-3'}>
+      {slot.autoInvite && <small>Automatic invitations enabled for this window · Booking requires explicit agreement</small>}
+      <small>{windowReminder}</small>
+      {!ended && <button type="button" className="justify-self-start" onClick={() => save({ type: 'windowState', id: slot.id, paused: !slot.paused })}>
+        {slot.paused ? 'Reopen window' : 'Pause window'}
+      </button>}
+    </div>}
+    {!slot.end && !started && <details><summary>Manage slot</summary>
       <form key={slot.capacity} className={s.row + ' pb-3'} onSubmit={e => {
         e.preventDefault()
         void save({ type: 'slot', id: slot.id, capacity: Number(new FormData(e.currentTarget).get('capacity')), paused: slot.paused })

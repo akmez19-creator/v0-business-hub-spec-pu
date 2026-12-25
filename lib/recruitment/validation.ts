@@ -21,6 +21,8 @@ const schema = z.discriminatedUnion('type', [
   z.object({ type:z.literal('settings'), revision, settings }).strict(),
   z.object({ type:z.literal('pause'), revision }).strict(),
   z.object({ type:z.literal('createSlot'), revision, start:z.string().datetime({offset:true}), capacity }).strict(),
+  z.object({ type:z.literal('createWindow'), revision, start:z.string().datetime({offset:true}), end:z.string().datetime({offset:true}), autoInvite:z.boolean().optional() }).strict(),
+  z.object({ type:z.literal('windowState'), revision, id, paused:z.boolean() }).strict(),
   z.object({ type:z.literal('slot'), revision, id, capacity, paused:z.boolean() }).strict(),
   z.object({ type:z.literal('add'), revision, name, details, business:z.enum(['MBM','DBM']) }).strict(),
   z.object({ type:z.literal('edit'), revision, id, name, details }).strict(),

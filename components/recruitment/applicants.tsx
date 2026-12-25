@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowLeft, ChevronRight, Send } from 'lucide-react'
 import { MAURITIUS_TZ } from '../../lib/business-date'
-import type { Action, Applicant, Desk, Stage } from '@/lib/recruitment/contract'
+import { bookable, type Action, type Applicant, type Desk, type Slot, type Stage } from '@/lib/recruitment/contract'
 import s from './panel.module.css'
 
 export type Save = (action: Action) => Promise<boolean>
@@ -13,6 +13,9 @@ const stages: Record<Stage, string> = {
 }
 const stamp = new Intl.DateTimeFormat('en-GB', { timeZone: MAURITIUS_TZ, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 export const when = (value: string) => stamp.format(new Date(value))
+const clock = new Intl.DateTimeFormat('en-GB', { timeZone: MAURITIUS_TZ, hour: '2-digit', minute: '2-digit' })
+export const interviewTime = (slot: Slot) => when(slot.start) + (slot.end ? '–' + clock.format(new Date(slot.end)) : '')
+export const windowReminder = 'Bring your Certificate of Character (morality) and your BRN certificate if you have one. You can attend without a BRN if you’re willing to apply. Please don’t send documents in chat.'
 export const needsAttention = (a: Applicant) => Boolean(a.reason || a.draft || a.canReply)
 const final = (stage: Stage) => ['hired', 'declined', 'withdrawn'].includes(stage)
 
@@ -89,13 +92,16 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
   const editable = !locked && !final(a.stage)
   const id = a.id
   const scheduled = desk.slots.find(slot => slot.id === a.slotId)
-  const future = desk.slots.filter(slot => slot.id !== a.slotId && !slot.paused && slot.booked < slot.capacity && Date.parse(slot.start) > Date.now())
+  const future = desk.slots.filter(slot => slot.id !== a.slotId && bookable(slot))
   const options: Stage[] = []
   if (['new', 'waitlist', 'shortlisted', 'missed'].includes(a.stage)) {
     if (admin && a.stage !== 'shortlisted') options.push('shortlisted')
     if (a.stage !== 'waitlist') options.push('waitlist')
   }
-  if (a.stage === 'scheduled' && scheduled && Date.parse(scheduled.start) <= Date.now()) options.push('attended', 'missed')
+  if (a.stage === 'scheduled' && scheduled && Date.parse(scheduled.start) <= Date.now()) {
+    options.push('attended')
+    if (!scheduled.end || Date.parse(scheduled.end) <= Date.now()) options.push('missed')
+  }
   if (admin && a.stage === 'attended') options.push('hired')
   if (admin) options.push('declined')
   options.push('withdrawn')
@@ -143,7 +149,8 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
       <div className={s.stack}>
         <div className={s.card + ' ' + s.stack}>
           <h3>Interview</h3>
-          {scheduled ? <div><strong>{when(scheduled.start)}</strong><small>Mauritius · {desk.settings.location}</small></div> : <small>No booking yet.</small>}
+          {scheduled ? <div><strong>{interviewTime(scheduled)}</strong><small>Mauritius · {desk.settings.location || 'Location pending'}</small></div> : <small>No booking yet.</small>}
+          {scheduled?.end && <small>{windowReminder}</small>}
           {editable && a.stage !== 'attended' && (future.length ?
             <form className={s.stack} onSubmit={e => {
               e.preventDefault()
@@ -152,7 +159,7 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
             }}>
               <label>Available times · Mauritius<select name="slot" required defaultValue="">
                 <option value="" disabled>Choose a time</option>
-                {future.map(slot => <option key={slot.id} value={slot.id}>{when(slot.start)} · {slot.capacity - slot.booked} free</option>)}
+                {future.map(slot => <option key={slot.id} value={slot.id}>{interviewTime(slot)} · {slot.end ? 'No limit' : (slot.capacity - slot.booked) + ' free'}</option>)}
               </select></label>
               <small>Record an agreed time. This does not notify the applicant.</small>
               <button>{scheduled ? 'Move interview' : 'Book interview'}</button>

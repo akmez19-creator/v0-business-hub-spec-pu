@@ -13,9 +13,14 @@ export type Stage = 'new' | 'waitlist' | 'shortlisted' | 'scheduled' | 'attended
 export type Slot = {
   id: string
   start: string // ISO timestamp, display in Mauritius
+  end?: string // An open interview window has no headcount limit.
+  autoInvite?: boolean // Explicitly enabled by an administrator for this window.
   capacity: number
   booked: number
   paused: boolean
+}
+export function bookable(slot: Slot, now = Date.now()) {
+  return !slot.paused && (slot.end ? Date.parse(slot.end) > now : Date.parse(slot.start) > now && slot.booked < slot.capacity)
 }
 export type Applicant = {
   id: string
@@ -46,6 +51,8 @@ export type Action =
   | { type: 'settings', settings: Settings }
   | { type: 'pause' }
   | { type: 'createSlot', start: string, capacity: number }
+  | { type: 'createWindow', start: string, end: string, autoInvite?: boolean }
+  | { type: 'windowState', id: string, paused: boolean }
   | { type: 'slot', id: string, capacity: number, paused: boolean }
   | { type: 'add', name: string, details: string, business: 'MBM'|'DBM' }
   | { type: 'edit', id: string, name: string, details: string }
