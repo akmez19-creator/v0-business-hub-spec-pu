@@ -4,7 +4,7 @@ import type { Client } from 'pg'
 import { beforeAll, afterAll, beforeEach, it, expect, vi } from 'vitest'
 import { actorFor, change, control, readDesk, type Actor } from './store'
 import { ingest } from './ingest'
-import { reserve, settle } from './delivery'
+import { contextForReading, reserve, settle } from './delivery'
 import { recruitmentSignal } from './lookup'
 import { parseCommand } from './validation'
 import type { Action } from './contract'
@@ -228,6 +228,64 @@ it.each(['Yes','Full time'])('clarifies “fill time” once and acknowledges th
   expect(sent.filter(text=>/received/i.test(text))).toEqual([acknowledgement])
   expect(sent.join(' ')).not.toMatch(/glue|order|Rs \d/i)
 })
+it.each(['Yes','Yes, that’s right'])('answers the application question and remembers “%s” nine seconds earlier in the same scan',async answer=>{
+  const {applicantId,exchange}=await messengerClarification()
+  await message('confirm-full',answer,43)
+  await message('how','How to apply ?',34)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'how'}])
+  expect(await reserve(db,applicantId,{inbound:'confirm-full'})).toBeNull()
+  const claim=await reserve(db,applicantId,{inbound:'how'})
+  expect(claim?.text).toMatch(/appl(?:y|ied|ication)|received/i)
+  expect(claim?.text).toMatch(/here|chat|conversation|messenger/i)
+  expect(claim?.text).toMatch(/full[- ]time/i)
+  expect(claim?.text).not.toMatch(/\?|part[- ]time|glue|order|hired|scheduled|booked/i)
+  await settle(db,claim!,'how-answer')
+  await message('how-answer',claim!.text,26,'out')
+  expect(await reserve(db,applicantId,{inbound:'how'})).toBeNull()
+  expect(await ingest(db)).toEqual([])
+  const next=await exchange('next','What are the next steps?',15)
+  expect(next).toMatch(/team/i)
+  expect(next).toMatch(/review|check|look (?:at|over)/i)
+  expect(next).not.toMatch(/\?|part[- ]time|hired|scheduled|booked|glue|order/i)
+  expect(await ingest(db)).toEqual([])
+  const {applicants}=await desk()
+  expect(applicants).toHaveLength(1)
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:'new',slotId:null})
+  expect(applicants[0].messages.slice(-5).map(m=>[m.direction,m.text])).toEqual([
+    ['in',answer],['in','How to apply ?'],['out',claim!.text],['in','What are the next steps?'],['out',next],
+  ])
+})
+it('uses only the configured own-vehicle rate for a pay question after an AK 12 March application',async()=>{
+  const {exchange}=await messengerClarification()
+  const {settings}=await control(db)
+  try {
+    await pg.exec(`update recruitment.control set settings=settings||'{"rate":83}'::jsonb`)
+    expect(await exchange('full','Full time',35)).toMatch(/received/i)
+    const reply=await exchange('pay','How much do you pay?',15)
+    expect(reply).toMatch(/Rs 83\b/)
+    expect(reply).toMatch(/successful.*delivery/i)
+    expect(reply).not.toMatch(/75|monthly|salary|without a vehicle|glue|order/i)
+  } finally {
+    await pg.query('update recruitment.control set settings=$1',[JSON.stringify(settings)])
+  }
+})
+it.each([
+  ['native question','Yes'],
+  ['complaint','I have a complaint'],
+  ['cancellation','Please cancel my application'],
+])('defers a grouped application question after a %s',async(kind,body)=>{
+  const {applicantId}=await messengerClarification()
+  if(kind==='native question') await message('staff-question','Have you applied for this rider job before?',47,'out')
+  await message('first',body,40)
+  await message('how','How to apply ?',31)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'how'}])
+  expect(await reserve(db,applicantId,{inbound:'how'})).toBeNull()
+  expect(await ingest(db)).toEqual([])
+  const [a]=(await desk()).applicants
+  expect(a).toMatchObject({id:applicantId,stage:'new',slotId:null})
+  expect(a.messages.filter(m=>m.direction==='out')).toHaveLength(3)
+  expect(a.messages.at(-1)).toMatchObject({direction:'in',text:'How to apply ?'})
+})
 it('answers a plain WhatsApp delivery contractor enquiry without an ad or prior job history',async()=>{
   const body='Can I work as a delivery contractor?'
   await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)
@@ -287,4 +345,98 @@ it('reserves a single approved automatic answer for a new enquiry and none once 
   expect(await reserve(db,first.id,first)).toBeNull()
   await save({type:'pause'},store)
   expect(await reserve(db,second.id,second)).toBeNull()
+})
+
+async function offeredInterview(atPersonalLimit=false){
+  const {applicantId,exchange}=await messengerClarification()
+  if(atPersonalLimit) await exchange('pay-before-offer','How much do you pay?',46)
+  await pg.exec(`update recruitment.control set settings=settings||'{"invite":false,"location":"Made By Moris Office, La Marie"}'::jsonb`)
+  await save({type:'createWindow',start:'2088-01-05T06:00:00Z',end:'2088-01-05T08:00:00Z',autoInvite:true})
+  const invitation=await exchange('available','Full time',33)
+  expect(invitation).toMatch(/interview/i)
+  expect(invitation).toMatch(/10:00.*12:00/)
+  expect(invitation).toContain('Made By Moris Office, La Marie')
+  expect(invitation).toMatch(/character|morality/i)
+  expect(invitation).toMatch(/\bBRN\b/i)
+  expect(invitation).not.toMatch(/\b(?:ID|NIC|CV|identity|passport|hired|scheduled|booked)\b/i)
+  const {applicants,slots,settings}=await desk()
+  expect(settings.invite).toBe(false)
+  expect(applicants).toHaveLength(1)
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:'new',slotId:null})
+  expect(applicants[0].messages.filter(m=>m.direction==='out' && m.text.includes('La Marie'))).toHaveLength(1)
+  expect(slots).toHaveLength(1)
+  expect(slots[0].booked).toBe(0)
+  return {applicantId,slotId:slots[0].id}
+}
+
+it.each([false,true])('books only the offered open interview on explicit consent, including at the normal personal cap (%s)',async atLimit=>{
+  const {applicantId,slotId}=await offeredInterview(atLimit)
+  const counts=await pg.query(`select count(*)::int as replies from recruitment.turns
+    where applicant_id=$1 and claimed>now()-interval '1 hour'`,[applicantId])
+  expect(counts.rows).toEqual([{replies:atLimit?5:4}])
+  await message('consent','Yes',15)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'consent'}])
+  const claim=await reserve(db,applicantId,{inbound:'consent'})
+  expect(claim?.text).toMatch(/interview/i)
+  expect(claim?.text).not.toMatch(/\bhired\b|got the job|job offer/i)
+  expect(await reserve(db,applicantId,{inbound:'consent'})).toBeNull()
+  await settle(db,claim!,'confirmed')
+  await message('confirmed',claim!.text,10,'out')
+  expect(await ingest(db)).toEqual([])
+  expect(await reserve(db,applicantId,{inbound:'consent'})).toBeNull()
+  const {applicants,slots}=await desk()
+  expect(applicants).toHaveLength(1)
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:'scheduled',slotId})
+  expect(slots[0]).toMatchObject({id:slotId,booked:1})
+})
+
+it.each(['native question','ambiguous consent','paused window','staff booking'])('does not book or replace a visit after a %s',async scenario=>{
+  const {applicantId,slotId}=await offeredInterview()
+  let staffSlot:string|null=null
+  if(scenario==='native question') await message('staff-intervened','Do you still want to apply for this rider job?',20,'out')
+  if(scenario==='paused window') await save({type:'windowState',id:slotId,paused:true})
+  if(scenario==='staff booking'){
+    await save({type:'createSlot',start:'2088-01-06T06:00:00Z',capacity:2})
+    staffSlot=(await desk()).slots.find(s=>s.id!==slotId)!.id
+    await save({type:'book',id:applicantId,slotId:staffSlot})
+  }
+  await message('answer',scenario==='ambiguous consent'?'Maybe':'Yes',15)
+  expect(await ingest(db)).toEqual([{id:applicantId,inbound:'answer'}])
+  expect(await reserve(db,applicantId,{inbound:'answer'})).toBeNull()
+  const {applicants,slots}=await desk()
+  expect(applicants[0]).toMatchObject({id:applicantId,stage:staffSlot?'scheduled':'new',slotId:staffSlot})
+  expect(slots.find(s=>s.id===slotId)?.booked).toBe(0)
+})
+
+it('checks the actual pending group again after AI interpretation and keeps model text out of the reply',async()=>{
+  const {applicantId}=await messengerClarification()
+  await message('confirm-full','Yes',43)
+  await message('how','How to apply ?',34)
+  await ingest(db)
+  const source=await contextForReading(db,applicantId,'how')
+  expect(source?.slice(-3)).toEqual([
+    {role:'team',text:expect.stringMatching(/did you mean/i),pending:false},
+    {role:'applicant',text:'Yes',pending:true},
+    {role:'applicant',text:'How to apply ?',pending:true},
+  ])
+  const reading={language:'en',intent:'apply',affirmative:true} as const
+  const interpretation={source:JSON.stringify(source),reading}
+  expect(await reserve(db,applicantId,{inbound:'how',interpretation:{...interpretation,source:'[]'}})).toBeNull()
+  expect(await reserve(db,applicantId,{inbound:'how',interpretation:{...interpretation,reading:{...reading,intent:'staff'}}})).toBeNull()
+  await message('answered','Our staff have answered',10,'out')
+  expect(await reserve(db,applicantId,{inbound:'how',interpretation})).toBeNull()
+  expect(await contextForReading(db,applicantId,'how')).toBeNull()
+})
+it('keeps direct interview agreement away from the model and flags a failed send without duplicating the visit',async()=>{
+  const {applicantId,slotId}=await offeredInterview()
+  await message('consent','Yes',15)
+  await ingest(db)
+  expect(await contextForReading(db,applicantId,'consent')).toBeNull()
+  const claim=await reserve(db,applicantId,{inbound:'consent'})
+  expect(claim).toBeTruthy()
+  await settle(db,claim!,null)
+  expect(await reserve(db,applicantId,{inbound:'consent'})).toBeNull()
+  const {applicants,slots}=await desk()
+  expect(slots[0].booked).toBe(1)
+  expect(applicants[0]).toMatchObject({stage:'scheduled',slotId,sendStatus:'unknown',reason:expect.stringMatching(/not confirmed/)})
 })

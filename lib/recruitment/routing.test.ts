@@ -115,6 +115,39 @@ describe('approved recruitment wording', () => {
   const application = ['Hello wanted to be your contractor for delivery', 'Yes i have an ak 12 march i live in curepipe']
   const typo = 'Yes i have a driving licence fill time'
   const manual = 'Thanks, Example. I’ve noted that you have a driving licence. Did you mean you’re looking for full-time work?'
+  it('uses the AI reading to answer an application question before asking for missing information',()=>{
+    const fr = plan('Je fais comment pour déposer ma demande ?', {reading:{language:'fr',intent:'apply',affirmative:false}})
+    expect(fr.draft).toMatch(/postuler directement ici.*propre véhicule/)
+    expect(fr.draft?.match(/\?/g)).toHaveLength(1)
+    const history=[...application,typo]
+    const reply=plan('Yes, how do I apply?', {history,lastReply:manual,reading:{language:'en',intent:'apply',affirmative:true}})
+    expect(reply.draft).toMatch(/received.*here.*full-time/)
+    expect(reply.draft).not.toMatch(/\?/)
+    expect(plan('No, part time',{history,lastReply:manual}).draft).toMatch(/received.*part-time/)
+    expect(plan('Curepipe',{lastReply:'Which town or village do you live in?',history:['I have a car']}).draft).toMatch(/valid driving licence/)
+  })
+  it('keeps pay, appointments and mixed sales outside model control',()=>{
+    const reading={language:'en',intent:'pay',affirmative:true} as const
+    expect(plan('What is the remuneration?',{reading,history:application,settings:{rate:86}}).draft).toMatch(/Rs 86/)
+    for (const text of ['My order AK-1023456','Change my interview','How much for fuel?', 'Rs 999 please', 'I want to buy glue']) {
+      expect(plan(text,{reading,history:application}).draft).toBeNull()
+    }
+    expect(plan('How do I apply?',{reading:{...reading,intent:'staff'}}).draft).toBeNull()
+    expect(plan('What are the next steps?',{acknowledged:true,settings:{faq:false}}).draft).toBeNull()
+  })
+  it('only invites from a current open window after receiving applicant details',()=>{
+    const window={...slot,start:'2088-01-05T06:00:00Z',end:'2088-01-05T08:00:00Z',autoInvite:true,booked:90}
+    const history=[...application,typo]
+    const draft=plan('Yes\nHow to apply ?', {history,lastReply:manual,window}).draft
+    expect(draft).toMatch(/received.*here.*full-time/)
+    expect(draft).toMatch(/10:00–12:00/)
+    expect(draft).toMatch(/without a BRN|don’t have a BRN/)
+    expect(draft).not.toMatch(/full-time or part-time|hired|booked|CV|photocopy/)
+    for (const other of [{...window,paused:true},{...window,autoInvite:false},{...window,start:'2000-01-01T00:00:00Z'}]) {
+      expect(plan('Yes',{history,lastReply:manual,window:other}).draft).not.toMatch(/interview/)
+    }
+    expect(plan('Full time',{details:'vehicle, licence, Curepipe',window}).draft).toBeNull()
+  })
   it('asks one question for uncertain availability, then acknowledges only a direct answer', () => {
     const clarification = plan(typo, {history:application})
     expect(clarification).toMatchObject({automatic:true, draft:'Did you mean you’re looking for full-time work?'})

@@ -3,11 +3,49 @@ import type { Client } from 'pg'
 import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
 import { ownerOf } from './ingest'
-import { shortAffirmative } from './routing'
+import { conversation, dialogueMessages } from './conversation'
+import { acceptedWindow } from './invitations'
+import { understandRecruitment, type Reading } from './understand'
+import type { Turn } from './store'
 
 type Manual = { user:string, revision:number, text:string }
-type Automatic = { inbound:string }
+type Automatic = { inbound:string, interpretation?:{source:string,reading:Reading|null} }
 type Claim = { actor:Actor|null, applicant:RecordRow, inbound:string, text:string }
+
+// The channel is authoritative. No reply can attach an earlier "yes" to a
+// different staff question, an unrelated sale, or an ambiguous timestamp.
+async function sameExchange(db:Client,a:RecordRow,turns:Turn[]) {
+  const {pending,previous}=conversation(turns)
+  if (pending.length>8) return false
+  const expected=pending.slice().reverse().map(t=>({id:t.inbound_id,direction:'in',body:t.body}))
+  if (previous) expected.push({id:previous.outbound_id!,direction:'out',body:previous.reply!})
+  const rows=(await db.query(a.channel==='messenger'
+    ? `select mid as id, direction,body,created_at from public.messenger_messages
+       where page_id=$1 and psid=$2 order by created_at desc limit $3`
+    : `select id,direction,body,created_at from public.whatsapp_messages
+       where phone_number_id=$1 and wa_id=$2 order by created_at desc limit $3`,
+    [ownerOf(a),a.contact,expected.length+1])).rows
+  return expected.every((m,i)=>rows[i]?.id===m.id && rows[i].direction===m.direction &&
+    rows[i].body===m.body && rows[i].created_at.getTime()!==rows[i+1]?.created_at.getTime())
+}
+
+// Generate outside the database transaction. Re-read the application, the
+// original channel, admin switches and booking availability under lock later.
+export async function contextForReading(db:Client,id:string,inbound:string) {
+  const c=await control(db)
+  if (c.settings.mode!=='automatic'||c.settings.intake!=='open'||(!c.settings.collect&&!c.settings.faq)) return null
+  const a=await byId(db,id)
+  if (a.stage!=='new'||a.owner_id||!a.contact||a.channel==='manual') return null
+  const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
+  if (!t || t.inbound_id!==inbound || t.status || t.resolved || t.restricted || t.reason ||
+      t.received<=c.mode_since || Date.now()-t.received.getTime()>600000 || Date.now()<t.received.getTime() ||
+      turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))) return null
+  const {previous}=conversation(turns)
+  // A direct acceptance is a deterministic transaction. Never delegate it to AI.
+  if (previous?.reply && acceptedWindow(t.body,previous.reply,await slots(db),c.settings.location)) return null
+  if (!await sameExchange(db,a,turns)) return null
+  return dialogueMessages(turns)
+}
 
 export async function reserve(db:Client,id:string, request:Manual|Automatic):Promise<Claim|null> {
   const actor='user' in request?await actorFor(db,request.user,true):null
@@ -15,14 +53,23 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
   if ('revision' in request && request.revision!==c.revision) return conflict()
   const a=await byId(db,id)
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
-  const p=plan(a,turns,c.settings,await slots(db))
   const automatic='inbound' in request
-  if (automatic && (!p.automatic || !p.draft || !t || t.inbound_id!==request.inbound ||
+  if (automatic && (!t || t.inbound_id!==request.inbound || c.settings.mode!=='automatic' ||
     t.received<=c.mode_since || Date.now()-t.received.getTime()>10*60000 || a.owner_id)) return null
+  const interpretation=automatic?request.interpretation:undefined
+  if (interpretation && interpretation.source!==JSON.stringify(dialogueMessages(turns))) return null
+  const diary=await slots(db)
+  const p=plan(a,turns,c.settings,diary,interpretation?.reading)
+  const {pending,previous}=conversation(turns)
+  const booking=automatic && p.open && !t.reason && !a.slot_id && a.stage==='new' &&
+    c.settings.intake==='open' && c.settings.collect && pending.length===1 && previous?.reply &&
+    !previous.resolved && !turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))
+      ? acceptedWindow(t.body,previous.reply,diary,c.settings.location) : null
+  if (automatic && !booking && (!p.automatic || !p.draft)) return null
   if (!p.open || !t || !a.contact || a.channel==='manual' || (a.owner_id && a.owner_id!==actor?.id)) {
     return conflict('Check the latest message and who is handling this application.')
   }
-  const text=automatic?p.draft:request.text
+  const text=automatic?(booking?.reply??p.draft):request.text
   if (!text || text.length>1500) throw new RecruitmentError('Check the reply length.')
   // A reply from the native app or a new sales question supersedes a draft.
   // Identical timestamps are ambiguous and require review too.
@@ -35,24 +82,21 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
     return conflict('The original conversation has changed. Review it before following up.')
   }
   if (automatic) {
-    // A native or sales message between our question and "yes" changes its meaning.
-    if (shortAffirmative(t.body)) {
-      const prior=(await db.query(a.channel==='messenger'
-        ? `select mid as id,direction,created_at from public.messenger_messages where page_id=$1 and psid=$2
-           and created_at<$3 and created_at>=$3::timestamptz-interval '7 days' order by created_at desc limit 2`
-        : `select id,direction,created_at from public.whatsapp_messages where phone_number_id=$1 and wa_id=$2
-           and created_at<$3 and created_at>=$3::timestamptz-interval '7 days' order by created_at desc limit 2`,
-        [ownerOf(a),a.contact,t.received])).rows
-      if (prior[0]?.direction!=='out' || prior[0].id!==turns[1]?.outbound_id ||
-          prior[0].created_at.getTime()===prior[1]?.created_at.getTime()) return null
-    }
+    if (!await sameExchange(db,a,turns)) return null
     const counts=(await db.query(`select count(*)::int as hourly,count(*) filter(where applicant_id=$1)::int as personal
       from recruitment.turns where claimed>now()-interval '1 hour'`,[id])).rows[0]
-    if (counts.hourly>=60 || counts.personal>=5) return null
+    // Allow a single transactional confirmation after the five intake replies.
+    if (counts.hourly>=60 || counts.personal>=(booking?6:5)) return null
   }
   const updated=await db.query(`update recruitment.turns set claimed=clock_timestamp(),status='sending',reply=$3,reason=null
     where channel=$1 and inbound_id=$2 and status is null and resolved=false returning inbound_id`,[a.channel,t.inbound_id,text])
   if (!updated.rows.length) return conflict()
+  if (booking) {
+    const saved=await db.query(`update recruitment.applicants set stage='scheduled',slot_id=$2,updated_at=now()
+      where id=$1 and stage='new' and slot_id is null and owner_id is null returning id`,[id,booking.slot.id])
+    if (!saved.rows.length) return conflict()
+    await audit(db,null,a.name+' · Interview booked by explicit reply for '+new Date(booking.slot.start).toLocaleString('en-GB',{timeZone:'Indian/Mauritius'}),id)
+  }
   await audit(db,actor,a.name+' · Reply queued',id)
   return {actor,applicant:a,inbound:t.inbound_id,text}
 }
@@ -86,6 +130,11 @@ export async function settle(db:Client,claim:Claim,outbound:string|null) {
 }
 export async function deliver(id:string,request:Manual|Automatic) {
   if (process.env.VERCEL_ENV!=='production') throw new RecruitmentError('Sending is disabled on this deployment.',403)
+  if ('inbound' in request) {
+    const {inbound}=request
+    const messages=await transaction(db=>contextForReading(db,id,inbound),true)
+    if (messages) request={inbound,interpretation:{source:JSON.stringify(messages),reading:await understandRecruitment(messages)}}
+  }
   const claim=await transaction(db=>reserve(db,id,request))
   if (!claim) return
   // Commit the one-shot claim before the network request. Never retry an uncertain outcome.

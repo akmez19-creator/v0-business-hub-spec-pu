@@ -2,7 +2,11 @@ import 'server-only'
 import type { Client } from 'pg'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { RecruitmentError } from './validation'
+import { todayInMauritius } from '../business-date'
+import { bookable } from './contract'
 import { INTAKE_RECEIPTS, planRecruitmentReply } from './routing'
+import { conversation } from './conversation'
+import type { Reading } from './understand'
 import type { Applicant, Command, Desk, Role, Settings, Slot, Stage } from './contract'
 
 export type Actor = { id: string, name: string, role: Role }
@@ -40,7 +44,9 @@ export async function actorFor(db:Client, id:string, write=false):Promise<Actor>
   return {id:row.id,name:row.name || row.role,role:row.role}
 }
 export async function control(db:Client, lock=false):Promise<Control> {
-  const row = (await db.query('select * from recruitment.control where singleton'+(lock?' for update':''))).rows[0]
+  // Window ends belong to the diary. Keep this private map outside the editable AI settings.
+  const row = (await db.query(`select revision,settings-'interviewWindows' as settings,installed_at,last_scan,mode_since
+    from recruitment.control where singleton`+(lock?' for update':''))).rows[0]
   if (!row) throw new RecruitmentError('Recruitment is not set up yet.',503)
   return row
 }
@@ -50,10 +56,14 @@ export async function audit(db:Client, actor:Actor|null, action:string, id?:stri
     select revision,$1,$2,$3,$4 from change`,[actor?.id??null,actor?.name??'Recruitment',action,id??null])
 }
 export async function slots(db:Client):Promise<Slot[]> {
-  const rows = (await db.query(`select s.*,count(a.id)::int as booked from recruitment.slots s
+  const rows = (await db.query(`select s.*,count(a.id)::int as booked,
+    (select settings->'interviewWindows'->(s.id::text) from recruitment.control where singleton) as window_info
+    from recruitment.slots s
     left join recruitment.applicants a on a.slot_id=s.id and a.stage in ('scheduled','attended','missed','hired')
     group by s.id order by starts`)).rows
-  return rows.map(s=>({id:s.id,start:s.starts.toISOString(),capacity:s.capacity,booked:s.booked,paused:s.paused}))
+  return rows.map(s=>({id:s.id,start:s.starts.toISOString(),...(s.window_info?.end?{end:s.window_info.end}:{}),
+    ...(s.window_info?.end && s.window_info?.autoInvite===true?{autoInvite:true}:{}),
+    capacity:s.capacity,booked:s.booked,paused:s.paused}))
 }
 export async function byId(db:Client,id:string):Promise<RecordRow> {
   return (await db.query('select * from recruitment.applicants where id=$1',[id])).rows[0] ?? conflict('Application not found.')
@@ -61,7 +71,7 @@ export async function byId(db:Client,id:string):Promise<RecordRow> {
 export async function recentTurns(db:Client, id?:string):Promise<Map<string,Turn[]>> {
   // Check the whole application for an earlier receipt, even beyond the 12 visible turns.
   const rows=(await db.query(`select t.*, exists(select from recruitment.turns r where r.applicant_id=a.id
-    and r.status='sent' and r.reply=any($2::text[])) as acknowledged
+    and r.status='sent' and exists(select from unnest($2::text[]) receipt where starts_with(r.reply,receipt))) as acknowledged
     from recruitment.applicants a cross join lateral (
     select * from recruitment.turns where applicant_id=a.id order by received desc,inbound_id desc limit 12
   ) t where ($1::uuid is null or a.id=$1) order by t.received desc,t.inbound_id desc`,[id??null,INTAKE_RECEIPTS])).rows
@@ -72,7 +82,7 @@ export async function recentTurns(db:Client, id?:string):Promise<Map<string,Turn
   }
   return result
 }
-export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[]) {
+export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[], reading?:Reading|null) {
   const t=turns[0]
   const empty = {draft:null, reason:null, automatic:false, open:false}
   if (!t || t.resolved || closed(a.stage)) return empty
@@ -87,12 +97,12 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[])
     return {...empty,open:true,reason:'Review earlier recruitment messages before replying.'}
   }
   if (a.owner_id || settings.mode==='paused' || t.reason) return {...empty,open:true,reason:t.reason??'Waiting for a staff reply.'}
-  const slot = diary.find(s=>!s.paused && s.booked<s.capacity && Date.parse(s.start)>Date.now()+3600000)
-  const previous=turns[1]
-  const lastReply=previous?.status==='sent' && previous.outbound_id && !previous.restricted ? previous.reply : null
-  const result=planRecruitmentReply({text:t.body,settings,stage:a.stage,slot:a.stage==='shortlisted'?slot:null,
-    name:a.name, details:a.details, lastReply, acknowledged:t.acknowledged,
-    history:turns.filter(x=>!x.restricted).map(x=>x.body).reverse()})
+  const slot = diary.find(s=>bookable(s) && Date.parse(s.start)>Date.now()+3600000)
+  const window = diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)
+  const {pending,previous}=conversation(turns)
+  const result=planRecruitmentReply({text:pending.map(x=>x.body).join('\n'),settings,stage:a.stage,slot:a.stage==='shortlisted'?slot:null,
+    name:a.name, details:a.details, lastReply:previous?.reply, acknowledged:t.acknowledged,reading,window,
+    history:turns.filter(x=>!x.restricted && !x.reason && t.received.getTime()-x.received.getTime()<7*86400_000).map(x=>x.body).reverse()})
   return {...result,open:true,automatic:result.automatic && settings.mode==='automatic' && !t.reason && !result.reason}
 }
 export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
@@ -125,8 +135,25 @@ export async function change(db:Client, actor:Actor, cmd:Exclude<Command,{type:'
   if (cmd.type==='pause' || cmd.type==='settings') {
     const s=cmd.type==='pause'?{...c.settings,mode:'paused' as const}:cmd.settings
     if (s.invite&&!s.location && cmd.type!=='pause') throw new RecruitmentError('Add the interview location before enabling invitations.')
-    await db.query('update recruitment.control set settings=$1, mode_since=clock_timestamp() where singleton',[JSON.stringify(s)])
+    await db.query('update recruitment.control set settings=settings || $1::jsonb, mode_since=clock_timestamp() where singleton',[JSON.stringify(s)])
     return audit(db,actor,cmd.type==='pause'?'Paused recruitment replies':`Applications ${s.intake} · AI ${s.mode} · Rs ${s.rate} · ${s.adIds.length} ad IDs`)
+  }
+  if (cmd.type==='createWindow') {
+    if (cmd.autoInvite && !admin) return deny()
+    if (cmd.autoInvite && !c.settings.location.trim()) return conflict('Save the interview location in Controls before enabling automatic invitations.')
+    const start=new Date(cmd.start), end=new Date(cmd.end)
+    if (!(start.getTime()>Date.now() && end>start && todayInMauritius(start)===todayInMauritius(end)))
+      return conflict('Choose a future start and a later end on the same day in Mauritius.')
+    // The existing slots table requires a positive capacity. Its placeholder is
+    // ignored for windows. The slot and end time are saved in one transaction.
+    const added=await db.query('insert into recruitment.slots(starts,capacity) values($1,1) on conflict do nothing returning id',[start])
+    if (!added.rows[0]) return conflict('That interview time already exists.')
+    const id=added.rows[0].id
+    await db.query(`update recruitment.control set settings=jsonb_set(settings,'{interviewWindows}',
+      coalesce(settings->'interviewWindows','{}'::jsonb) || jsonb_build_object($1::text,$2::jsonb)) where singleton`,
+      [id,JSON.stringify({end:end.toISOString(),autoInvite:cmd.autoInvite===true})])
+    return audit(db,actor,'Opened interview window '+slotDate(cmd.start)+' to '+slotDate(cmd.end)+' · No limit'+
+      (cmd.autoInvite?' · Automatic invitations and booking on agreement':''),id)
   }
   if (cmd.type==='createSlot') {
     if (!(Date.parse(cmd.start)>Date.now())) return conflict('Choose a future interview time.')
@@ -139,9 +166,15 @@ export async function change(db:Client, actor:Actor, cmd:Exclude<Command,{type:'
       [cmd.name,cmd.details,cmd.business])).rows[0]
     return audit(db,actor,'Added '+cmd.name,a.id)
   }
+  if (cmd.type==='windowState') {
+    const slot=(await slots(db)).find(s=>s.id===cmd.id)
+    if (!slot?.end || Date.parse(slot.end)<=Date.now()) return conflict('Choose an interview window that has not ended.')
+    await db.query('update recruitment.slots set paused=$2 where id=$1',[cmd.id,cmd.paused])
+    return audit(db,actor,(cmd.paused?'Paused':'Reopened')+' interview window '+slotDate(slot.start),cmd.id)
+  }
   if (cmd.type==='slot') {
     const slot=(await slots(db)).find(s=>s.id===cmd.id)
-    if (!slot || Date.parse(slot.start)<=Date.now() || cmd.capacity<slot.booked) return conflict('Check the time and the number of reserved places.')
+    if (!slot || slot.end || Date.parse(slot.start)<=Date.now() || cmd.capacity<slot.booked) return conflict('Check the time and the number of reserved places.')
     await db.query('update recruitment.slots set capacity=$2,paused=$3 where id=$1',[cmd.id,cmd.capacity,cmd.paused])
     return audit(db,actor,slotDate(slot.start)+' · '+cmd.capacity+' places'+(cmd.paused?' · Paused':' · Open'),cmd.id)
   }
@@ -163,7 +196,7 @@ export async function change(db:Client, actor:Actor, cmd:Exclude<Command,{type:'
   if (cmd.type==='edit') return update('name=$2, details=$3',[cmd.name,cmd.details],'Updated application details')
   if (cmd.type==='book') {
     const slot=(await slots(db)).find(s=>s.id===cmd.slotId)
-    if (a.stage==='attended' || !slot || slot.paused || Date.parse(slot.start)<=Date.now() || slot.booked>=slot.capacity)
+    if (a.stage==='attended' || !slot || !bookable(slot))
       return conflict('Choose a future interview with a free place.')
     return update("stage='scheduled',slot_id=$2",[slot.id],'Interview booked for '+slotDate(slot.start))
   }
@@ -173,6 +206,7 @@ export async function change(db:Client, actor:Actor, cmd:Exclude<Command,{type:'
     if (s==='attended'||s==='missed') {
       const slot=(await slots(db)).find(x=>x.id===a.slot_id)
       if (a.stage!=='scheduled'||!slot||Date.parse(slot.start)>Date.now()) return conflict('Verify attendance only once the interview starts.')
+      if (s==='missed' && slot.end && Date.parse(slot.end)>Date.now()) return conflict('Wait until the interview window ends to mark a missed visit.')
     } else if (s==='hired') {
       if (a.stage!=='attended') return conflict('Check attendance before hiring.')
     } else if (s!=='declined' && s!=='withdrawn' && (!['waitlist','shortlisted'].includes(s) || !['new','waitlist','shortlisted','missed'].includes(a.stage))) {
