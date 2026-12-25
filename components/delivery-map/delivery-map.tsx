@@ -1,7 +1,7 @@
 'use client'
 // DeliveryMap v2.1 — No weather effects, no neon animations. Clean Mapbox-native route display.
 // Dusk lighting, styled DOM driver marker, GeoJSON pins.
-import { clientListRegions, type MapRegionOrder } from '@/lib/map-region-order'
+import { clientListRegions, clientPositions, orderedClients, type MapRegionOrder } from '@/lib/map-region-order'
 import { customerReplyUrl, deliveryMessage } from '@/lib/customer-brand'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import {
@@ -484,6 +484,7 @@ export function DeliveryMap({
   }, [cmsPopup, nwdPopup, cmsRegions.length])
 
   const safeRegionGroups = regionGroups ?? []
+  const drawerPositions = useMemo(() => clientPositions(clientListOrder), [clientListOrder])
   const drawerGroups = useMemo(() => clientListRegions(safeRegionGroups, clientListOrder), [safeRegionGroups, clientListOrder])
   const filtered = deliveries
   const allPins = safeRegionGroups.flatMap(g => [...g.routable, ...g.unreachable])
@@ -3700,7 +3701,7 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-sm font-black text-white tracking-[0.2em] uppercase text-glow" style={{ textShadow: '0 0 20px rgba(0,200,255,0.3)' }}>My Deliveries</h2>
-                  {clientListOrder && <span className="text-xs text-cyan-200/80">{clientListOrder.source === 'sheet' ? 'Regions in sheet order' : 'Regions in route order'}</span>}
+                  {clientListOrder && <span className="text-xs text-cyan-200/80">{clientListOrder.source === 'sheet' ? 'Customers in sheet order' : 'Customers in route order'}</span>}
                   <div className="flex items-center gap-4 mt-1.5">
                     <div className="flex items-center gap-1.5">
                       <div className="w-1.5 h-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.6)]" />
@@ -3741,11 +3742,401 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
                 const allGroupPins = [...group.routable, ...group.unreachable]
                 const pendingPins = allGroupPins.filter(d => !['delivered','nwd','cms'].includes(d.status))
                 const donePins = allGroupPins.filter(d => ['delivered','nwd','cms'].includes(d.status))
-                const filteredPending = pendingPins.filter(d => !searchQ || regionMatchesSearch || d.customerName.toLowerCase().includes(searchQ) || (d.locality || '').toLowerCase().includes(searchQ))
-                const filteredDone = donePins.filter(d => !searchQ || regionMatchesSearch || d.customerName.toLowerCase().includes(searchQ) || (d.locality || '').toLowerCase().includes(searchQ))
+                const matchesSearch = (d: DeliveryPin) => !searchQ || regionMatchesSearch || d.customerName.toLowerCase().includes(searchQ) || (d.locality || '').toLowerCase().includes(searchQ)
+                const filteredDone = donePins.filter(matchesSearch)
                 const pendingRoutable = group.routable.filter(p => !['delivered','nwd','cms'].includes(p.status))
                 const pendingUnreachable = group.unreachable.filter(p => !['delivered','nwd','cms'].includes(p.status))
+                const positioned = (isExpanded || searchQ) && drawerPositions
+                  && allGroupPins.some(pin => drawerPositions.has(pin.id) || pin.itemIds.some(id => drawerPositions.has(id)))
+                  ? orderedClients(allGroupPins.filter(matchesSearch), drawerPositions) : null
 
+                // Both the sheet and the grouped overview use the original action cards.
+                const renderGps = (d: DeliveryPin) => {
+                  const initials = d.customerName.split(' ').map((w: string) => w[0]).join('').slice(0, 2).toUpperCase()
+                  const hue = d.customerName.split('').reduce((a: number, c: string) => a + c.charCodeAt(0), 0) % 360
+                  const isExpandedCard = expandedRegions.has(`card-${d.id}`)
+                  return (
+                  <div key={d.id} className="client-card client-card-gps overflow-hidden">
+                    {/* ── Main Row: Avatar + Full name/product + chevron ── */}
+                    <button onClick={() => setExpandedRegions(prev => { const next = new Set(prev); const key = `card-${d.id}`; next.has(key) ? next.delete(key) : next.add(key); return next })}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 text-left">
+                      <div className="relative shrink-0">
+                        <div className="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg"
+                          style={{ background: `linear-gradient(135deg, hsl(${hue}, 50%, 25%) 0%, hsl(${hue}, 40%, 15%) 100%)`, border: `1px solid hsl(${hue}, 50%, 35%, 0.3)` }}>
+                          <span className="text-sm font-bold text-white/80 font-mono">{initials}</span>
+                        </div>
+                        <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-[#0a1929]"
+                          style={{ backgroundColor: STATUS_COLORS[d.status]?.dot || '#6b7280' }} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[14px] font-semibold text-white/90">{d.customerName}{d.isModified && <span className="ml-1.5 text-[8px] font-bold px-1 py-0.5 rounded bg-purple-500/20 text-purple-400 border border-purple-400/20">MOD</span>}</span>
+                          {d.riderPriority === 'priority' && <span className="flex items-center gap-0.5 text-red-400"><Star className="w-3.5 h-3.5 fill-red-400" /></span>}
+                          {d.riderPriority === 'later' && <span className="flex items-center gap-0.5 text-amber-400"><Clock3 className="w-3.5 h-3.5" /></span>}
+                          {d.riderRemarks && <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-400/15 truncate max-w-[80px]">{d.riderRemarks}</span>}
+                          {d.locationFlagged && <span className="shrink-0 px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 text-[9px] font-black font-mono animate-pulse">FLAG</span>}
+                          {d.pendingModificationId && <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-purple-500/20 text-purple-400 border border-purple-400/20 animate-pulse">REVIEW</span>}
+                          {isReturnOrder(d) && (d.amount || 0) <= 0 ? (
+                            <span className={`ml-auto text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${d.salesType === 'exchange' ? 'bg-violet-500/20 text-violet-400' : d.salesType === 'trade_in' ? 'bg-blue-500/20 text-blue-400' : 'bg-red-500/20 text-red-400'}`}>{getReturnLabel(d.salesType!)}</span>
+                          ) : (
+                            <span className="ml-auto text-[13px] text-cyan-400/60 font-mono font-bold shrink-0">Rs {d.amount.toLocaleString()}</span>
+                          )}
+                        </div>
+                        {d.items?.length ? d.items.map((it, i) => (
+                          <p key={i} className="text-[12px] text-white/30 font-mono leading-snug">{it.qty} x {it.name}{isReturnOrder(d) && (d.amount || 0) <= 0 ? '' : ` · Rs ${it.amount.toLocaleString()}`}</p>
+                        )) : <p className="text-[12px] text-white/30 font-mono leading-snug">{d.products}</p>}
+                      </div>
+                      <ChevronDown className={cn('w-4 h-4 text-white/15 shrink-0 transition-transform duration-200', isExpandedCard && 'rotate-180')} />
+                    </button>
+                    {/* ── Expanded: Contact + Status actions ── */}
+                    {isExpandedCard && (
+                      <div className="px-3 pb-3 pt-2 border-t border-white/[0.03] space-y-2">
+                        {/* Contact row */}
+                        <div className="flex items-center gap-2">
+                          <button onClick={() => {
+                            setSelectedPin(d); setShowClientList(false); setClientSearch(''); setExpandedRegions(new Set());
+                            const override = REGION_OVERRIDES[d.locality]
+                            const flyLng = override ? override.lng : d.lng
+                            const flyLat = override ? override.lat : d.lat
+                            mapRef.current?.flyTo({ center: [flyLng, flyLat], zoom: 16, pitch: mapRef.current?.getPitch() || 0, duration: 1400, essential: true })
+                          }}
+                            className="action-pill h-9 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[11px] text-cyan-400 font-mono font-bold">
+                            <Navigation className="w-3.5 h-3.5" />Fly to
+                          </button>
+                          {/* Pin on Map - only for CMS and NWD, not delivered */}
+                          {d.status !== 'delivered' && (
+                            <button onClick={() => startPlacingPin(d)}
+                              className="action-pill h-9 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[11px] text-cyan-400 font-mono font-bold">
+                              <Crosshair className="w-3.5 h-3.5" />Pin on Map
+                            </button>
+                          )}
+                          {/* Note button for adding remarks */}
+                          <button onClick={() => setRemarkPopup({ pin: d })}
+                            className={cn("action-pill h-9 px-3 gap-1.5 border text-[11px] font-mono",
+                              d.contact2
+                                ? "bg-violet-500/12 border-violet-400/15 text-violet-400 font-bold"
+                                : "bg-white/5 border-white/10 text-white/40 hover:text-white/60 hover:bg-white/8")}>
+                            <MessageSquareMore className="w-3.5 h-3.5" />
+                            {d.contact2 ? '+Contact' : 'Note'}
+                          </button>
+                          <div className="flex-1" />
+                          {d.contact1 && (
+                            <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
+                              <a href={`tel:${formatPhone(d.contact1)}`} onClick={() => markContacted(d.id, 'call')}
+                                className={cn("action-pill w-9 h-9 border", contactedMap[d.id]?.call ? "bg-amber-500/8 border-amber-400/10" : "bg-emerald-500/8 border-emerald-400/10")}>
+                                <Phone className={cn("w-4 h-4", contactedMap[d.id]?.call ? "text-amber-400" : "text-emerald-400")} />
+                              </a>
+
+                              {!isRegionBatchExported(group.region) && (
+                              <button onClick={() => sendMapMessage(d, 'sms', 'onway')} disabled={sendingMsg === d.id}
+                                className={cn("action-pill w-9 h-9 border", contactedMap[d.id]?.sms ? "bg-amber-500/8 border-amber-400/10" : "bg-blue-500/8 border-blue-400/10")}>
+                                {sendingMsg === d.id ? <div className="w-3.5 h-3.5 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" /> :
+                                <Mail className={cn("w-4 h-4", contactedMap[d.id]?.sms ? "text-amber-400" : "text-blue-400")} />}
+                              </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        {/* Status row - show different UI if pending review */}
+                        {d.pendingModificationId ? (
+                          <div className="flex flex-col gap-2">
+                            <div className="flex items-center gap-2 p-2 rounded-lg bg-purple-500/10 border border-purple-400/20">
+                              <div className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
+                              <span className="text-xs text-purple-400 font-medium">Awaiting Admin Approval</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => handleCancelPendingModification(d)}
+                                disabled={cancellingModificationId === d.id}
+                                className="status-chip bg-orange-500/12 text-orange-400 border-orange-400/12 text-xs px-3.5 py-2 gap-1 disabled:opacity-30 flex-1">
+                                {cancellingModificationId === d.id ? (
+                                  <div className="w-3.5 h-3.5 border-2 border-orange-400/30 border-t-orange-400 rounded-full animate-spin" />
+                                ) : (
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                )}
+                                Undo CMS & Restore Original
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button onClick={() => handleMapDelivered(d)} disabled={updatingPinId === d.id}
+                              className={cn("status-chip disabled:opacity-30 text-xs px-3.5 py-2 gap-1.5",
+                                isReturnOrder(d) ? "bg-violet-500/12 text-violet-400 border-violet-400/12" : "bg-emerald-500/12 text-emerald-400 border-emerald-400/12")}>
+                              <Check className="w-4 h-4" />{isReturnOrder(d) ? 'Collected' : 'Done'}
+                            </button>
+                            <button onClick={() => setCmsPopup({ pin: d })} disabled={updatingPinId === d.id}
+                              className="status-chip bg-amber-500/12 text-amber-400 border-amber-400/12 disabled:opacity-30 text-xs px-3.5 py-2">
+                              CMS
+                            </button>
+                            <button onClick={() => setNwdPopup({ pin: d })} disabled={updatingPinId === d.id}
+                              className="status-chip bg-red-500/12 text-red-400 border-red-400/12 disabled:opacity-30 text-xs px-3.5 py-2">
+                              NWD
+                            </button>
+                            <button onClick={() => setModifyTarget(d)}
+                              className="status-chip bg-purple-500/12 text-purple-400 border-purple-400/12 text-xs px-3.5 py-2 gap-1">
+                              <Package className="w-3.5 h-3.5" />Mod
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  )
+                }
+                const renderNeedLocation = (d: DeliveryPin) => {
+                  const initials = d.customerName.split(' ').map((w: string) => w[0]).join('').slice(0, 2).toUpperCase()
+                  const hue = d.customerName.split('').reduce((a: number, c: string) => a + c.charCodeAt(0), 0) % 360
+                  const isExpandedCard = expandedRegions.has(`card-${d.id}`)
+                  return (
+                  <div key={d.id} className="client-card client-card-need overflow-hidden">
+                    {/* ── Main Row: Avatar + Full name/product + chevron ── */}
+                    <button onClick={() => setExpandedRegions(prev => { const next = new Set(prev); const key = `card-${d.id}`; next.has(key) ? next.delete(key) : next.add(key); return next })}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 text-left">
+                      <div className="relative shrink-0">
+                        <div className="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg"
+                          style={{ background: `linear-gradient(135deg, hsl(${hue}, 35%, 22%) 0%, hsl(${hue}, 25%, 12%) 100%)`, border: `1px solid hsl(${hue}, 35%, 30%, 0.25)` }}>
+                          <span className="text-sm font-bold text-white/60 font-mono">{initials}</span>
+                        </div>
+                        <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-[#0a1929] bg-orange-400/60" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[14px] font-semibold text-white/75">{d.customerName}{d.isModified && <span className="ml-1.5 text-[8px] font-bold px-1 py-0.5 rounded bg-purple-500/20 text-purple-400 border border-purple-400/20">MOD</span>}</span>
+                          {d.riderPriority === 'priority' && <span className="flex items-center gap-0.5 text-red-400"><Star className="w-3.5 h-3.5 fill-red-400" /></span>}
+                          {d.riderPriority === 'later' && <span className="flex items-center gap-0.5 text-amber-400"><Clock3 className="w-3.5 h-3.5" /></span>}
+                          {d.riderRemarks && <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-400/15 truncate max-w-[80px]">{d.riderRemarks}</span>}
+                          {isReturnOrder(d) && (d.amount || 0) <= 0 ? (
+                            <span className={`ml-auto text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${d.salesType === 'exchange' ? 'bg-violet-500/20 text-violet-400' : d.salesType === 'trade_in' ? 'bg-blue-500/20 text-blue-400' : 'bg-red-500/20 text-red-400'}`}>{getReturnLabel(d.salesType!)}</span>
+                          ) : (
+                            <span className="ml-auto text-[13px] text-cyan-400/50 font-mono font-bold shrink-0">Rs {d.amount.toLocaleString()}</span>
+                          )}
+                        </div>
+                        {d.items?.length ? d.items.map((it, i) => (
+                          <p key={i} className="text-[12px] text-white/20 font-mono leading-snug">{it.qty} x {it.name}{isReturnOrder(d) && (d.amount || 0) <= 0 ? '' : ` · Rs ${it.amount.toLocaleString()}`}</p>
+                        )) : <p className="text-[12px] text-white/20 font-mono leading-snug">{d.products}</p>}
+                      </div>
+                      <ChevronDown className={cn('w-4 h-4 text-white/15 shrink-0 transition-transform duration-200', isExpandedCard && 'rotate-180')} />
+                    </button>
+                    {/* ── Expanded: Paste link + Status actions ── */}
+                    {isExpandedCard && (
+                      <div className="px-3 pb-3 pt-2 border-t border-white/[0.03] space-y-2">
+                        {/* Contact + Pin + Remark row */}
+                        <div className="flex items-center gap-2">
+                          {d.status !== 'delivered' && (
+                            <button onClick={() => startPlacingPin(d)}
+                              className="action-pill h-9 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[11px] text-cyan-400 font-mono font-bold">
+                              <Crosshair className="w-3.5 h-3.5" />Pin on Map
+                            </button>
+                          )}
+                          {d.riderRemarks ? (
+                            <button onClick={() => setRemarkPopup({ pin: d })}
+                              className="action-pill h-9 px-3 gap-1.5 bg-gradient-to-r from-violet-500/15 to-fuchsia-500/15 border border-violet-400/20 text-[11px] font-medium max-w-[140px]">
+                              <MapPin className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
+                              <span className="truncate text-violet-300">{d.riderRemarks}</span>
+                            </button>
+                          ) : d.riderPriority ? (
+                            <button onClick={() => setRemarkPopup({ pin: d })}
+                              className={cn("flex items-center gap-1 text-[11px] font-semibold px-1",
+                                d.riderPriority === 'priority' ? "text-red-400" : "text-amber-400")}>
+                              {d.riderPriority === 'priority' ? <Star className="w-3.5 h-3.5 fill-red-400" /> : <Clock3 className="w-3.5 h-3.5" />}
+                              {d.riderPriority === 'priority' ? 'Priority' : 'Later'}
+                            </button>
+                          ) : (
+                            <button onClick={() => setRemarkPopup({ pin: d })}
+                              className={cn("action-pill h-9 px-3 gap-1.5 border text-[11px] font-mono",
+                                d.contact2
+                                  ? "bg-violet-500/12 border-violet-400/15 text-violet-400 font-bold"
+                                  : "bg-white/5 border-white/10 text-white/40 hover:text-white/60 hover:bg-white/8")}>
+                              <MessageSquareMore className="w-3.5 h-3.5" />
+                              {d.contact2 ? '+Contact' : 'Note'}
+                            </button>
+                          )}
+                          <div className="flex-1" />
+                          {d.contact1 && (
+                            <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
+                              <a href={`tel:${formatPhone(d.contact1)}`} onClick={() => markContacted(d.id, 'call')}
+                                className={cn("action-pill w-9 h-9 border", contactedMap[d.id]?.call ? "bg-amber-500/8 border-amber-400/10" : "bg-emerald-500/8 border-emerald-400/10")}>
+                                <Phone className={cn("w-4 h-4", contactedMap[d.id]?.call ? "text-amber-400" : "text-emerald-400")} />
+                              </a>
+
+                              {!isRegionBatchExported(group.region) && (
+                              <button onClick={() => sendMapMessage(d, 'sms', 'location')} disabled={sendingMsg === d.id}
+                                className={cn("action-pill w-9 h-9 border", contactedMap[d.id]?.sms ? "bg-amber-500/8 border-amber-400/10" : "bg-blue-500/8 border-blue-400/10")}>
+                                {sendingMsg === d.id ? <div className="w-3.5 h-3.5 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" /> :
+                                <Mail className={cn("w-4 h-4", contactedMap[d.id]?.sms ? "text-amber-400" : "text-blue-400")} />}
+                              </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        {/* Paste link row */}
+                        <div className="flex items-center gap-2">
+                          {locationLinkInput === d.id ? (
+                            <>
+                              <input type="text" value={locationLinkValue} onChange={e => setLocationLinkValue(e.target.value)}
+                                placeholder="Paste Google Maps link..."
+                                className="flex-1 h-9 px-3 rounded-lg bg-cyan-500/5 border border-cyan-400/15 text-[12px] text-white placeholder:text-white/20 outline-none focus:border-cyan-400/30 font-mono"
+                                autoFocus onKeyDown={e => { if (e.key === 'Enter' && locationLinkValue) handlePasteLocationLink(d, locationLinkValue) }}
+                              />
+                              <button onClick={() => handlePasteLocationLink(d, locationLinkValue)} disabled={!locationLinkValue || updatingPinId === d.id}
+                                className="action-pill w-9 h-9 bg-cyan-500/15 border border-cyan-400/15 disabled:opacity-20">
+                                {updatingPinId === d.id ? <div className="w-3.5 h-3.5 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin" /> : <Check className="w-4 h-4 text-cyan-400" />}
+                              </button>
+                              <button onClick={() => { setLocationLinkInput(null); setLocationLinkValue('') }}
+                                className="action-pill w-9 h-9 bg-white/5 border border-white/5">
+                                <X className="w-4 h-4 text-white/30" />
+                              </button>
+                            </>
+                          ) : (
+                            <button onClick={() => { setLocationLinkInput(d.id); setLocationLinkValue('') }}
+                              className="action-pill h-9 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[11px] text-cyan-400/70 font-mono">
+                              <Link2 className="w-3.5 h-3.5" />Paste Maps Link
+                            </button>
+                          )}
+                        </div>
+                        {/* Status actions row - show different UI if pending review */}
+                        {d.pendingModificationId ? (
+                          <div className="flex flex-col gap-2">
+                            <div className="flex items-center gap-2 p-2 rounded-lg bg-purple-500/10 border border-purple-400/20">
+                              <div className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
+                              <span className="text-xs text-purple-400 font-medium">Awaiting Admin Approval</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => handleCancelPendingModification(d)}
+                                disabled={cancellingModificationId === d.id}
+                                className="status-chip bg-orange-500/12 text-orange-400 border-orange-400/12 text-xs px-3.5 py-2 gap-1 disabled:opacity-30 flex-1">
+                                {cancellingModificationId === d.id ? (
+                                  <div className="w-3.5 h-3.5 border-2 border-orange-400/30 border-t-orange-400 rounded-full animate-spin" />
+                                ) : (
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                )}
+                                Undo CMS & Restore Original
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            {d.contact1 && !isRegionBatchExported(group.region) && (
+                              <button onClick={() => sendMapMessage(d, 'sms', 'location')} disabled={sendingMsg === d.id}
+                                className={cn("action-pill h-10 px-4 gap-2 border text-xs font-mono", contactedMap[d.id]?.sms ? "bg-amber-500/8 border-amber-400/10 text-amber-400" : "bg-blue-500/8 border-blue-400/10 text-blue-400")}>
+                                {sendingMsg === d.id ? <div className="w-4 h-4 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" /> :
+                                <><Mail className="w-4 h-4" />SMS</>}
+                              </button>
+                            )}
+                            <div className="flex-1" />
+                            <button onClick={() => handleMapDelivered(d)} disabled={updatingPinId === d.id}
+                              className={cn("status-chip disabled:opacity-30 text-xs px-3.5 py-2 gap-1.5",
+                                isReturnOrder(d) ? "bg-violet-500/12 text-violet-400 border-violet-400/12" : "bg-emerald-500/12 text-emerald-400 border-emerald-400/12")}>
+                              <Check className="w-4 h-4" />{isReturnOrder(d) ? 'Collected' : 'Done'}
+                            </button>
+                            <button onClick={() => setCmsPopup({ pin: d })} disabled={updatingPinId === d.id}
+                              className="status-chip bg-amber-500/12 text-amber-400 border-amber-400/12 disabled:opacity-30 text-xs px-3.5 py-2">
+                              CMS
+                            </button>
+                            <button onClick={() => setNwdPopup({ pin: d })} disabled={updatingPinId === d.id}
+                              className="status-chip bg-red-500/12 text-red-400 border-red-400/12 disabled:opacity-30 text-xs px-3.5 py-2">
+                              NWD
+                            </button>
+                            <button onClick={() => setModifyTarget(d)}
+                              className="status-chip bg-purple-500/12 text-purple-400 border-purple-400/12 text-xs px-3.5 py-2 gap-1">
+                              <Package className="w-3.5 h-3.5" />Mod
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  )
+                }
+                const renderDone = (d: DeliveryPin) => {
+                  const initials = d.customerName.split(' ').map((w: string) => w[0]).join('').slice(0, 2).toUpperCase()
+                  const hue = d.customerName.split('').reduce((a: number, c: string) => a + c.charCodeAt(0), 0) % 360
+                  const isExpDoneCard = expandedClientId === `done-${d.id}`
+                  return (
+                  <div key={d.id} className="rounded-lg opacity-50 hover:opacity-70 transition-opacity overflow-hidden">
+                    <button
+                      onClick={() => setExpandedClientId(isExpDoneCard ? null : `done-${d.id}`)}
+                      className="w-full flex items-center gap-3 px-3 py-2 text-left"
+                    >
+                      <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                        style={{ background: `linear-gradient(135deg, hsl(${hue}, 30%, 18%) 0%, hsl(${hue}, 20%, 10%) 100%)` }}>
+                        <span className="text-[11px] font-bold text-white/40 font-mono">{initials}</span>
+                      </div>
+                      <span className="text-sm text-white/50 truncate flex-1">{d.customerName}</span>
+                      <span className={cn('text-[11px] font-bold uppercase px-2.5 py-1 rounded-full font-mono',
+                        d.status === 'delivered' ? 'bg-emerald-500/10 text-emerald-400/40' :
+                        d.status === 'cms' ? 'bg-amber-500/10 text-amber-400/40' :
+                        'bg-red-500/10 text-red-400/40'
+                      )}>{d.status}</span>
+                    </button>
+                    {/* Expanded actions - CMS/NWD always, Delivered only within 5 min */}
+                    {isExpDoneCard && (d.status !== 'delivered' || canChangeDeliveredStatus(d)) && (
+                      <div className="px-3 pb-2.5 pt-1 space-y-2 border-t border-white/[0.03]">
+                        {/* Countdown timer for delivered orders */}
+                        {d.status === 'delivered' && d.deliveredAt && (
+                          <CountdownTimer deliveredAt={d.deliveredAt} />
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {/* Pin button - not for delivered */}
+                          {d.status !== 'delivered' && (
+                            <button onClick={() => startPlacingPin(d)}
+                              className="action-pill h-8 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[10px] text-cyan-400 font-mono font-bold">
+                              <Crosshair className="w-3.5 h-3.5" />Pin
+                            </button>
+                          )}
+                          <button onClick={() => {
+                            setSelectedPin(d); setShowClientList(false)
+                            const override = REGION_OVERRIDES[d.locality]
+                            mapRef.current?.flyTo({ center: [override?.lng ?? d.lng, override?.lat ?? d.lat], zoom: 16, pitch: mapRef.current?.getPitch() || 0, duration: 1400, essential: true })
+                          }}
+                            className="action-pill h-8 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[10px] text-cyan-400 font-mono font-bold">
+                            <Navigation className="w-3.5 h-3.5" />Fly
+                          </button>
+                          <button
+                            onClick={async () => {
+                              setUpdatingPinId(d.id)
+                              await updateDeliveryStatusBulk(d.itemIds, 'assigned')
+                              setUpdatingPinId(null)
+                              setExpandedClientId(null)
+                              router.refresh()
+                            }}
+                            disabled={updatingPinId === d.id}
+                            className="action-pill h-8 px-3 gap-1.5 bg-blue-500/8 border border-blue-400/10 text-[10px] text-blue-400 font-mono font-bold disabled:opacity-50">
+                            {updatingPinId === d.id ? <div className="w-3 h-3 border border-blue-400 border-t-transparent rounded-full animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                            Reset
+                          </button>
+                          {/* CMS/NWD buttons for delivered within 30 min */}
+                          {d.status === 'delivered' && (
+                            <>
+                              <button
+                                onClick={() => setCmsPopup({ pin: d })}
+                                disabled={updatingPinId === d.id}
+                                className="action-pill h-8 px-3 gap-1.5 bg-amber-500/8 border border-amber-400/10 text-[10px] text-amber-400 font-mono font-bold disabled:opacity-50">
+                                <AlertTriangle className="w-3.5 h-3.5" />CMS
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  setUpdatingPinId(d.id)
+                                  await updateDeliveryStatusBulk(d.itemIds, 'nwd')
+                                  setUpdatingPinId(null)
+                                  setExpandedClientId(null)
+                                  router.refresh()
+                                }}
+                                disabled={updatingPinId === d.id}
+                                className="action-pill h-8 px-3 gap-1.5 bg-red-500/8 border border-red-400/10 text-[10px] text-red-400 font-mono font-bold disabled:opacity-50">
+                                {updatingPinId === d.id ? <div className="w-3 h-3 border border-red-400 border-t-transparent rounded-full animate-spin" /> : <XCircle className="w-3.5 h-3.5" />}
+                                NWD
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  )
+                }
 
                 return (
                   <div key={group.region} className="mb-2">
@@ -3766,7 +4157,7 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
                         <div className="flex-1 min-w-0 text-left">
                           <p className="text-base font-bold text-white/90 truncate">{group.region}</p>
                           <div className="flex items-center gap-2 mt-0.5">
-                            
+
                             <div className="flex items-center gap-1.5">
                               {pendingRoutable.length > 0 && (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/10 text-[11px] text-emerald-400/70 font-mono font-bold">
@@ -3816,429 +4207,68 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
                     {(isExpanded || searchQ) && (
                       <div className="mt-1 ml-2 pl-3 border-l border-cyan-400/[0.06] space-y-1.5 pb-2">
 
-                        {/* ── GPS / HAVE LOCATION ── */}
-                        {pendingRoutable.length > 0 && (
-                          <>
-                            <button onClick={() => setExpandedRegions(prev => { const next = new Set(prev); const key = `gps-${group.region}`; next.has(key) ? next.delete(key) : next.add(key); return next })}
-                              className="flex items-center gap-2 py-1.5 px-1 w-full text-left">
-                              <div className="w-5 h-[2px] rounded-full bg-gradient-to-r from-emerald-400/60 to-transparent" />
-                              <span className="text-xs font-bold text-emerald-400/50 uppercase tracking-[0.15em] font-mono">GPS ({pendingRoutable.length})</span>
-                              <ChevronDown className={cn('w-3.5 h-3.5 text-emerald-400/30 ml-auto transition-transform duration-200', expandedRegions.has(`gps-${group.region}`) && 'rotate-180')} />
-                            </button>
-                            {expandedRegions.has(`gps-${group.region}`) && pendingRoutable.filter(d => !searchQ || regionMatchesSearch || d.customerName.toLowerCase().includes(searchQ) || (d.locality || '').toLowerCase().includes(searchQ)).map(d => {
-                              const initials = d.customerName.split(' ').map((w: string) => w[0]).join('').slice(0, 2).toUpperCase()
-                              const hue = d.customerName.split('').reduce((a: number, c: string) => a + c.charCodeAt(0), 0) % 360
-                              const isExpandedCard = expandedRegions.has(`card-${d.id}`)
-                              return (
-                              <div key={d.id} className="client-card client-card-gps overflow-hidden">
-                                {/* ── Main Row: Avatar + Full name/product + chevron ── */}
-                                <button onClick={() => setExpandedRegions(prev => { const next = new Set(prev); const key = `card-${d.id}`; next.has(key) ? next.delete(key) : next.add(key); return next })}
-                                  className="w-full flex items-center gap-3 px-3 py-2.5 text-left">
-                                  <div className="relative shrink-0">
-                                    <div className="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg"
-                                      style={{ background: `linear-gradient(135deg, hsl(${hue}, 50%, 25%) 0%, hsl(${hue}, 40%, 15%) 100%)`, border: `1px solid hsl(${hue}, 50%, 35%, 0.3)` }}>
-                                      <span className="text-sm font-bold text-white/80 font-mono">{initials}</span>
-                                    </div>
-                                    <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-[#0a1929]"
-                                      style={{ backgroundColor: STATUS_COLORS[d.status]?.dot || '#6b7280' }} />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="text-[14px] font-semibold text-white/90">{d.customerName}{d.isModified && <span className="ml-1.5 text-[8px] font-bold px-1 py-0.5 rounded bg-purple-500/20 text-purple-400 border border-purple-400/20">MOD</span>}</span>
-                                      {d.riderPriority === 'priority' && <span className="flex items-center gap-0.5 text-red-400"><Star className="w-3.5 h-3.5 fill-red-400" /></span>}
-                                      {d.riderPriority === 'later' && <span className="flex items-center gap-0.5 text-amber-400"><Clock3 className="w-3.5 h-3.5" /></span>}
-                                      {d.riderRemarks && <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-400/15 truncate max-w-[80px]">{d.riderRemarks}</span>}
-                                      {d.locationFlagged && <span className="shrink-0 px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 text-[9px] font-black font-mono animate-pulse">FLAG</span>}
-                                      {d.pendingModificationId && <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-purple-500/20 text-purple-400 border border-purple-400/20 animate-pulse">REVIEW</span>}
-                                      {isReturnOrder(d) && (d.amount || 0) <= 0 ? (
-                                        <span className={`ml-auto text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${d.salesType === 'exchange' ? 'bg-violet-500/20 text-violet-400' : d.salesType === 'trade_in' ? 'bg-blue-500/20 text-blue-400' : 'bg-red-500/20 text-red-400'}`}>{getReturnLabel(d.salesType!)}</span>
-                                      ) : (
-                                        <span className="ml-auto text-[13px] text-cyan-400/60 font-mono font-bold shrink-0">Rs {d.amount.toLocaleString()}</span>
-                                      )}
-                                    </div>
-                                    {d.items?.length ? d.items.map((it, i) => (
-                                      <p key={i} className="text-[12px] text-white/30 font-mono leading-snug">{it.qty} x {it.name}{isReturnOrder(d) && (d.amount || 0) <= 0 ? '' : ` · Rs ${it.amount.toLocaleString()}`}</p>
-                                    )) : <p className="text-[12px] text-white/30 font-mono leading-snug">{d.products}</p>}
-                                  </div>
-                                  <ChevronDown className={cn('w-4 h-4 text-white/15 shrink-0 transition-transform duration-200', isExpandedCard && 'rotate-180')} />
-                                </button>
-                                {/* ── Expanded: Contact + Status actions ── */}
-                                {isExpandedCard && (
-                                  <div className="px-3 pb-3 pt-2 border-t border-white/[0.03] space-y-2">
-                                    {/* Contact row */}
-                                    <div className="flex items-center gap-2">
-                                      <button onClick={() => { 
-                                        setSelectedPin(d); setShowClientList(false); setClientSearch(''); setExpandedRegions(new Set()); 
-                                        const override = REGION_OVERRIDES[d.locality]
-                                        const flyLng = override ? override.lng : d.lng
-                                        const flyLat = override ? override.lat : d.lat
-                                        mapRef.current?.flyTo({ center: [flyLng, flyLat], zoom: 16, pitch: mapRef.current?.getPitch() || 0, duration: 1400, essential: true }) 
-                                      }}
-                                        className="action-pill h-9 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[11px] text-cyan-400 font-mono font-bold">
-                                        <Navigation className="w-3.5 h-3.5" />Fly to
-                                      </button>
-                                      {/* Pin on Map - only for CMS and NWD, not delivered */}
-                                      {d.status !== 'delivered' && (
-                                        <button onClick={() => startPlacingPin(d)}
-                                          className="action-pill h-9 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[11px] text-cyan-400 font-mono font-bold">
-                                          <Crosshair className="w-3.5 h-3.5" />Pin on Map
-                                        </button>
-                                      )}
-                                      {/* Note button for adding remarks */}
-                                      <button onClick={() => setRemarkPopup({ pin: d })}
-                                        className={cn("action-pill h-9 px-3 gap-1.5 border text-[11px] font-mono",
-                                          d.contact2 
-                                            ? "bg-violet-500/12 border-violet-400/15 text-violet-400 font-bold" 
-                                            : "bg-white/5 border-white/10 text-white/40 hover:text-white/60 hover:bg-white/8")}>
-                                        <MessageSquareMore className="w-3.5 h-3.5" />
-                                        {d.contact2 ? '+Contact' : 'Note'}
-                                      </button>
-                                      <div className="flex-1" />
-                                      {d.contact1 && (
-                                        <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
-                                          <a href={`tel:${formatPhone(d.contact1)}`} onClick={() => markContacted(d.id, 'call')}
-                                            className={cn("action-pill w-9 h-9 border", contactedMap[d.id]?.call ? "bg-amber-500/8 border-amber-400/10" : "bg-emerald-500/8 border-emerald-400/10")}>
-                                            <Phone className={cn("w-4 h-4", contactedMap[d.id]?.call ? "text-amber-400" : "text-emerald-400")} />
-                                          </a>
-                                          
-                                          {!isRegionBatchExported(group.region) && (
-                                          <button onClick={() => sendMapMessage(d, 'sms', 'onway')} disabled={sendingMsg === d.id}
-                                            className={cn("action-pill w-9 h-9 border", contactedMap[d.id]?.sms ? "bg-amber-500/8 border-amber-400/10" : "bg-blue-500/8 border-blue-400/10")}>
-                                            {sendingMsg === d.id ? <div className="w-3.5 h-3.5 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" /> :
-                                            <Mail className={cn("w-4 h-4", contactedMap[d.id]?.sms ? "text-amber-400" : "text-blue-400")} />}
-                                          </button>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                    {/* Status row - show different UI if pending review */}
-                                    {d.pendingModificationId ? (
-                                      <div className="flex flex-col gap-2">
-                                        <div className="flex items-center gap-2 p-2 rounded-lg bg-purple-500/10 border border-purple-400/20">
-                                          <div className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
-                                          <span className="text-xs text-purple-400 font-medium">Awaiting Admin Approval</span>
-                                        </div>
-                                        <div className="flex items-center gap-2">
-                                          <button 
-                                            onClick={() => handleCancelPendingModification(d)}
-                                            disabled={cancellingModificationId === d.id}
-                                            className="status-chip bg-orange-500/12 text-orange-400 border-orange-400/12 text-xs px-3.5 py-2 gap-1 disabled:opacity-30 flex-1">
-                                            {cancellingModificationId === d.id ? (
-                                              <div className="w-3.5 h-3.5 border-2 border-orange-400/30 border-t-orange-400 rounded-full animate-spin" />
-                                            ) : (
-                                              <RotateCcw className="w-3.5 h-3.5" />
-                                            )}
-                                            Undo CMS & Restore Original
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <div className="flex items-center gap-2 flex-wrap">
-                                        <button onClick={() => handleMapDelivered(d)} disabled={updatingPinId === d.id}
-                                          className={cn("status-chip disabled:opacity-30 text-xs px-3.5 py-2 gap-1.5",
-                                            isReturnOrder(d) ? "bg-violet-500/12 text-violet-400 border-violet-400/12" : "bg-emerald-500/12 text-emerald-400 border-emerald-400/12")}>
-                                          <Check className="w-4 h-4" />{isReturnOrder(d) ? 'Collected' : 'Done'}
-                                        </button>
-                                        <button onClick={() => setCmsPopup({ pin: d })} disabled={updatingPinId === d.id}
-                                          className="status-chip bg-amber-500/12 text-amber-400 border-amber-400/12 disabled:opacity-30 text-xs px-3.5 py-2">
-                                          CMS
-                                        </button>
-                                        <button onClick={() => setNwdPopup({ pin: d })} disabled={updatingPinId === d.id}
-                                          className="status-chip bg-red-500/12 text-red-400 border-red-400/12 disabled:opacity-30 text-xs px-3.5 py-2">
-                                          NWD
-                                        </button>
-                                        <button onClick={() => setModifyTarget(d)}
-                                          className="status-chip bg-purple-500/12 text-purple-400 border-purple-400/12 text-xs px-3.5 py-2 gap-1">
-                                          <Package className="w-3.5 h-3.5" />Mod
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
+                        {positioned ? positioned.map(({ pin, lines }) => {
+                          const done = donePins.includes(pin)
+                          const gps = group.routable.includes(pin)
+                          return (
+                            <div key={pin.id} className="space-y-0.5">
+                              <div className="flex items-center gap-2 px-1 pt-1 text-xs font-medium">
+                                {clientListOrder?.source === 'sheet' && (
+                                  <span className="font-mono font-bold text-cyan-200">
+                                    {lines.length ? '#' + lines.join(', #') : 'Off sheet'}
+                                  </span>
                                 )}
+                                {!done && (gps
+                                  ? <span className="inline-flex items-center gap-1 text-emerald-300"><Navigation className="size-3" />GPS</span>
+                                  : <span className="inline-flex items-center gap-1 text-orange-300"><MapPin className="size-3" />Need location</span>)}
                               </div>
-                              )
-                            })}
-                          </>
-                        )}
-
-                        {/* ── NEED LOCATION ��─ */}
-                        {pendingUnreachable.length > 0 && (
-                          <>
-                            <div className="flex items-center gap-2 py-1.5 px-1 mt-1">
-                              <div className="w-5 h-[2px] rounded-full bg-gradient-to-r from-orange-400/60 to-transparent" />
-                              <span className="text-xs font-bold text-orange-400/50 uppercase tracking-[0.15em] font-mono">Need Location ({pendingUnreachable.length})</span>
+                              {done ? renderDone(pin) : gps ? renderGps(pin) : renderNeedLocation(pin)}
                             </div>
-                            {pendingUnreachable.filter(d => !searchQ || regionMatchesSearch || d.customerName.toLowerCase().includes(searchQ) || (d.locality || '').toLowerCase().includes(searchQ)).map(d => {
-                              const initials = d.customerName.split(' ').map((w: string) => w[0]).join('').slice(0, 2).toUpperCase()
-                              const hue = d.customerName.split('').reduce((a: number, c: string) => a + c.charCodeAt(0), 0) % 360
-                              const isExpandedCard = expandedRegions.has(`card-${d.id}`)
-                              return (
-                              <div key={d.id} className="client-card client-card-need overflow-hidden">
-                                {/* ── Main Row: Avatar + Full name/product + chevron ��─ */}
-                                <button onClick={() => setExpandedRegions(prev => { const next = new Set(prev); const key = `card-${d.id}`; next.has(key) ? next.delete(key) : next.add(key); return next })}
-                                  className="w-full flex items-center gap-3 px-3 py-2.5 text-left">
-                                  <div className="relative shrink-0">
-                                    <div className="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg"
-                                      style={{ background: `linear-gradient(135deg, hsl(${hue}, 35%, 22%) 0%, hsl(${hue}, 25%, 12%) 100%)`, border: `1px solid hsl(${hue}, 35%, 30%, 0.25)` }}>
-                                      <span className="text-sm font-bold text-white/60 font-mono">{initials}</span>
-                                    </div>
-                                    <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-[#0a1929] bg-orange-400/60" />
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="text-[14px] font-semibold text-white/75">{d.customerName}{d.isModified && <span className="ml-1.5 text-[8px] font-bold px-1 py-0.5 rounded bg-purple-500/20 text-purple-400 border border-purple-400/20">MOD</span>}</span>
-                                      {d.riderPriority === 'priority' && <span className="flex items-center gap-0.5 text-red-400"><Star className="w-3.5 h-3.5 fill-red-400" /></span>}
-                                      {d.riderPriority === 'later' && <span className="flex items-center gap-0.5 text-amber-400"><Clock3 className="w-3.5 h-3.5" /></span>}
-                                      {d.riderRemarks && <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-400/15 truncate max-w-[80px]">{d.riderRemarks}</span>}
-                                      {isReturnOrder(d) && (d.amount || 0) <= 0 ? (
-                                        <span className={`ml-auto text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${d.salesType === 'exchange' ? 'bg-violet-500/20 text-violet-400' : d.salesType === 'trade_in' ? 'bg-blue-500/20 text-blue-400' : 'bg-red-500/20 text-red-400'}`}>{getReturnLabel(d.salesType!)}</span>
-                                      ) : (
-                                        <span className="ml-auto text-[13px] text-cyan-400/50 font-mono font-bold shrink-0">Rs {d.amount.toLocaleString()}</span>
-                                      )}
-                                    </div>
-                                    {d.items?.length ? d.items.map((it, i) => (
-                                      <p key={i} className="text-[12px] text-white/20 font-mono leading-snug">{it.qty} x {it.name}{isReturnOrder(d) && (d.amount || 0) <= 0 ? '' : ` · Rs ${it.amount.toLocaleString()}`}</p>
-                                    )) : <p className="text-[12px] text-white/20 font-mono leading-snug">{d.products}</p>}
-                                  </div>
-                                  <ChevronDown className={cn('w-4 h-4 text-white/15 shrink-0 transition-transform duration-200', isExpandedCard && 'rotate-180')} />
+                          )
+                        }) : (
+                          <>
+                            {/* ── GPS / HAVE LOCATION ── */}
+                            {pendingRoutable.length > 0 && (
+                              <>
+                                <button onClick={() => setExpandedRegions(prev => { const next = new Set(prev); const key = `gps-${group.region}`; next.has(key) ? next.delete(key) : next.add(key); return next })}
+                                  className="flex items-center gap-2 py-1.5 px-1 w-full text-left">
+                                  <div className="w-5 h-[2px] rounded-full bg-gradient-to-r from-emerald-400/60 to-transparent" />
+                                  <span className="text-xs font-bold text-emerald-400/50 uppercase tracking-[0.15em] font-mono">GPS ({pendingRoutable.length})</span>
+                                  <ChevronDown className={cn('w-3.5 h-3.5 text-emerald-400/30 ml-auto transition-transform duration-200', expandedRegions.has(`gps-${group.region}`) && 'rotate-180')} />
                                 </button>
-                                {/* ── Expanded: Paste link + Status actions ── */}
-                                {isExpandedCard && (
-                                  <div className="px-3 pb-3 pt-2 border-t border-white/[0.03] space-y-2">
-                                    {/* Contact + Pin + Remark row */}
-                                    <div className="flex items-center gap-2">
-                                      {d.status !== 'delivered' && (
-                                        <button onClick={() => startPlacingPin(d)}
-                                          className="action-pill h-9 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[11px] text-cyan-400 font-mono font-bold">
-                                          <Crosshair className="w-3.5 h-3.5" />Pin on Map
-                                        </button>
-                                      )}
-                                      {d.riderRemarks ? (
-                                        <button onClick={() => setRemarkPopup({ pin: d })}
-                                          className="action-pill h-9 px-3 gap-1.5 bg-gradient-to-r from-violet-500/15 to-fuchsia-500/15 border border-violet-400/20 text-[11px] font-medium max-w-[140px]">
-                                          <MapPin className="w-3.5 h-3.5 text-fuchsia-400 shrink-0" />
-                                          <span className="truncate text-violet-300">{d.riderRemarks}</span>
-                                        </button>
-                                      ) : d.riderPriority ? (
-                                        <button onClick={() => setRemarkPopup({ pin: d })}
-                                          className={cn("flex items-center gap-1 text-[11px] font-semibold px-1",
-                                            d.riderPriority === 'priority' ? "text-red-400" : "text-amber-400")}>
-                                          {d.riderPriority === 'priority' ? <Star className="w-3.5 h-3.5 fill-red-400" /> : <Clock3 className="w-3.5 h-3.5" />}
-                                          {d.riderPriority === 'priority' ? 'Priority' : 'Later'}
-                                        </button>
-                                      ) : (
-                                        <button onClick={() => setRemarkPopup({ pin: d })}
-                                          className={cn("action-pill h-9 px-3 gap-1.5 border text-[11px] font-mono",
-                                            d.contact2 
-                                              ? "bg-violet-500/12 border-violet-400/15 text-violet-400 font-bold" 
-                                              : "bg-white/5 border-white/10 text-white/40 hover:text-white/60 hover:bg-white/8")}>
-                                          <MessageSquareMore className="w-3.5 h-3.5" />
-                                          {d.contact2 ? '+Contact' : 'Note'}
-                                        </button>
-                                      )}
-                                      <div className="flex-1" />
-                                      {d.contact1 && (
-                                        <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
-                                          <a href={`tel:${formatPhone(d.contact1)}`} onClick={() => markContacted(d.id, 'call')}
-                                            className={cn("action-pill w-9 h-9 border", contactedMap[d.id]?.call ? "bg-amber-500/8 border-amber-400/10" : "bg-emerald-500/8 border-emerald-400/10")}>
-                                            <Phone className={cn("w-4 h-4", contactedMap[d.id]?.call ? "text-amber-400" : "text-emerald-400")} />
-                                          </a>
-                                          
-                                          {!isRegionBatchExported(group.region) && (
-                                          <button onClick={() => sendMapMessage(d, 'sms', 'location')} disabled={sendingMsg === d.id}
-                                            className={cn("action-pill w-9 h-9 border", contactedMap[d.id]?.sms ? "bg-amber-500/8 border-amber-400/10" : "bg-blue-500/8 border-blue-400/10")}>
-                                            {sendingMsg === d.id ? <div className="w-3.5 h-3.5 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" /> :
-                                            <Mail className={cn("w-4 h-4", contactedMap[d.id]?.sms ? "text-amber-400" : "text-blue-400")} />}
-                                          </button>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                    {/* Paste link row */}
-                                    <div className="flex items-center gap-2">
-                                      {locationLinkInput === d.id ? (
-                                        <>
-                                          <input type="text" value={locationLinkValue} onChange={e => setLocationLinkValue(e.target.value)}
-                                            placeholder="Paste Google Maps link..."
-                                            className="flex-1 h-9 px-3 rounded-lg bg-cyan-500/5 border border-cyan-400/15 text-[12px] text-white placeholder:text-white/20 outline-none focus:border-cyan-400/30 font-mono"
-                                            autoFocus onKeyDown={e => { if (e.key === 'Enter' && locationLinkValue) handlePasteLocationLink(d, locationLinkValue) }}
-                                          />
-                                          <button onClick={() => handlePasteLocationLink(d, locationLinkValue)} disabled={!locationLinkValue || updatingPinId === d.id}
-                                            className="action-pill w-9 h-9 bg-cyan-500/15 border border-cyan-400/15 disabled:opacity-20">
-                                            {updatingPinId === d.id ? <div className="w-3.5 h-3.5 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin" /> : <Check className="w-4 h-4 text-cyan-400" />}
-                                          </button>
-                                          <button onClick={() => { setLocationLinkInput(null); setLocationLinkValue('') }}
-                                            className="action-pill w-9 h-9 bg-white/5 border border-white/5">
-                                            <X className="w-4 h-4 text-white/30" />
-                                          </button>
-                                        </>
-                                      ) : (
-                                        <button onClick={() => { setLocationLinkInput(d.id); setLocationLinkValue('') }}
-                                          className="action-pill h-9 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[11px] text-cyan-400/70 font-mono">
-                                          <Link2 className="w-3.5 h-3.5" />Paste Maps Link
-                                        </button>
-                                      )}
-                                    </div>
-                                    {/* Status actions row - show different UI if pending review */}
-                                    {d.pendingModificationId ? (
-                                      <div className="flex flex-col gap-2">
-                                        <div className="flex items-center gap-2 p-2 rounded-lg bg-purple-500/10 border border-purple-400/20">
-                                          <div className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
-                                          <span className="text-xs text-purple-400 font-medium">Awaiting Admin Approval</span>
-                                        </div>
-                                        <div className="flex items-center gap-2">
-                                          <button 
-                                            onClick={() => handleCancelPendingModification(d)}
-                                            disabled={cancellingModificationId === d.id}
-                                            className="status-chip bg-orange-500/12 text-orange-400 border-orange-400/12 text-xs px-3.5 py-2 gap-1 disabled:opacity-30 flex-1">
-                                            {cancellingModificationId === d.id ? (
-                                              <div className="w-3.5 h-3.5 border-2 border-orange-400/30 border-t-orange-400 rounded-full animate-spin" />
-                                            ) : (
-                                              <RotateCcw className="w-3.5 h-3.5" />
-                                            )}
-                                            Undo CMS & Restore Original
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <div className="flex items-center gap-2">
-                                        {d.contact1 && !isRegionBatchExported(group.region) && (
-                                          <button onClick={() => sendMapMessage(d, 'sms', 'location')} disabled={sendingMsg === d.id}
-                                            className={cn("action-pill h-10 px-4 gap-2 border text-xs font-mono", contactedMap[d.id]?.sms ? "bg-amber-500/8 border-amber-400/10 text-amber-400" : "bg-blue-500/8 border-blue-400/10 text-blue-400")}>
-                                            {sendingMsg === d.id ? <div className="w-4 h-4 border-2 border-blue-400/30 border-t-blue-400 rounded-full animate-spin" /> :
-                                            <><Mail className="w-4 h-4" />SMS</>}
-                                          </button>
-                                        )}
-                                        <div className="flex-1" />
-                                        <button onClick={() => handleMapDelivered(d)} disabled={updatingPinId === d.id}
-                                          className={cn("status-chip disabled:opacity-30 text-xs px-3.5 py-2 gap-1.5",
-                                            isReturnOrder(d) ? "bg-violet-500/12 text-violet-400 border-violet-400/12" : "bg-emerald-500/12 text-emerald-400 border-emerald-400/12")}>
-                                          <Check className="w-4 h-4" />{isReturnOrder(d) ? 'Collected' : 'Done'}
-                                        </button>
-                                        <button onClick={() => setCmsPopup({ pin: d })} disabled={updatingPinId === d.id}
-                                          className="status-chip bg-amber-500/12 text-amber-400 border-amber-400/12 disabled:opacity-30 text-xs px-3.5 py-2">
-                                          CMS
-                                        </button>
-                                        <button onClick={() => setNwdPopup({ pin: d })} disabled={updatingPinId === d.id}
-                                          className="status-chip bg-red-500/12 text-red-400 border-red-400/12 disabled:opacity-30 text-xs px-3.5 py-2">
-                                          NWD
-                                        </button>
-                                        <button onClick={() => setModifyTarget(d)}
-                                          className="status-chip bg-purple-500/12 text-purple-400 border-purple-400/12 text-xs px-3.5 py-2 gap-1">
-                                          <Package className="w-3.5 h-3.5" />Mod
-                                        </button>
-                                      </div>
-                                    )}
+                                {expandedRegions.has(`gps-${group.region}`) && pendingRoutable.filter(matchesSearch).map(renderGps)}
+                              </>
+                            )}
+
+                            {/* ── NEED LOCATION ── */}
+                            {pendingUnreachable.length > 0 && (
+                              <>
+                                <div className="flex items-center gap-2 py-1.5 px-1 mt-1">
+                                  <div className="w-5 h-[2px] rounded-full bg-gradient-to-r from-orange-400/60 to-transparent" />
+                                  <span className="text-xs font-bold text-orange-400/50 uppercase tracking-[0.15em] font-mono">Need Location ({pendingUnreachable.length})</span>
+                                </div>
+                                {pendingUnreachable.filter(matchesSearch).map(renderNeedLocation)}
+                              </>
+                            )}
+
+                            {/* ── COMPLETED ── */}
+                            {filteredDone.length > 0 && (
+                              <div className="mt-3 pt-2">
+                                <div className="h-[1px] bg-gradient-to-r from-transparent via-emerald-400/15 to-transparent mb-2" />
+                                <button onClick={() => setExpandedRegions(prev => { const next = new Set(prev); const key = `${group.region}-done`; next.has(key) ? next.delete(key) : next.add(key); return next })}
+                                  className="w-full flex items-center gap-2 px-1 py-1.5 rounded-lg hover:bg-emerald-500/[0.03] transition-all">
+                                  <div className="w-5 h-[2px] rounded-full bg-gradient-to-r from-emerald-400/30 to-transparent" />
+                                  <span className="text-xs font-bold text-emerald-400/30 uppercase tracking-[0.15em] font-mono">Done ({filteredDone.length})</span>
+                                  <ChevronDown className={cn('w-4 h-4 text-emerald-400/15 transition-transform duration-300', expandedRegions.has(`${group.region}-done`) && 'rotate-180')} />
+                                </button>
+                                {expandedRegions.has(`${group.region}-done`) && (
+                                  <div className="mt-1.5 space-y-0.5">
+                                    {filteredDone.map(renderDone)}
                                   </div>
                                 )}
-                              </div>
-                              )
-                            })}
-                          </>
-                        )}
-
-                        {/* ── COMPLETED ── */}
-                        {filteredDone.length > 0 && (
-                          <div className="mt-3 pt-2">
-                            <div className="h-[1px] bg-gradient-to-r from-transparent via-emerald-400/15 to-transparent mb-2" />
-                            <button onClick={() => setExpandedRegions(prev => { const next = new Set(prev); const key = `${group.region}-done`; next.has(key) ? next.delete(key) : next.add(key); return next })}
-                              className="w-full flex items-center gap-2 px-1 py-1.5 rounded-lg hover:bg-emerald-500/[0.03] transition-all">
-                              <div className="w-5 h-[2px] rounded-full bg-gradient-to-r from-emerald-400/30 to-transparent" />
-                              <span className="text-xs font-bold text-emerald-400/30 uppercase tracking-[0.15em] font-mono">Done ({filteredDone.length})</span>
-                              <ChevronDown className={cn('w-4 h-4 text-emerald-400/15 transition-transform duration-300', expandedRegions.has(`${group.region}-done`) && 'rotate-180')} />
-                            </button>
-                            {expandedRegions.has(`${group.region}-done`) && (
-                              <div className="mt-1.5 space-y-0.5">
-{filteredDone.map(d => {
-  const initials = d.customerName.split(' ').map((w: string) => w[0]).join('').slice(0, 2).toUpperCase()
-  const hue = d.customerName.split('').reduce((a: number, c: string) => a + c.charCodeAt(0), 0) % 360
-  const isExpDoneCard = expandedClientId === `done-${d.id}`
-  return (
-  <div key={d.id} className="rounded-lg opacity-50 hover:opacity-70 transition-opacity overflow-hidden">
-    <button 
-      onClick={() => setExpandedClientId(isExpDoneCard ? null : `done-${d.id}`)}
-      className="w-full flex items-center gap-3 px-3 py-2 text-left"
-    >
-      <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
-        style={{ background: `linear-gradient(135deg, hsl(${hue}, 30%, 18%) 0%, hsl(${hue}, 20%, 10%) 100%)` }}>
-        <span className="text-[11px] font-bold text-white/40 font-mono">{initials}</span>
-      </div>
-      <span className="text-sm text-white/50 truncate flex-1">{d.customerName}</span>
-      <span className={cn('text-[11px] font-bold uppercase px-2.5 py-1 rounded-full font-mono',
-        d.status === 'delivered' ? 'bg-emerald-500/10 text-emerald-400/40' :
-        d.status === 'cms' ? 'bg-amber-500/10 text-amber-400/40' :
-        'bg-red-500/10 text-red-400/40'
-      )}>{d.status}</span>
-    </button>
-    {/* Expanded actions - CMS/NWD always, Delivered only within 5 min */}
-    {isExpDoneCard && (d.status !== 'delivered' || canChangeDeliveredStatus(d)) && (
-      <div className="px-3 pb-2.5 pt-1 space-y-2 border-t border-white/[0.03]">
-        {/* Countdown timer for delivered orders */}
-        {d.status === 'delivered' && d.deliveredAt && (
-          <CountdownTimer deliveredAt={d.deliveredAt} />
-        )}
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Pin button - not for delivered */}
-          {d.status !== 'delivered' && (
-            <button onClick={() => startPlacingPin(d)}
-              className="action-pill h-8 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[10px] text-cyan-400 font-mono font-bold">
-              <Crosshair className="w-3.5 h-3.5" />Pin
-            </button>
-          )}
-          <button onClick={() => { 
-            setSelectedPin(d); setShowClientList(false)
-            const override = REGION_OVERRIDES[d.locality]
-            mapRef.current?.flyTo({ center: [override?.lng ?? d.lng, override?.lat ?? d.lat], zoom: 16, pitch: mapRef.current?.getPitch() || 0, duration: 1400, essential: true }) 
-          }}
-            className="action-pill h-8 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[10px] text-cyan-400 font-mono font-bold">
-            <Navigation className="w-3.5 h-3.5" />Fly
-          </button>
-          <button 
-            onClick={async () => {
-              setUpdatingPinId(d.id)
-              await updateDeliveryStatusBulk(d.itemIds, 'assigned')
-              setUpdatingPinId(null)
-              setExpandedClientId(null)
-              router.refresh()
-            }}
-            disabled={updatingPinId === d.id}
-            className="action-pill h-8 px-3 gap-1.5 bg-blue-500/8 border border-blue-400/10 text-[10px] text-blue-400 font-mono font-bold disabled:opacity-50">
-            {updatingPinId === d.id ? <div className="w-3 h-3 border border-blue-400 border-t-transparent rounded-full animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
-            Reset
-          </button>
-          {/* CMS/NWD buttons for delivered within 30 min */}
-          {d.status === 'delivered' && (
-            <>
-              <button 
-                onClick={() => setCmsPopup({ pin: d })}
-                disabled={updatingPinId === d.id}
-                className="action-pill h-8 px-3 gap-1.5 bg-amber-500/8 border border-amber-400/10 text-[10px] text-amber-400 font-mono font-bold disabled:opacity-50">
-                <AlertTriangle className="w-3.5 h-3.5" />CMS
-              </button>
-              <button 
-                onClick={async () => {
-                  setUpdatingPinId(d.id)
-                  await updateDeliveryStatusBulk(d.itemIds, 'nwd')
-                  setUpdatingPinId(null)
-                  setExpandedClientId(null)
-                  router.refresh()
-                }}
-                disabled={updatingPinId === d.id}
-                className="action-pill h-8 px-3 gap-1.5 bg-red-500/8 border border-red-400/10 text-[10px] text-red-400 font-mono font-bold disabled:opacity-50">
-                {updatingPinId === d.id ? <div className="w-3 h-3 border border-red-400 border-t-transparent rounded-full animate-spin" /> : <XCircle className="w-3.5 h-3.5" />}
-                NWD
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-    )}
-  </div>
-  )
-  })}
                               </div>
                             )}
-                          </div>
+                          </>
                         )}
                       </div>
                     )}

@@ -44,7 +44,7 @@ function database(sheets: Fixture[], routes: Fixture[], failure: Partial<Record<
   return { db, queries }
 }
 
-it('scopes each latest full print to the contractor, round date and visible riders, keeping only stop keys', async () => {
+it('scopes each latest full print to the contractor, round date and visible riders, exposing only positions and visible IDs', async () => {
   const a = row('a', 'one', 'Pailles', '10', 'delivered')
   const b = row('b', 'one', 'Port Louis', '2')
   const c = row('c', 'two', 'Rose Hill', '2')
@@ -61,8 +61,8 @@ it('scopes each latest full print to the contractor, round date and visible ride
   const rows = [b, d, a, c, row('e', null, 'Unassigned', '1'), row('f', 'cms-only', 'Other', '3', 'cms'),
     row('g', 'cancelled-only', 'More', '4', 'cancelled')]
   expect(await loadMapRegionOrders(db, day, owner, rows)).toEqual({
-    one: { source: 'sheet', stops: ['pailles', 'port louis'] },
-    two: { source: 'sheet', stops: ['curepipe', 'rose hill'] },
+    one: { source: 'sheet', stops: ['pailles', 'port louis'], clients: [{ id:'a', line:1 }, { id:'b', line:3 }] },
+    two: { source: 'sheet', stops: ['curepipe', 'rose hill'], clients: [{ id:'d', line:1 }, { id:'c', line:2 }] },
   })
   expect(queries).toEqual(expect.arrayContaining([
     { table: 'rider_sheet_issues', fields: ['rider_id', 'orders'], riders: ['one', 'two'] },
@@ -82,8 +82,8 @@ it('ignores an old version when the latest full sheet has no matching order at i
     issue('two', 3, 'invalid snapshot'),
   ], [route('one', ['port louis', 'pailles', 'removed'])])
   expect(await loadMapRegionOrders(db, day, owner, [a, b, moved, cms, cancelled])).toEqual({
-    one: { source: 'route', stops: ['port louis', 'pailles'] },
-    two: { source: 'route', stops: ['pailles'] },
+    one: { source: 'route', stops: ['port louis', 'pailles'], clients: [{ id:'b' }, { id:'a' }] },
+    two: { source: 'route', stops: ['pailles'], clients: [{ id:'moved' }] },
   })
 })
 
@@ -93,7 +93,7 @@ it('keeps a printed sequence and inserts a new stop beside its route neighbour e
   const later = row('c', 'one', 'Les Salines', '2.1')
   const { db } = database([issue('one', 1, [a, b])], [], { rider_route_orders: 'reject' })
   expect(await loadMapRegionOrders(db, day, owner, [a, later, b])).toEqual({
-    one: { source: 'sheet', stops: ['pailles', 'port louis', 'les salines'] },
+    one: { source: 'sheet', stops: ['pailles', 'port louis', 'les salines'], clients: [{ id:'a', line:1 }, { id:'b', line:2 }, { id:'c' }] },
   })
 })
 
@@ -102,7 +102,7 @@ it('falls back to the correct day’s saved route if the print lookup is unavail
     { ...route('one', ['port louis', 'pailles']), sheet_date: '2030-02-14' }], { rider_sheet_issues: 'error' })
   const rows = [row('1', 'one', 'Port Louis', '2'), row('2', 'one', 'Pailles', '10')]
   expect(await loadMapRegionOrders(db, day, owner, rows)).toEqual({
-    one: { source: 'route', stops: ['pailles', 'port louis'] },
+    one: { source: 'route', stops: ['pailles', 'port louis'], clients: [{ id:'2' }, { id:'1' }] },
   })
 })
 
@@ -113,7 +113,7 @@ it('falls back to natural stop codes, then customer name and ID, without mutatin
     row('6', 'one', ' ', '1'), row('7', 'one', null, '1')]
   const initial = structuredClone(rows)
   expect(await loadMapRegionOrders(db, day, owner, rows)).toEqual({
-    one: { source: 'route', stops: ['first', 'second', 'third', 'last'] },
+    one: { source: 'route', stops: ['first', 'second', 'third', 'last'], clients: ['1','2','5','3'].map(id => ({ id })) },
   })
   expect(rows).toEqual(initial)
 })
@@ -122,4 +122,23 @@ it('skips all lookups without visible assigned riders', async () => {
   const { db, queries } = database([], [])
   expect(await loadMapRegionOrders(db, day, owner, [row('1', null, 'Pailles', '1')])).toEqual({})
   expect(queries).toEqual([])
+})
+
+it('preserves absolute paper numbers after removals and appends new clients in route order within a stop', async () => {
+  const client = (id: string, name: string, rte = '3') => row(id, 'one', 'Pailles', rte, 'assigned', name)
+  const printed = [client('z', 'Zed'), client('gone', 'Gone'), client('b', 'Bob')]
+  const { db } = database([issue('one', 1, printed)], [])
+  const rows = [client('n', 'New'), client('a', 'Amy'), client('c', 'Carol', '2'), printed[2], printed[0]]
+  const { one } = await loadMapRegionOrders(db, day, owner, rows)
+  expect(one.clients).toEqual([{id:'z',line:1},{id:'b',line:3},{id:'c'},{id:'a'},{id:'n'}])
+})
+
+it('matches unprinted rider-sheet grouping by the last seven phone digits without exposing phone numbers', async () => {
+  const { db } = database([], [])
+  const rows = ['Anne', 'Bob', 'Claire'].map((name, i) => ({
+    ...row(String(i), 'one', 'Pailles', '2', 'assigned', name),
+    contact_1: ['+230 5500 1234', '50009999', '55001234'][i],
+  }))
+  const { one } = await loadMapRegionOrders(db, day, owner, rows.reverse())
+  expect(one.clients).toEqual([{id:'0'},{id:'2'},{id:'1'}])
 })
