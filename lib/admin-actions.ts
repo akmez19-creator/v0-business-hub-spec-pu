@@ -2,6 +2,7 @@
 
 import { createClient } from '@/lib/supabase/server'
 import { fetchAll } from '@/lib/supabase/fetch-all'
+import { provisionContractor, type SetupChoice } from '@/lib/contractors/account-setup'
 import { ensureContractorForUser } from '@/lib/contractors/ensure-contractor'
 import { revalidatePath } from 'next/cache'
 import type { UserRole } from './types'
@@ -158,16 +159,26 @@ export async function createUser(data: {
       name: data.name,
       role: data.role,
       phone: data.phone || null,
-      approved: data.approved ?? true, // Admin-created users are approved by default
+      // Never grant access before the contractor and personal rider are ready.
+      approved: data.role === 'contractor' ? false : (data.approved ?? true),
       password_plain: data.password,
       updated_at: new Date().toISOString(),
     })
     .eq('id', authData.user.id)
+    .select('id')
+    .single()
 
   if (profileError) {
-    return { error: 'User created but profile update failed: ' + profileError.message }
+    revalidatePath('/dashboard/admin/users')
+    return { error: 'Login created. Check its profile before retrying. ' + profileError.message }
   }
 
+  if (data.role === 'contractor' && data.approved !== false) {
+    const setup = await provisionContractor(authData.user.id, {type:'new'}, true)
+    refreshContractorSetup()
+    if (setup.error) return { success: true, needsLink: true, warning: setup.error, userId: authData.user.id }
+    return { success: true, userId: authData.user.id }
+  }
   revalidatePath('/dashboard/admin/users')
   revalidatePath('/dashboard/admin/team')
   return { success: true, userId: authData.user.id }
@@ -178,11 +189,21 @@ export async function approveUser(userId: string) {
   if (!isAdmin) return { error: authError }
 
   const supabase = await createClient()
-  
+  const {data: target, error: lookupError} = await supabase.from('profiles').select('role').eq('id',userId).single()
+  if (lookupError || !target) return {error:'Account unavailable. Refresh and retry.'}
+  if (target.role === 'contractor') {
+    const setup = await provisionContractor(userId, {type:'new'}, true)
+    refreshContractorSetup()
+    if (setup.error) return {error:'Approval pending. ' + setup.error}
+    return {success:true}
+  }
   const { error } = await supabase
     .from('profiles')
     .update({ approved: true, updated_at: new Date().toISOString() })
     .eq('id', userId)
+    .eq('role', target.role)
+    .select('id')
+    .single()
 
   if (error) {
     return { error: error.message }
@@ -498,71 +519,20 @@ export async function linkUserToRider(userId: string, riderId: string) {
   return { success: true }
 }
 
-// Link a user profile (who signed up as contractor) to an existing contractor record
+function refreshContractorSetup() {
+  for (const path of ['/dashboard/admin/users', '/dashboard/admin/team', '/dashboard/admin/allocation',
+    '/dashboard/deliveries/contractors', '/dashboard/deliveries/riders', '/dashboard/contractors']) revalidatePath(path)
+}
+
+export async function setupContractorAccount(userId: string, choice: SetupChoice) {
+  const result = await provisionContractor(userId, choice)
+  if (result.success) refreshContractorSetup()
+  return result
+}
+
+// Older open tabs can still submit their existing choice. Reactivation needs explicit review.
 export async function linkUserToContractor(userId: string, contractorId: string) {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  
-  if (!user) {
-    return { error: 'Not authenticated' }
-  }
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single()
-
-  if (!profile || !['admin', 'manager'].includes(profile.role)) {
-    return { error: 'Not authorized' }
-  }
-
-  // First verify the contractor exists
-  const { data: contractor, error: contractorCheckError } = await supabase
-    .from('contractors')
-    .select('id')
-    .eq('id', contractorId)
-    .single()
-
-  if (contractorCheckError || !contractor) {
-    return { error: 'Contractor not found' }
-  }
-
-  // Update the contractor record to link to this user profile
-  const { error: contractorError } = await supabase
-    .from('contractors')
-    .update({ 
-      profile_id: userId,
-      updated_at: new Date().toISOString()
-    })
-    .eq('id', contractorId)
-
-  if (contractorError) {
-    return { error: contractorError.message }
-  }
-
-  // Also update the user profile with the contractor_id for reference
-  const { error: profileError } = await supabase
-    .from('profiles')
-    .update({ 
-      contractor_id: contractorId,
-      updated_at: new Date().toISOString()
-    })
-    .eq('id', userId)
-
-  if (profileError) {
-    // Rollback contractor update if profile update fails
-    await supabase
-      .from('contractors')
-      .update({ profile_id: null, updated_at: new Date().toISOString() })
-      .eq('id', contractorId)
-    return { error: profileError.message }
-  }
-
-  revalidatePath('/dashboard/admin/users')
-  revalidatePath('/dashboard/admin/team')
-  revalidatePath('/dashboard/deliveries/contractors')
-  return { success: true }
+  return setupContractorAccount(userId, {type:'existing',contractorId,reactivate:false})
 }
 
 // Unlink a user from a contractor
@@ -743,13 +713,15 @@ export async function getUnlinkedRiders() {
 
 // Get unlinked contractors (contractors without a profile_id)
 export async function getUnlinkedContractors() {
+  const { isAdmin } = await checkAdminAccess()
+  if (!isAdmin) return {error:'Not authorized', contractors:[]}
   const supabase = await createClient()
   
   const { data, error } = await supabase
     .from('contractors')
-    .select('id, name, phone, email')
+    .select('id, name, phone, email, is_active')
     .is('profile_id', null)
-    .eq('is_active', true)
+    .order('is_active', {ascending:false})
     .order('name')
 
   if (error) {
