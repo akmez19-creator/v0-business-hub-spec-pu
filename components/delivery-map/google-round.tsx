@@ -1,9 +1,11 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, List, MapPin, Navigation, Search, X } from 'lucide-react'
 import type { GoogleDeliveryStop } from '@/lib/google-delivery-stops'
-import { googleDirectionsUrl, googleSearchUrl, island, loadGoogleMaps, watchMapAuthFailure, type Landmark } from './google-maps-client'
+import { googleDirectionsUrl, googleSearchUrl, type Landmark } from './google-maps-client'
+import { attachPins, attachTraffic, positionMap } from './google-round-layers'
+import { useGoogleRoundMap } from './use-google-round-map'
 import { Attribution, GooglePlaceSearch } from './google-place-search'
 
 type Props = {
@@ -20,71 +22,15 @@ type Props = {
   orderSource?: 'sheet' | 'route'
 }
 
-function fitRound(map: google.maps.Map, stops: GoogleDeliveryStop[]) {
-  const points = stops.flatMap(stop => stop.point ?? stop.area ?? [])
-  const first = points[0] ?? island
-  if (points.some(p => p.lat !== first.lat || p.lng !== first.lng)) {
-    const bounds = new google.maps.LatLngBounds()
-    points.forEach(p => bounds.extend(p))
-    map.fitBounds(bounds, 52)
-  } else {
-    map.setCenter(first)
-    map.setZoom(stops.some(stop => stop.point) ? 18 : points.length ? 15 : 10)
-  }
-}
-
-function focusStop(map: google.maps.Map, stop: GoogleDeliveryStop) {
-  map.setCenter(stop.point ?? stop.area ?? island)
-  map.setZoom(stop.point ? 18 : stop.area ? 15 : 10)
-}
-
 function stopLabel(stop: GoogleDeliveryStop, index: number, sheet: boolean) {
   return stop.lines.length ? '#' + stop.lines.join(', #') : sheet ? 'Off sheet' : 'Stop ' + (index + 1)
 }
 
-// The Data layer uses only anonymous marker indices and coordinates. Customer
-// names and verified address details stay in the private delivery list.
-function useRoundMarkers(map: google.maps.Map | null, stops: GoogleDeliveryStop[], selected: number, place: Landmark | null, visible: boolean, sheet: boolean, choose: (index: number) => void) {
-  const chooseRef = useRef(choose)
-  useEffect(() => { chooseRef.current = choose }, [choose])
-  useEffect(() => {
-    if (!map) return
-    const features: google.maps.Data.Feature[] = []
-    if (visible) stops.forEach((stop, index) => {
-      if (stop.point) features.push(map.data.add({ id: index, geometry: stop.point }))
-    })
-    if (place) features.push(map.data.add({ id: 'landmark', geometry: place.point }))
-    const click = map.data.addListener('click', (event: google.maps.Data.MouseEvent) => {
-      const index = event.feature.getId()
-      if (typeof index === 'number') chooseRef.current(index)
-    })
-    return () => { click.remove(); features.forEach(feature => map.data.remove(feature)) }
-  }, [map, stops, place, visible])
-
-  useEffect(() => {
-    map?.data.setStyle(feature => {
-      const index = feature.getId()
-      const stop = typeof index === 'number' ? stops[index] : undefined
-      const active = selected === index
-      const number = stop ? String(stop.lines[0] ?? (sheet ? '+' : Number(index) + 1)) : '★'
-      return {
-        icon: {
-          path: google.maps.SymbolPath.CIRCLE, scale: active || !stop ? 17 : 14,
-          strokeWeight: 2, strokeColor: '#fff', fillOpacity: 1,
-          fillColor: !stop ? '#b45309' : active ? '#1d4ed8' : stop.status === 'delivered' ? '#637381' : '#0f766e',
-        },
-        label: { text: number, fontSize: number.length > 2 ? '10px' : '12px', fontWeight: '700', color: '#fff' },
-        zIndex: !stop ? 3 : active ? 2 : 1,
-        clickable: !!stop,
-      }
-    })
-  }, [map, stops, selected, sheet])
-}
-
 export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnassigned, onRiderChange, onClose, onRetry, pinMode, initialStopId, orderSource }: Props) {
-  const container = useRef<HTMLDivElement>(null)
-  const [map, setMap] = useState<google.maps.Map | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [cameraError, setCameraError] = useState(false)
+  const [pinError, setPinError] = useState(false)
+  const [trafficError, setTrafficError] = useState(false)
+  const [satelliteError, setSatelliteError] = useState(false)
   const [selectedId, setSelectedId] = useState(initialStopId)
   const [place, setPlace] = useState<Landmark | null>(null)
   const [satellite, setSatellite] = useState(false)
@@ -95,50 +41,64 @@ export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnass
   const [externalQuery, setExternalQuery] = useState('')
   const selected = stops.findIndex(s => s.id === selectedId)
   const stop = stops[selected]
+  const { container, view, ready, failed, slow } = useGoogleRoundMap(stop)
+  const map = view?.map ?? null
   const pinned = stops.filter(s => s.point).length
   const shown = useMemo(() => stops.map((s, index) => ({ s, index })).filter(({ s, index }) =>
     [s.name, s.locality, s.rider, stopLabel(s, index, orderSource === 'sheet')].join(' ').toLowerCase().includes(filter.trim().toLowerCase())
   ), [stops, filter, orderSource])
 
-  useEffect(() => {
-    let closed = false
-    const fail = () => { if (!closed) setFailed(true) }
-    const cleanup = watchMapAuthFailure(fail)
-    loadGoogleMaps().then(maps => {
-      if (closed || !container.current) return
-      setMap(new maps.Map(container.current, {
-        center: island, zoom: 10, clickableIcons: true, gestureHandling: 'greedy',
-        mapTypeControl: false, fullscreenControl: false, streetViewControl: false,
-        zoomControl: true, scaleControl: true,
-        // An optional cloud style can add higher POI density without a new build.
-        mapId: process.env.NEXT_PUBLIC_GOOGLE_MAPS_MAP_ID || undefined,
-      }))
-    }).catch(fail)
-    return () => { closed = true; cleanup() }
-  }, [])
+  const move = useCallback((target?: GoogleDeliveryStop, landmark?: Landmark) => {
+    if (view) setCameraError(!positionMap(view.map, view.sdk, stops, target, landmark))
+  }, [view, stops])
 
   // Avoid resetting the rider's camera on the shared 60-second roster refresh.
   const framed = useRef<string | null>(null)
   useEffect(() => {
-    if (!map || framed.current === riderId) return
+    if (!view || framed.current === riderId) return
     framed.current = riderId
-    if (stop) focusStop(map, stop)
-    else fitRound(map, stops)
-  }, [map, riderId, stop, stops])
+    move(stop)
+  }, [view, riderId, stop, move])
 
-  useEffect(() => {
-    if (!map || !traffic) return
-    const layer = new google.maps.TrafficLayer()
-    layer.setMap(map)
-    return () => layer.setMap(null)
-  }, [map, traffic])
-  function choose(index: number) {
+  const choose = useCallback((index: number) => {
     const next = stops[index]
     if (!next) return
     setPlace(null); setSelectedId(next.id); setList(false); setFilter(''); setPins(true)
-    if (map) focusStop(map, next)
+    move(next)
+  }, [stops, move])
+
+  useEffect(() => {
+    if (!view || !ready) return
+    setPinError(false)
+    return attachPins(view.map, view.sdk.SymbolPath?.CIRCLE, stops, selected, place, pins,
+      orderSource === 'sheet', choose, () => setPinError(true))
+  }, [view, ready, stops, selected, place, pins, orderSource, choose])
+
+  useEffect(() => {
+    if (!view || !ready || !traffic) return
+    setTrafficError(false)
+    return attachTraffic(view.map, view.sdk.TrafficLayer, () => {
+      setTrafficError(true)
+      setTraffic(false)
+    })
+  }, [view, ready, traffic])
+
+  function toggleSatellite() {
+    if (!map) return
+    try {
+      map.setMapTypeId(satellite ? 'roadmap' : 'hybrid')
+      setSatellite(!satellite)
+      setSatelliteError(false)
+    } catch { setSatelliteError(true) }
   }
-  useRoundMarkers(map, stops, selected, place, pins, orderSource === 'sheet', choose)
+
+  const warning = [
+    slow && 'Map tiles are slow to load.',
+    cameraError && 'Map could not centre on this location. Use Open.',
+    pinError && 'Pins unavailable. Choose a delivery in Stops.',
+    trafficError && 'Traffic unavailable.',
+    satelliteError && 'Satellite unavailable.',
+  ].filter(Boolean).join(' ')
   const areaName = stop?.locality && stop.locality !== 'Unassigned' ? stop.locality + ', Mauritius' : 'Mauritius'
   const external = place ? googleSearchUrl(place.name, place.id) :
     stop?.point ? googleSearchUrl(`${stop.point.lat},${stop.point.lng}`) : googleSearchUrl(areaName)
@@ -173,21 +133,28 @@ export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnass
       </div>}
       {!failed && <GooglePlaceSearch key={JSON.stringify([riderId, selectedId])} map={map} onChoose={item => {
         setPlace(item)
-        if (item && map) { map.setCenter(item.point); map.setZoom(18) }
+        if (item) move(undefined, item)
       }} />}
       {!failed && <div className="flex shrink-0 gap-1.5 overflow-x-auto px-2 pb-2">
-        <button type="button" disabled={!map} className={control} aria-pressed={satellite} onClick={() => { map?.setMapTypeId(satellite ? 'roadmap' : 'hybrid'); setSatellite(!satellite) }}>Satellite</button>
+        <button type="button" disabled={!map} className={control} aria-pressed={satellite} onClick={toggleSatellite}>Satellite</button>
         <button type="button" disabled={!map} className={control} aria-pressed={traffic} onClick={() => setTraffic(!traffic)}>Traffic</button>
         <button type="button" disabled={!map} className={control} aria-pressed={pins} onClick={() => setPins(!pins)}>Pins</button>
         <button type="button" disabled={!map} className={control} onClick={() => {
-          setSelectedId(undefined); setPlace(null); setPins(true); if (map) fitRound(map, stops)
+          setSelectedId(undefined); setPlace(null); setPins(true); move()
         }}>Overview</button>
       </div>}
+      {!failed && warning && <div role="status" className="flex shrink-0 items-center justify-between gap-2 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900">
+        <span>{warning}</span>
+        {slow && <button type="button" className="min-h-10 px-2 font-bold underline" onClick={onRetry}>Retry</button>}
+      </div>}
       <div className="relative min-h-0 flex-1 bg-slate-100">
-        <div ref={container} className="absolute inset-0" aria-label="Delivery locations" />
+        <div className="absolute inset-0">
+          <div ref={container} className="h-full w-full" aria-label="Delivery locations" />
+        </div>
         {(!map || failed) && <div className="absolute inset-0 grid place-content-center gap-3 bg-slate-100 p-5 text-center text-sm" role="status">
           {failed ? <>
             <p className="font-semibold">Google Maps is unavailable here.</p>
+            <p>{failed}</p>
             <p>Choose a stop to open it in Google Maps.</p>
             <button className="font-bold text-teal-800 underline" onClick={onRetry}>Retry</button>
           </> : 'Loading Google Maps…'}
@@ -198,7 +165,7 @@ export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnass
           <p className="truncate font-bold text-amber-800">★ {place.name}</p>
           <p className="line-clamp-2 text-xs text-slate-600">{place.address} <Attribution place={place} /></p>
           <button className="mt-1 font-semibold text-teal-800" onClick={() => {
-            setPlace(null); if (map) { if (stop) focusStop(map, stop); else fitRound(map, stops) }
+            setPlace(null); move(stop)
           }}>{stop ? 'Back to stop' : 'Back to round'}</button>
         </div> : stop ? <>
           <button className="grid h-11 w-8 shrink-0 place-items-center disabled:opacity-25" aria-label="Previous stop" disabled={selected <= 0} onClick={() => choose(selected - 1)}><ChevronLeft /></button>

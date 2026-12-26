@@ -10,7 +10,7 @@ let loading: Promise<typeof google.maps> | undefined
 // Never load the SDK in the ordinary map, or construct another map on a roster refresh.
 export function loadGoogleMaps() {
   const scope = window as GoogleWindow
-  if (scope.google?.maps?.Map) return Promise.resolve(scope.google.maps)
+  if (typeof scope.google?.maps?.Map === 'function') return Promise.resolve(scope.google.maps)
   if (loading) return loading
   const key = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY?.trim()
   if (!key) return Promise.reject(new Error('Missing browser key'))
@@ -25,7 +25,7 @@ export function loadGoogleMaps() {
     }
     const timer = window.setTimeout(fail, 18000)
     scope.mbmDeliveryMapsReady = () => {
-      if (!scope.google?.maps?.Map) return fail()
+      if (typeof scope.google?.maps?.Map !== 'function') return fail()
       clearTimeout(timer)
       delete scope.mbmDeliveryMapsReady
       resolve(scope.google.maps)
