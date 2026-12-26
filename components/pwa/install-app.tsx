@@ -19,8 +19,13 @@ function isIosSafari() {
 }
 
 function recentlyDismissed() {
-  const at = Number(localStorage.getItem(DISMISS_KEY) || 0)
-  return at > 0 && Date.now() - at < DISMISS_DAYS * 86400000
+  try {
+    const at = Number(localStorage.getItem(DISMISS_KEY) || 0)
+    return at > 0 && Date.now() - at < DISMISS_DAYS * 86400000
+  } catch {
+    // Restricted Safari views can throw even when accessing window.localStorage.
+    return true
+  }
 }
 
 /** Registers the service worker and offers "Install app": Chrome / Android via its install prompt, iPhone with the Share steps. */
@@ -53,7 +58,10 @@ export function InstallApp() {
 
   if (!open || (!prompt && !ios)) return null
 
-  const dismiss = () => { localStorage.setItem(DISMISS_KEY, String(Date.now())); setOpen(false) }
+  const dismiss = () => {
+    setOpen(false)
+    try { localStorage.setItem(DISMISS_KEY, String(Date.now())) } catch { /* This tab only. */ }
+  }
   const install = async () => {
     if (!prompt) return
     await prompt.prompt()
