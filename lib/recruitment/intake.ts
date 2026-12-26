@@ -1,0 +1,170 @@
+import { zoneForLocality } from '../ads-region-zones'
+
+export type IntakeFacts = {
+  vehicle: 'own' | 'none' | null
+  home: string | null
+  licence: 'valid' | 'invalid' | null
+  availability: 'full' | 'part' | null
+}
+type Message = { role: 'applicant' | 'team'; text: string }
+const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/[^a-z0-9]+/g, ' ').trim().replace(/\bw[iy]+\b/g, 'wi')
+
+// Only exact localities and established spellings. Never use a partial GPS search.
+function town(name: string) {
+  if (name === 'quatre borne') return 'Quatre Bornes'
+  if (name === 'bbassin' || name === 'b bassin') return 'Beau Bassin'
+  if (name === 'lallmatie') return 'Lalmatie'
+  if (/^(?:st|saint) julien d ?hotman$/.test(name)) return "Saint Julien d'Hotman"
+  if (!zoneForLocality(name) || /^(?:fuel|modern)$/.test(name)) return null
+  return name.replace(/\b[a-z]/g, c => c.toUpperCase())
+}
+const HOME = /\b(?:i (?:live|stay|reside) (?:in|at)|i (?:am|m) (?:from|based in)|my home is in|j habite|je vis|je suis de|mo (?:ress?|rest|reste)) (?:a |dan |kot )?/
+function homeAnswer(s: string, asked: boolean, allowTown: boolean) {
+  const locations = new Set<string>()
+  for (const place of s.split(HOME).slice(1)) {
+    const rest = place.trim().split(' ')
+    for (let n = Math.min(6, rest.length); n > 0; n--) {
+      const placeName = town(rest.slice(0, n).join(' '))
+      if (!placeName) continue
+      if (/^(?:or|ou|ouswa|maybe)$/.test(rest[n])) return null
+      if (rest[n] === 'and' && town(rest.slice(n + 1).join(' '))) return null
+      locations.add(placeName)
+      break
+    }
+  }
+  if (locations.size) return locations.size === 1 ? [...locations][0] : null
+  if (!allowTown) return null
+  const name = asked ? s.replace(/^(?:yes|oui|wi) /, '').replace(/^(?:in|at|from|a|dan|kot) /, '')
+    .split(/ yes i have (?:a )?(?:valid )?(?:driving )?licen[cs]e\b/)[0] : s
+  return town(name)
+}
+
+// Only the team's own questions can give a short answer meaning. Unrecognised
+// prompts, including invitation, interview and hiring questions, break context.
+type Question = 'vehicle' | 'home' | 'licence' | 'availability' | 'clarifyFull'
+function questions(text: string): Question[] {
+  // The area clarification contrasts home with work, then asks for a town.
+  // It never asks for vehicle or licence confirmation.
+  if (/\b(?:if you live there which town or village are you from|if it s for work which town or village do you live in|si vous y habitez dans quelle ville ou quel village|si c est pour le travail dans quelle ville ou quel village habitez vous|si ou res laba dan ki landrwa exakteman|si se pou travay dan ki landrwa ou reste)$/.test(words(text))) return ['home']
+  const prompts: Question[] = []
+  for (const part of text.split('?').slice(0, -1)) {
+    const q = words(part)
+    if (/(?:do you have your own vehicle|avez vous votre propre vehicule|eski ou ena ou prop veyikil)$/.test(q)) prompts.push('vehicle')
+    else if (/(?:which town or village do you live in|dans quelle ville ou quel village habitez vous|dan ki landrwa ou reste)$/.test(q)) prompts.push('home')
+    else if (/(?:do you have a (?:valid )?(?:driving )?licen[cs]e|avez vous un permis de conduire valide|eski ou ena enn permi kondir valid)$/.test(q)) prompts.push('licence')
+    else if (/(?:full time or part time work|plein temps ou a temps partiel|full time ouswa part time)$/.test(q)) prompts.push('availability')
+    else if (/(?:did you mean you re looking for full time work|vous cherchez bien un poste a plein temps|eski ou pe rod travay full time)$/.test(q)) prompts.push('clarifyFull')
+    else return []
+  }
+  return prompts
+}
+
+export function isIntakePrompt(text:string) {
+  return questions(text).length>0
+}
+
+const VEHICLE = /\b(?:car|van|motorcycle|motorbike|bike|scooter|vehicle|voiture|moto|vehicule|loto|veyikil|(?:nissan )?march ak ?12|ak ?12 (?:nissan )?march|nissan march)\b(?! (?:driving |driver s )?(?:licen[cs]e|permit|insurance|registration|loan|keys?|rental))/g
+const LICENCE = /\b(?:(?:driving|car|motorcycle|driver s) )?(?:licen[cs]e|permis?|driving permit)\b/
+const OWN = /\b(?:i (?:now )?(?:have|own|ve got|ve|got)|j ai|je possede|mo ena) (?:an? |my |ma |mon |un |une |mo |enn? )?(?:own |personal |prop |propre )?$/
+const NONE = /\b(?:no|without|(?:do not|don t|dont|no longer) (?:own|have)|sans|pas de|pena|pa ena) (?:an? |my |ma |mon |un |une |mo |enn? )?(?:own |valid |prop |propre )?$/
+const INVALID = /\b(?:expired|invalid|not valid|no longer valid|suspended|provisional|learner|expiree?|pa valid|pas valide|perimee?)\b/
+const YES = /^(?:yes|oui|wi)(?: i do| i have one)?$/
+const SINCE = /^(?:yes|oui|wi) (?:since|depuis) ((?:19|20)\d\d)$/
+const NO = /^(?:no|non|pena|no i do not|no i don t)$/
+const CORRECTION = /^(?:actually|sorry|correction|i meant|in fact|now|i now|en fait|aster)\b/
+const UNCERTAIN = /\b(?:if|maybe|perhaps|si mo|si j|not sure|unsure|do i need|do you|my friend|my brother|my husband|my wife)\b/
+const IDENTIFIER = /\b(?:passport|nic|national id|id card|(?:licen[cs]e|permis?|id) (?:no|number|numero|\d+))\b/
+
+function vehicleAnswer(s: string, asked: boolean) {
+  let own = false, none = false
+  for (const v of s.matchAll(VEHICLE)) {
+    const before = s.slice(0, v.index)
+    if (NONE.test(before)) none = true
+    else if (OWN.test(before) || /^(?:my own |.* and my own )$/.test(before) || (asked && s === v[0])) own = true
+  }
+  if (own && none) return null
+  return own ? 'own' : none ? 'none' : undefined
+}
+
+// Keep a statement next to a question (e.g. "Are you hiring? I've my own
+// vehicle."). The question itself cannot provide an answer or imply consent.
+function statements(text: string) {
+  return text.split(/(?<=[?.!])|\n/).filter(p => !p.includes('?'))
+    .map(p => words(p.replace(/(^|,)\s*lives? (in|at) /gi, '$1 I live $2 ')))
+    .filter(s => s && !UNCERTAIN.test(s) && !IDENTIFIER.test(s) && !/^(?:can i|could i|will i|is it|are you|eski|est ce que)\b/.test(s))
+    .map(s => s.replace(/\bihave\b/g, 'i have').replace(/\bim from\b/g, 'i am from')
+      .replace(/\bdeiving licen/g, 'driving licen').replace(/\bpartime\b/g, 'part time')
+      .replace(/^(?:yes )?(?:do )?(have|got) /, 'i $1 ')
+      .replace(/^yes own private car\b/, 'yes i own a car').replace(/\bcar lives at /, 'car i live at ')
+      .replace(/\bi have both (?:a |an )/, 'i have a '))
+    .join(' ')
+}
+
+/** Read only a chronological recruitment exchange. No staff notes, order
+ * information, booking consent or hiring decisions belong in these facts. */
+export function intakeFacts(messages: readonly Message[]): IntakeFacts {
+  const facts: IntakeFacts = { vehicle: null, home: null, licence: null, availability: null }
+  let pending: Question[] = []
+  let allowTown = true
+  for (const { role, text } of messages) {
+    if (role === 'team') {
+      pending = questions(text)
+      allowTown = pending.includes('home')
+      continue
+    }
+    const s = statements(text)
+    if (!s || /^\d+$/.test(s)) {
+      pending = []
+      continue
+    }
+    const corrected = CORRECTION.test(s)
+    const answer = corrected ? s.replace(CORRECTION, '').trim() : s
+    const home = homeAnswer(answer, pending.includes('home'), allowTown || corrected)
+    const vehicle = vehicleAnswer(s, pending.includes('vehicle'))
+    const licence = LICENCE.exec(s)
+    const full = /\b(?:full ?time|temps plein|plein temps)\b/.test(s)
+    const part = /\b(?:part ?time|temps partiel|mi temps)\b/.test(s)
+    const given = new Set<Question>()
+    if (home) {
+      facts.home = !facts.home || corrected || facts.home === home ? home : null
+      given.add('home')
+    }
+    if (vehicle !== undefined) {
+      facts.vehicle = facts.vehicle === 'none' && vehicle === 'own' && !corrected ? null : vehicle
+      given.add('vehicle')
+    }
+    if (licence) {
+      const before = s.slice(0, licence.index)
+      if (NONE.test(before) || INVALID.test(s)) { facts.licence = 'invalid'; given.add('licence') }
+      else if (OWN.test(before.replace(/valid $/, '')) || /^valid $/.test(before) ||
+          (vehicle === 'own' && /\b(?:and|et|ek) (?:a |my |un |mon |mo )?(?:valid )?$/.test(before)) ||
+          /\b(?:my (?:driving )?licen[cs]e is valid|mon permis est valide|mo permi valid)\b/.test(s)) {
+        facts.licence = facts.licence === 'invalid' && !corrected ? null : 'valid'
+        given.add('licence')
+      }
+    }
+    if (full || part) {
+      const preference = full === part || /\b(?:not|no longer|pas|pa|either|both|currently working|i work|i don t want|full or part|full part)\b/.test(s)
+        ? null : full ? 'full' : 'part'
+      facts.availability = !facts.availability || corrected || facts.availability === preference ? preference : null
+      given.add('availability')
+    }
+    const left = pending.filter(q => !given.has(q))
+    // A paired vehicle/home prompt has one yes/no question only once the
+    // town was actually supplied. Never consume a plain yes for two fields.
+    const withTown = given.has('home') && /^(?:yes|oui|wi) /.test(s) && town(s.replace(/^(?:yes|oui|wi) (?:in |at |a |dan )?/, ''))
+    const withTime = given.has('availability') && /^(?:yes|oui|wi) (?:full ?time|part ?time|temps plein|plein temps|temps partiel|mi temps)$/.test(s)
+    const since = SINCE.exec(s)
+    const licenceSince = since && Number(since[1]) <= new Date().getFullYear() && left[0] === 'licence'
+    if (left.length === 1 && (withTown || withTime || licenceSince || YES.test(s) || NO.test(s))) {
+      const no = NO.test(s)
+      if (left[0] === 'vehicle') facts.vehicle = no ? 'none' : 'own'
+      if (left[0] === 'licence') facts.licence = no ? 'invalid' : 'valid'
+      if (left[0] === 'clarifyFull' && !no && !withTown && /^(?:yes|oui|wi)$/.test(s)) facts.availability = 'full'
+      pending = []
+    } else pending = given.size ? left : []
+    allowTown = pending.includes('home') || (allowTown && !home)
+  }
+  return facts
+}

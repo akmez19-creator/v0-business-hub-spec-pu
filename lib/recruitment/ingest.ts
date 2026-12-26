@@ -1,7 +1,10 @@
 import 'server-only'
 import type { Client } from 'pg'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
-import { audit, control, type RecordRow } from './store'
+import { audit, control, slots, type RecordRow } from './store'
+import { acceptedWindow } from './invitations'
+import { isIntakePrompt } from './intake'
+import type { Slot } from './contract'
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
 
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
@@ -18,7 +21,7 @@ with incoming as (
     c.customer_name as name,coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}',r.ad_id) as ad,
     r.ad_name as ad_name,coalesce(m.raw#>>'{message,mid}'=m.mid and m.raw#>>'{sender,id}'=m.psid
       and m.raw#>>'{message,text}'=m.body and m.raw#>'{message,attachments}' is null,false) as plain,
-    prev.body as previous,prev.direction as prev_direction,prev.mid as previous_id
+    prev.body as previous,prev.direction as prev_direction,prev.mid as previous_id,false as quoted
   from public.messenger_conversations c join public.messenger_messages m using(page_id,psid)
   left join lateral (select k.ad_id,k.ad_name from public.inbox_ad_clicks k where k.channel='messenger'
     and k.page_id=m.page_id and k.customer_id=m.psid
@@ -33,7 +36,7 @@ with incoming as (
   select 'whatsapp',m.phone_number_id,m.wa_id,m.id,m.body,m.created_at,c.profile_name,m.ad_id,m.ad_headline,
     coalesce(m.type='text' and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id and m.raw#>>'{text,body}'=m.body
       and m.raw->'context' is null and coalesce(m.raw#>>'{_inbox,contentSource}','')='webhook',false),
-    prev.body,prev.direction,prev.id
+    prev.body,prev.direction,prev.id,m.raw->'context' is not null
   from public.whatsapp_conversations c join public.whatsapp_messages m using(phone_number_id,wa_id)
   left join lateral (select body,direction,id from public.whatsapp_messages p where p.phone_number_id=m.phone_number_id
     and p.wa_id=m.wa_id and p.created_at between m.created_at-interval '7 days' and m.created_at
@@ -46,6 +49,28 @@ select i.*,exists(select from recruitment.turns t where t.channel=i.channel
 from incoming i where not exists(select from recruitment.turns t where t.channel=i.channel and t.inbound_id=i.id)
 order by i.created_at,i.id`
 
+// A WhatsApp swipe-reply can answer the last intake question or explicitly
+// accept the invitation immediately preceding it on this exact thread.
+// Compare the entire webhook content so forwarded, attachment and referral
+// payloads cannot qualify. Reservation rechecks the exchange and diary.
+const quotedRecruitmentReply = `
+select 1 from public.whatsapp_messages m
+join public.whatsapp_conversations c using(phone_number_id,wa_id)
+join public.whatsapp_messages sent on sent.phone_number_id=m.phone_number_id and sent.wa_id=m.wa_id
+join recruitment.turns t on t.channel='whatsapp' and t.outbound_id=sent.id and t.applicant_id=$6
+where m.phone_number_id=$1 and m.wa_id=$2 and m.id=$3 and m.direction='in' and m.type='text'
+  and sent.id=$4 and sent.direction='out' and sent.type='text' and sent.status in ('sent','delivered','read')
+  and sent.created_at<m.created_at and sent.body=$5 and t.reply=sent.body and t.status='sent'
+  and not t.resolved and not t.restricted and t.reason is null
+  and m.raw#>>'{_inbox,contentSource}'='webhook' and m.ad_id is null and m.media_id is null
+  and regexp_replace(c.display_phone,'[^0-9]','','g') ~ '^[0-9]{5,15}$'
+  and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id')='string')
+  and (m.raw-'_inbox'-'from_user_id')=jsonb_build_object('type','text','id',m.id,'from',m.wa_id,
+    'timestamp',extract(epoch from m.created_at)::bigint::text,'text',jsonb_build_object('body',m.body),
+    'context',jsonb_build_object('from',regexp_replace(c.display_phone,'[^0-9]','','g'),'id',sent.id))
+  and not exists(select from public.whatsapp_messages x where x.phone_number_id=m.phone_number_id
+    and x.wa_id=m.wa_id and x.created_at>=sent.created_at and x.id not in (m.id,sent.id))`
+
 export async function ingest(db:Client):Promise<{id:string,inbound:string}[]> {
   const c=await control(db,true)
   const now = (await db.query('select now() as at')).rows[0].at as Date
@@ -53,6 +78,7 @@ export async function ingest(db:Client):Promise<{id:string,inbound:string}[]> {
   const rows=(await db.query(incoming,[from,now,businesses.map(b=>b.pageId),businesses.map(b=>b.phoneNumberId)])).rows
   const seen=new Set<string>()
   const latest=new Map<string,string>()
+  let diary:Slot[]|undefined
   for (const m of rows) {
     const business=businesses.find(b=>(m.channel==='messenger'?b.pageId:b.phoneNumberId)===m.owner)
     if (!business || !/^\d{5,30}$/.test(m.contact)) continue
@@ -68,7 +94,15 @@ export async function ingest(db:Client):Promise<{id:string,inbound:string}[]> {
     const a=(await db.query(`insert into recruitment.applicants(channel,business,contact,name,stage)
       values($1,$2,$3,$4,$5) on conflict(business,channel,contact) do update set updated_at=now()
       returning id,stage`,[m.channel,business.code,m.contact,name,c.settings.intake==='waitlist'?'waitlist':'new'])).rows[0]
-    const reason=mixed?'Mixed enquiry. Coordinate with Lead Desk before replying.':!m.plain?'Check the original message and any attachments.':null
+    let verifiedQuote=false
+    if (!mixed && m.channel==='whatsapp' && m.quoted && m.previous_job && m.prev_direction==='out' && a.stage==='new') {
+      diary ??= await slots(db)
+      if (acceptedWindow(m.body??'',m.previous,diary,c.settings.location) || isIntakePrompt(m.previous??'')) {
+        const proof=await db.query(quotedRecruitmentReply,[m.owner,m.contact,m.id,m.previous_id,m.previous,a.id])
+        verifiedQuote=proof.rows.length===1
+      }
+    }
+    const reason=mixed?'Mixed enquiry. Coordinate with Lead Desk before replying.':!m.plain && !verifiedQuote?'Check the original message and any attachments.':null
     await db.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,restricted,reason)
       values($1,$2,$3,$4,$5,$6,$7)`,[m.channel,m.id,a.id,m.created_at,mixed?'[Recruitment and customer enquiry]':m.body?.slice(0,4000)||'[Attachment]',mixed,reason])
     seen.add(m.channel+':'+m.id)

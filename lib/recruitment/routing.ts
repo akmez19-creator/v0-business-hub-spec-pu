@@ -4,6 +4,8 @@ import type { Settings, Slot, Stage } from './contract'
 import type { Reading } from './understand'
 import { interviewDocuments, invitation, type Lang } from './invitations'
 import { alreadyApplied, applicationReceipt } from './application'
+import { intakeFacts, type IntakeFacts } from './intake'
+import { intakeQuestions, payAnswer } from './questions'
 
 const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -104,6 +106,7 @@ type ReplyInput = {
   lastReply?: string | null
   acknowledged?: boolean
   reading?: Reading | null
+  facts?: IntakeFacts
   window?: Slot
 }
 type Reply = { draft: string | null, reason: string | null, automatic: boolean }
@@ -122,7 +125,7 @@ function mentionsHome(text: string) {
 const VEHICLE = /\b(?:car|van|motorcycle|motorbike|bike|scooter|vehicle|voiture|moto|vehicule|loto|transpor|veyikil)\b/
 const mentionsVehicle = (s:string) => VEHICLE.test(s) || MARCH_MODEL.test(s)
 const LICENCE = /\b(?:licen[cs]e|permis|permi|driving permit)\b/
-const AVAILABILITY = /\b(?:full ?time|part ?time|temps (?:plein|partiel)|plein temps|mi temps)\b/
+const AVAILABILITY = /\b(?:full ?time|part ?time|partime|temps (?:plein|partiel)|plein temps|mi temps)\b/
 const FILL_TIME = /\bfill ?time\b/
 const CLARIFY = [
   'Did you mean you’re looking for full-time work?',
@@ -145,7 +148,7 @@ const ENQUIRY = /\b(?:hiring|vacanc(?:y|ies)|apply|applying|postul\w*|postil\w*|
 const APPLY = /\b(?:(?:how|where) (?:to |do i |can i |should i )?apply|comment (?:faire pour )?postuler|kouma (?:mo )?(?:kapav )?(?:aplike|postile))\b/
 const NEXT = /\b(?:what (?:are |is |s )?(?:the )?next(?: steps?)?|what happens (?:now|next)|la suite|prochaine etape|ki prosenn etap|ki pou arive apre)\b/
 const UNVERIFIED = /\b(?:shifts?|hours?|horaires?|requirements?|conditions?|age|company|schedules?|routes?|zones?|weekends?|start|location|adresse|debut|experience|insurance|ki ler|ki zour|how long|when will|quand|brn|morality|moralite)\b/
-const availability = (s:string) => /\b(?:part ?time|temps partiel|mi temps)\b/.test(s) ? 'part' : 'full'
+
 
 /**
  * Bounded wording only. This function never books, sends, updates attendance,
@@ -159,6 +162,14 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   if (!['new', 'waitlist', 'shortlisted'].includes(stage)) return hold('Review the existing application or appointment.')
   const collecting = stage === 'new' && settings.collect && settings.intake === 'open'
   if (reading?.intent==='staff') return hold('Review the applicant’s question with the team.')
+  if (collecting && !input.acknowledged && input.lastReply==='Thanks for clarifying. Are you asking about applying for work as a delivery rider?' && shortAffirmative(text)) {
+    return {draft:'Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?',reason:null,automatic:settings.mode==='automatic'}
+  }
+  const facts=input.facts??intakeFacts([
+    ...history.map(text=>({role:'applicant' as const,text})),
+    ...(input.lastReply?[{role:'team' as const,text:input.lastReply}]:[]),
+    ...text.split('\n').map(text=>({role:'applicant' as const,text})),
+  ])
   const apply = APPLY.test(s) || reading?.intent==='apply'
   const next = NEXT.test(s) || reading?.intent==='next'
   const question = apply || next
@@ -172,8 +183,15 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   const confirmed = collecting && agreed && !UNCLEAR.test(s) && !AVAILABILITY.test(s) && askedFullTime(input.lastReply) &&
     history.some(h => FILL_TIME.test(words(h))) && (!text.includes('?') || question || PAY.test(s))
   const correction = askedFullTime(input.lastReply) && /^(?:no|non|nope) (?:part time|temps partiel|mi temps)$/.test(s)
+  const latest=intakeFacts([
+    ...(input.lastReply?[{role:'team' as const,text:input.lastReply}]:[]),
+    ...text.split('\n').map(text=>({role:'applicant' as const,text})),
+  ])
+  const detailed = !!input.lastReply && !askedFullTime(input.lastReply) && !text.includes('?') &&
+    !PAY.test(s) && !INTERVIEW.test(s) && !UNCLEAR.test(s) &&
+    !!(latest.vehicle || latest.home || latest.licence==='valid' || latest.availability)
   const intakeAnswer = collecting && !PAY.test(s) && !INTERVIEW.test(s) && !text.includes('?') &&
-    (history.some(h=>employment(words(h))) || !!input.lastReply) && (
+    (history.some(h=>employment(words(h))) || !!input.lastReply) && (detailed ||
       (/^(?:yes i (?:have|own)|oui j ai|wi mo ena)\b/.test(s) && mentionsVehicle(s)) ||
       (!UNCLEAR.test(s) && /^(?:yes i have (?:a |my )?(?:valid )?(?:driving )?licen[cs]e|oui j ai (?:un |mon |le )?permis|wi mo ena (?:enn |mo )?permi|(?:yes|oui|wi) (?:full ?time|part ?time|fill ?time|temps plein|temps partiel|plein temps|mi temps))\b/.test(s)))
   if (STAFF.test(s) || OUTCOME.test(s) || APPOINTMENT.test(s) ||
@@ -186,7 +204,6 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   const local = (en: string, fr: string, kr: string) => language === 'French' ? fr : language === 'Mauritian Kreol' ? kr : en
   const lang:Lang = language==='French'?'fr':language==='Mauritian Kreol'?'mfe':'en'
   const reply = (draft: string): Reply => ({ draft, reason: null, automatic: settings.mode === 'automatic' })
-  const known = ' ' + words([...history, details, text].join(' ')) + ' '
   const initial = ENQUIRY.test(s) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplicant || reading?.intent==='interest' ||
     /^(?:(?:hi|hello|bonjour|bonzur) )?(?:i am |i m |mo |je suis )?(?:interested|interess?e?e?)(?: in (?:this|the post))?$/.test(s)
   if (INTERVIEW.test(s)) {
@@ -213,44 +230,41 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   if (UNVERIFIED.test(s) || (/\bwhere\b/.test(s) && !apply)) return hold('The team should verify this job detail.')
   if (PAY.test(s) || reading?.intent==='pay' || (VEHICLE.test(s) && /\b(?:how much|combien|komie|konbien)\b/.test(s))) {
     if (!settings.faq || !Number.isInteger(settings.rate) || settings.rate <= 0 || settings.rate > 9999 || /\b(?:rs|mur|same|meme|more|less|higher|lower|exception|south|north|sud|nord|\d+)\b/.test(s)) return hold('Ask staff to verify the pay terms.')
-    const monthly = local('For rider recruitment without a vehicle, the team can confirm the fixed monthly salary.', 'Pour le recrutement sans véhicule, notre équipe peut vous préciser le salaire mensuel fixe.', 'Pou travay livreur san veyikil, nou lekip kapav konfirm saler fix par mwa.')
-    if (/\b(?:no|without|(?:don t|do not|dont) (?:own|have)|sans|pas de|pena|san) (?:a |my own |my |mon |de |enn |mo prop |mo |own )?(?:car|bike|motorbike|motorcycle|van|vehicle|voiture|vehicule|veyikil|loto|moto|scooter)\b/.test(known)) return reply(monthly)
-    const rate = 'Rs ' + settings.rate
-    const own = local('For rider recruitment with your own vehicle, the rate is ' + rate + ' per successful customer delivery.',
-      'Pour le recrutement avec votre propre véhicule, le tarif est de ' + rate + ' par livraison réussie par client.',
-      'Pou travay livreur avek ou prop veyikil, tarif-la ' + rate + ' par livrezon reisi par kliyan.')
-    return reply(mentionsVehicle(known) ? own : own + ' ' + monthly)
+    const explicitlyWithout=/\b(?:no|without|(?:don t|do not|dont) (?:own|have)|sans|pas de|pena|san) (?:a |my own |my |mon |de |enn |mo prop |mo |own )?(?:car|bike|motorbike|motorcycle|van|vehicle|voiture|vehicule|veyikil|loto|moto|scooter)\b/.test(s)
+    const answer=payAnswer(settings.rate,explicitlyWithout?'none':mentionsVehicle(s)?'own':facts.vehicle,lang)
+    if (!answer) return hold('Ask staff to verify the pay terms.')
+    const next=collecting&&!input.acknowledged&&input.lastReply?intakeQuestions(facts,lang)[0]:null
+    return reply(answer+(next?' '+next:''))
   }
   if (question && !settings.faq) return hold('Application questions are with staff.')
   if (question && input.acknowledged && stage==='new') return reply(alreadyApplied[lang])
   const townAnswer = !!input.lastReply && /town or village|ville ou quel village|ki landrwa/.test(input.lastReply) &&
     !text.includes('?') && !!zoneForLocality(s)
-  if (!collecting || (!initial && !question && !townAnswer && !mentionsVehicle(s) && !LICENCE.test(s) && !AVAILABILITY.test(s) && !FILL_TIME.test(s) && !confirmed)) return hold('Check the application and the latest question.')
+  if (!collecting || (!initial && !question && !detailed && !townAnswer && !mentionsVehicle(s) && !LICENCE.test(s) && !AVAILABILITY.test(s) && !FILL_TIME.test(s) && !confirmed)) return hold('Check the application and the latest question.')
   if (input.acknowledged) return hold('Application already acknowledged. Check any additional details.')
   if (FILL_TIME.test(s)) {
     if (askedFullTime(input.lastReply) || text.includes('?') || UNCLEAR.test(s) || AVAILABILITY.test(s) ||
         (!input.lastReply && !history.some(h => employment(words(h))))) return hold('Check the applicant’s availability.')
     return reply(local(...CLARIFY))
   }
-  const questions: string[] = []
-  if (!mentionsVehicle(known)) questions.push(local('Do you have your own vehicle?', 'Avez-vous votre propre véhicule ?', 'Eski ou ena ou prop veyikil?'))
-  if (!mentionsHome(known)) questions.push(local('Which town or village do you live in?', 'Dans quelle ville ou quel village habitez-vous ?', 'Dan ki landrwa ou reste?'))
-  if (!LICENCE.test(known)) questions.push(local('Do you have a valid driving licence?', 'Avez-vous un permis de conduire valide ?', 'Eski ou ena enn permi kondir valid?'))
-  if (!confirmed && !AVAILABILITY.test(known)) questions.push(local('Are you looking for full-time or part-time work?', 'Cherchez-vous un poste à plein temps ou à temps partiel ?', 'Eski ou pe rod travay full-time ouswa part-time?'))
+  if (facts.licence==='invalid') return hold('Check the applicant’s driving licence with them.')
+  const availability=correction ? 'part' : confirmed ? 'full' : facts.availability
+  const questions=intakeQuestions({...facts,availability},lang)
   if (!questions.length) {
-    // Staff notes may spare a redundant question, but cannot complete an application.
-    const answers = [...history, ...text.split('\n')].filter(h=>!h.includes('?')).map(words)
-    const preference = answers.filter(h=>AVAILABILITY.test(h) && !UNCLEAR.test(h)).at(-1)
-    if ((confirmed || correction || question || townAnswer || LICENCE.test(s) || AVAILABILITY.test(s) || mentionsVehicle(s)) &&
-        (!text.includes('?') || question) && (correction || !UNCLEAR.test(s)) && answers.some(mentionsVehicle) && answers.some(mentionsHome) &&
-        answers.some(h => LICENCE.test(h) && !UNCLEAR.test(h)) && (confirmed || correction || preference)) {
-      const part = correction || (!confirmed && availability(preference!)==='part')
-      return reply(applicationReceipt(part,lang,input.window,settings.location))
+    // A staff note, a location keyword or a question alone cannot qualify someone.
+    if ((confirmed || correction || question || detailed || townAnswer || LICENCE.test(s) || AVAILABILITY.test(s) || mentionsVehicle(s)) &&
+        (!text.includes('?') || question) && (correction || !UNCLEAR.test(s)) && availability) {
+      return reply(applicationReceipt(availability==='part',lang,input.window,settings.location))
     }
     return hold('Application details received. Staff can review the next step.')
   }
+  if (details && (mentionsVehicle(details) || mentionsHome(words(details)) || LICENCE.test(words(details))) &&
+      !input.lastReply && !initial) return hold('Check the existing staff notes before requesting further details.')
   const prefix = question ? local('You can apply right here in this chat.', 'Vous pouvez postuler directement ici.', 'Ou kapav aplik direk isi dan chat.') :
     input.lastReply ? local('Thanks for the details.', 'Merci pour ces précisions.', 'Mersi pou sa bann detay-la.') :
     local('Thanks for getting in touch about rider recruitment.', 'Merci de nous avoir contactés pour le recrutement de livreurs.', 'Mersi pou ou lintere dan travay livreur.')
-  return reply(prefix+' '+questions.slice(0, question ? 1 : 2).join(' '))
+  // Ask at most one yes/no question at a time. A place or work preference
+  // can be supplied in the same message without a second ambiguous "yes".
+  const limit=question || (!facts.vehicle && !!facts.home && !facts.licence) ? 1 : 2
+  return reply(prefix+' '+questions.slice(0,limit).join(' '))
 }

@@ -6,7 +6,8 @@ import { todayInMauritius } from '../business-date'
 import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
-import { conversation } from './conversation'
+import { applicantFacts, conversation } from './conversation'
+import { jobQuestion } from './questions'
 import { alternateDateReply } from './invitations'
 import type { Reading } from './understand'
 import type { Applicant, Command, Desk, Role, Settings, Slot, Stage } from './contract'
@@ -115,7 +116,15 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
     return {open:true,draft,automatic:!!draft && settings.mode==='automatic',
       reason:draft?null:'Check the application and the latest question.'}
   }
-  const result=planRecruitmentReply({text:pending.map(x=>x.body).join('\n'),settings,stage:a.stage,slot:a.stage==='shortlisted'?slot:null,
+  const facts=applicantFacts(turns)
+  const text=pending.map(x=>x.body).join('\n')
+  const booked=a.stage==='scheduled' && a.slot_id?diary.find(s=>s.id===a.slot_id):undefined
+  if ((a.stage==='new'&&!a.slot_id) || booked) {
+    const draft=jobQuestion({text,previous:previous?.reply??'',facts,settings,diary,booked,acknowledged:t.acknowledged,reading})
+    if (draft) return {open:true,draft,automatic:settings.mode==='automatic',reason:null}
+  }
+  const result=planRecruitmentReply({text,settings,stage:a.stage,slot:a.stage==='shortlisted'?slot:null,
+    facts,
     name:a.name, details:a.details, lastReply:previous?.reply, acknowledged:t.acknowledged,reading,window,
     history:turns.filter(x=>!x.restricted && !x.reason && t.received.getTime()-x.received.getTime()<7*86400_000).map(x=>x.body).reverse()})
   return {...result,open:true,automatic:result.automatic && settings.mode==='automatic' && !t.reason && !result.reason}
@@ -132,7 +141,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     }
     const mine=a.owner_id===actor.id
     return {id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
-      details:a.details,owner:a.owner_name,mine,messages,sendStatus:last?.status??null,
+      details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:last?.status??null,
       lastAt:(last?.received??a.updated_at).toISOString(),draft:p.draft,reason:p.reason,
       canReply:p.open && (!a.owner_id || mine)}
   })

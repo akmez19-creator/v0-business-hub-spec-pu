@@ -15,6 +15,10 @@
   overflow-wrap: anywhere;
 }
 .desk * { min-width: 0 }
+.answers { display: grid; grid-template-columns: repeat(auto-fit,minmax(126px,1fr)); gap: 8px; margin: 9px 0 }
+.answers > div { border-left: 2px solid var(--line); padding: 3px 9px }
+.answers dt { color: var(--soft); font-size: 12px }
+.answers dd { margin: 2px 0 0; font-weight: 600 }
 .desk h1 { font-size: clamp(21px, 4cqw, 27px); letter-spacing: -.035em; font-weight: 650 }
 .desk h2 { font-size: 17px; font-weight: 600; letter-spacing: -.015em }
 .desk h3 { font-weight: 600; font-size: 15px }

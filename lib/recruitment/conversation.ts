@@ -2,6 +2,20 @@ import type { Turn } from './store'
 import { explanationLanguage, isProgressQuestion, receiptLanguage } from './application'
 import { contextualFollowUp } from './followup'
 import type { Lang } from './invitations'
+import { intakeFacts } from './intake'
+
+// Keep the original team questions alongside applicant answers. A generic
+// "yes" only has meaning inside its own uninterrupted recruitment exchange.
+export function applicantFacts(turns: Turn[]) {
+  const messages: {role:'team'|'applicant',text:string}[] = []
+  for (const t of turns) {
+    if (t.restricted || t.resolved || t.reason || (t.status && t.status!=='sent' && t.status!=='sending') ||
+        turns[0].received.getTime()-t.received.getTime()>=7*86400_000) break
+    if (t.status==='sent' && t.reply && t.outbound_id) messages.push({role:'team',text:t.reply})
+    messages.push({role:'applicant',text:t.body})
+  }
+  return intakeFacts(messages.reverse())
+}
 
 // Only link separated questions when every intervening turn is an unanswered
 // nudge about a confirmed receipt. sameExchange rechecks this entire sequence

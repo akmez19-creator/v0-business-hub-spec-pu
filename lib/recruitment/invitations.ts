@@ -4,7 +4,7 @@ import { todayInMauritius } from '../business-date'
 export type Lang = 'en' | 'fr' | 'mfe'
 export const languages = ['en','fr','mfe'] as const
 const zone = 'Indian/Mauritius'
-function windowText(slot:Slot, language:Lang) {
+export function windowText(slot:Slot, language:Lang) {
   const day = new Intl.DateTimeFormat(language==='en'?'en-GB':'fr-FR', {
     timeZone:zone,weekday:'long',day:'numeric',month:'long',year:'numeric',
   }).format(new Date(slot.start))
@@ -59,11 +59,18 @@ function offeredWindow(sent:string, slots:Slot[], place:string, purpose:'booking
   return null
 }
 
+export function offeredInterview(sent:string, slots:Slot[], place:string): {slot:Slot,lang:Lang}|null {
+  return offeredWindow(sent,slots,place,'booking')
+}
+
 // Match what we actually offered. Never let the model or applicant choose a
 // slot ID, create an appointment from a generic yes, or switch to a newer date.
 export function acceptedWindow(text:string, sent:string|null, slots:Slot[], place:string) {
-  if (!sent || !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présent[e]?)?|wi(?: mo pou vini)?)[.!\s]*$/iu.test(text.trim())) return null
-  const offered=offeredWindow(sent,slots,place,'booking')
+  // Allow a comma in an existing phrase and a stretched standalone "oui"/"wi".
+  // Preserve question marks, conditions and any other words for staff review.
+  const answer=text.trim().replace(/^(yes|oui|wi), ?(?=\p{L})/iu,'$1 ')
+  if (!sent || !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présente?)?|wi(?: mo pou vini)?|(?:ou|w)i{2,6})[.!\s]*$/iu.test(answer)) return null
+  const offered=offeredInterview(sent,slots,place)
   if (!offered) return null
   const {slot,lang}=offered
   const when=windowText(slot,lang)
