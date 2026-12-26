@@ -1,13 +1,21 @@
 'use client'
 
 import { useMemo, useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
+import dynamic from 'next/dynamic'
+import Link from 'next/link'
+import { googleDeliveryStops } from '@/lib/google-delivery-stops'
 
 import { DeliveryMap, type DeliveryPin, type RegionCluster, type DeliveryRegionGroup } from '@/components/delivery-map/delivery-map'
 import { selectedRegionOrder, type MapRegionOrders } from '@/lib/map-region-order'
 import { getRegionCoords } from '@/lib/mauritius-regions'
 import { hasUsableDeliveryPin, verifiedAddress } from '@/lib/delivery-address'
 import { MapPin, Users, ChevronDown } from 'lucide-react'
+
+const GoogleRound = dynamic(() => import('@/components/delivery-map/google-round').then(m => m.GoogleRound), {
+  ssr: false,
+  loading: () => <div className="grid h-dvh place-items-center" role="status">Opening Google Maps…</div>,
+})
 
 const MAPS_URL_REGEX = new RegExp(
   'https?://(maps\\.app\\.goo\\.gl|goo\\.gl/maps|www\\.google\\.com/maps|maps\\.google\\.com|google\\.com/maps)[^\\s)}"\'\\]]*',
@@ -60,9 +68,14 @@ interface MapPageContentProps {
 
 export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDate, apiKey, userName, userPhoto, warehouseLat, warehouseLng, warehouseName, customTemplates, defaultRiderId, riderJuicePolicies = {}, deviceType = 'apple' }: MapPageContentProps) {
   const router = useRouter()
+  const params = useSearchParams()
+  const googleView = params.get('view') === 'google'
+  const requested = googleView ? params.get('rider') : null
   // Default to the contractor's own rider if they have multiple riders
   const [selectedRiderId, setSelectedRiderId] = useState<string>(
-    defaultRiderId && Object.keys(riderMap).length > 1 ? defaultRiderId : 'all'
+    requested && (requested === 'all' || requested === 'unassigned' || Object.hasOwn(riderMap, requested))
+      ? requested
+      : defaultRiderId && Object.keys(riderMap).length > 1 ? defaultRiderId : 'all'
   )
   const [riderDropdownOpen, setRiderDropdownOpen] = useState(false)
 
@@ -331,12 +344,32 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
     }
   }, [filteredDeliveries, riderMap])
 
-  const totalRegionClients = regions.reduce((sum, r) => sum + r.count, 0)
+  const order = selectedRegionOrder(regionOrders, selectedRiderId)
+  const googleStops = useMemo(() => googleView
+    ? googleDeliveryStops(regionGroups, filteredDeliveries, order) : [], [googleView, regionGroups, filteredDeliveries, order])
+  // Use the same authenticated, filtered round. No second map or camera sync.
+  if (googleView) {
+    return <GoogleRound
+      stops={googleStops} deliveryDate={deliveryDate} orderSource={order?.source}
+      initialStopId={params.get('stop') || undefined}
+      riderId={selectedRiderId} riderMap={riderMap} allowUnassigned={!!riderDeliveryCounts.unassigned}
+      onRiderChange={setSelectedRiderId}
+      onClose={() => {
+        if (window.top === window && params.get('separate') === '1' && window.history.length === 1) window.close()
+        router.replace(window.location.pathname)
+      }}
+    />
+  }
+
+  const googleParams = new URLSearchParams({ view: 'google', rider: selectedRiderId })
+  const phone = params.get('__phone')
+  if (phone && typeof window !== 'undefined' && window.__mbmPhone === phone) googleParams.set('__phone', phone)
+  const googleHref = '?' + googleParams.toString()
 
   return (
     <div className="h-screen w-screen relative overflow-hidden bg-black">
       {(exactPins.length > 0 || regions.length > 0) ? (
-        <DeliveryMap deliveries={exactPins} regions={regions} regionGroups={regionGroups} clientListOrder={selectedRegionOrder(regionOrders, selectedRiderId)} apiKey={apiKey} userName={userName} userPhoto={userPhoto} warehouseLat={warehouseLat} warehouseLng={warehouseLng} warehouseName={warehouseName} className="h-full w-full" backHref="/dashboard/contractors" customTemplates={customTemplates} riderColorMap={hasMultipleRiders ? riderColorMapData : undefined} riderJuicePolicies={riderJuicePolicies} deviceType={deviceType} allDeliveriesCount={deliveries.length} riderDeliveryCounts={riderDeliveryCounts} />
+        <DeliveryMap deliveries={exactPins} regions={regions} regionGroups={regionGroups} clientListOrder={order} googleRoundHref={googleHref + '&separate=1'} apiKey={apiKey} userName={userName} userPhoto={userPhoto} warehouseLat={warehouseLat} warehouseLng={warehouseLng} warehouseName={warehouseName} className="h-full w-full" backHref="/dashboard/contractors" customTemplates={customTemplates} riderColorMap={hasMultipleRiders ? riderColorMapData : undefined} riderJuicePolicies={riderJuicePolicies} deviceType={deviceType} allDeliveriesCount={deliveries.length} riderDeliveryCounts={riderDeliveryCounts} />
       ) : (
         <div className="h-full flex items-center justify-center">
           <div className="text-center space-y-3 px-6">
@@ -345,6 +378,7 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
             </div>
             <p className="text-sm font-medium text-white/60">No locations available</p>
             <p className="text-xs text-white/30 max-w-xs">Pins appear when clients share GPS or addresses are geocoded.</p>
+            <Link className="inline-block rounded-xl bg-teal-800 px-4 py-3 text-sm font-bold text-white" href={googleHref} prefetch={false}>Google Maps</Link>
           </div>
         </div>
       )}

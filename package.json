@@ -92,6 +92,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "0.3.14",
     "@tailwindcss/postcss": "^4.1.9",
+    "@types/google.maps": "3.67.1",
     "@types/node": "^22",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
