@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { ArrowUpRight, ChevronDown, ChevronRight, Grid2X2, Home, LogOut, Search, Smartphone, Star, User, X } from 'lucide-react'
@@ -15,16 +15,16 @@ import styles from './admin-app-workspace.module.css'
 import { AdminHomeLink } from './admin-home-link'
 import { AdminAccountPanel } from './admin-account-panel'
 
-const pages = getAdminNavigationDestinations()
 const defaultPins = ['/dashboard/inbox', '/dashboard/deliveries', '/dashboard/deliveries/inventory', '/dashboard/deliveries/collections']
 
-export function AdminAppWorkspace({ profile, children }: { profile: Profile; children: ReactNode }) {
+export function AdminAppWorkspace({ profile, children, showMcb = false }: { profile: Profile; children: ReactNode; showMcb?: boolean }) {
+  const pages = useMemo(() => getAdminNavigationDestinations(showMcb), [showMcb])
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const router = useRouter()
   const isHome = pathname === '/dashboard'
   const moduleId = isHome ? searchParams.get('module') : null
-  const current = findAdminDestination(pathname, searchParams.toString())
+  const current = findAdminDestination(pathname, searchParams.toString(), pages)
   const isTv = adminTvDestinations.some(page => page.href === current?.href)
   const activeModule = adminModules.find(module => module.id === (isHome ? moduleId : current?.group))
   const currentTitle = isHome ? activeModule?.label ?? 'Home' : pathname === '/dashboard/profile' ? 'Profile settings' : current?.label ?? 'Workspace'
@@ -50,7 +50,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
       if (saved && Array.isArray(saved.pins)) next = [...new Set<string>(saved.pins.filter((href: unknown): href is string => typeof href === 'string' && href !== '/dashboard' && pages.some(page => page.href === href)))].slice(0, 8)
     } catch { /* Preferences are optional. */ }
     setPreferences({ key: storageKey, pins: next })
-  }, [storageKey])
+  }, [storageKey, pages])
 
   useEffect(() => {
     setMenu(null)
@@ -142,7 +142,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
     <main ref={mainRef} id="akmez-workspace-content" tabIndex={-1} className={styles.main} data-dashboard-workspace>
       <div className={styles.content} data-dashboard-content data-home={isHome || undefined} data-tv={isTv || undefined}>
         {!isHome && activeModule && <nav className={styles.pageTabs} aria-label="Pages in this module">{pages.filter(page => page.group === activeModule.id).map(page => <Link key={page.href} href={page.href} prefetch={false} ref={current?.href === page.href ? activePageRef : undefined} aria-current={current?.href === page.href ? 'page' : undefined}>{page.label}</Link>)}</nav>}
-        {isHome ? <AdminModuleHome name={profile.name || 'there'} moduleId={moduleId} pins={pins} onTogglePin={togglePin} /> : children}
+        {isHome ? <AdminModuleHome destinations={pages} name={profile.name || 'there'} moduleId={moduleId} pins={pins} onTogglePin={togglePin} /> : children}
       </div>
     </main>
 
@@ -163,7 +163,7 @@ export function AdminAppWorkspace({ profile, children }: { profile: Profile; chi
         <div className={styles.dialogHeading}><div><DialogTitle>{menu === 'shortcuts' ? 'Your shortcuts' : menu === 'search' ? 'Find your next page' : 'Business modules'}</DialogTitle><DialogDescription>{menu === 'shortcuts' ? 'Your pinned pages, ready to open.' : 'The same workspace, wherever you are.'}</DialogDescription></div><button onClick={() => setMenu(null)} aria-label="Close workspace menu"><X aria-hidden="true" /></button></div>
         <label className={styles.dialogSearch}><Search aria-hidden="true" /><input ref={searchRef} value={query} onChange={event => setQuery(event.target.value)} placeholder="Search pages, tools, modules…" aria-label="Search workspace pages" />{query && <button aria-label="Clear menu search" onClick={() => { setQuery(''); searchRef.current?.focus() }}><X aria-hidden="true" /></button>}</label>
         <div className={styles.dialogContent}>
-          {menu === 'shortcuts' && !query.trim() ? <div className={styles.shortcutList}>{pins.length ? pins.map(href => { const page = pages.find(item => item.href === href); return page ? <div key={href}><Link href={href} prefetch={false} onClick={() => setMenu(null)}><page.icon aria-hidden="true" /><span>{page.label}</span><ChevronRight aria-hidden="true" /></Link><button aria-label={`Unpin ${page.label}`} onClick={() => togglePin(href)}><Star aria-hidden="true" /></button></div> : null }) : <p>Search for a page and select its star to add a shortcut.</p>}</div> : <AdminModuleBrowser query={query} pins={pins} onTogglePin={togglePin} onNavigate={() => setMenu(null)} />}
+          {menu === 'shortcuts' && !query.trim() ? <div className={styles.shortcutList}>{pins.length ? pins.map(href => { const page = pages.find(item => item.href === href); return page ? <div key={href}><Link href={href} prefetch={false} onClick={() => setMenu(null)}><page.icon aria-hidden="true" /><span>{page.label}</span><ChevronRight aria-hidden="true" /></Link><button aria-label={`Unpin ${page.label}`} onClick={() => togglePin(href)}><Star aria-hidden="true" /></button></div> : null }) : <p>Search for a page and select its star to add a shortcut.</p>}</div> : <AdminModuleBrowser destinations={pages} query={query} pins={pins} onTogglePin={togglePin} onNavigate={() => setMenu(null)} />}
         </div>
         <div className={styles.dialogFooter}><span>{notice || 'Your business. A simpler way around.'}</span><kbd>esc</kbd></div>
       </DialogContent>

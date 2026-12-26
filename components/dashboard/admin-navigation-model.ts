@@ -1,4 +1,4 @@
-import { Boxes, LayoutDashboard, Megaphone, Settings2, ShoppingBag, Truck, Tv, Users, Wallet } from 'lucide-react'
+import { Boxes, Landmark, LayoutDashboard, Megaphone, Settings2, ShoppingBag, Truck, Tv, Users, Wallet } from 'lucide-react'
 import type { UserRole } from '@/lib/types'
 import { navItems } from './navigation-config'
 import { findCurrentDestination, getNavigationDestinations, type NavigationDestination, type NavigationGroup } from './navigation-model'
@@ -49,18 +49,23 @@ const labelOverrides: Record<string, string> = {
   '/dashboard/deliveries/inventory': 'Stock on hand',
 }
 
-export function getAdminNavigationDestinations(): NavigationDestination[] {
+const mcbBanking: NavigationDestination = {
+  href: '/dashboard/admin/mcb', label: 'MCB Internet Banking', icon: Landmark, section: 'Finance', group: 'finance',
+  purpose: 'Open mcb.mu to check a balance or copy an amount for a card repayment or top-up.',
+}
+
+export function getAdminNavigationDestinations(showMcb = false): NavigationDestination[] {
   return [
     ...getNavigationDestinations('admin').map(page => {
       const group = groupOverrides[page.href] ?? page.group
       return { ...page, group, label: labelOverrides[page.href] ?? page.label, section: adminNavigationGroups.find(module => module.id === group)?.label ?? page.section }
     }),
+    ...(showMcb ? [mcbBanking] : []),
     ...adminTvDestinations,
   ]
 }
 
-export function findAdminDestination(pathname: string, query: string) {
-  const destinations = getAdminNavigationDestinations()
+export function findAdminDestination(pathname: string, query: string, destinations = getAdminNavigationDestinations()) {
   if (pathname === '/dashboard/ads' && new URLSearchParams(query).get('view') === 'tv') {
     return destinations.find(page => page.href === '/dashboard/ads?view=tv')
   }

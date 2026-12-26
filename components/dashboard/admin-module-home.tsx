@@ -6,11 +6,11 @@ import { adminModules, adminTvDestinations, getAdminNavigationDestinations } fro
 import styles from './admin-module-home.module.css'
 import { AdminHomeLink } from './admin-home-link'
 
-const destinations = getAdminNavigationDestinations()
-const pages = destinations.filter(page => page.href !== '/dashboard')
+const defaultDestinations = getAdminNavigationDestinations()
 const everydayPages = ['/dashboard/inbox', '/dashboard/deliveries', '/dashboard/deliveries/inventory', '/dashboard/deliveries/collections']
 
 type BrowserProps = {
+  destinations?: typeof defaultDestinations
   moduleId?: string | null
   query?: string
   pins?: string[]
@@ -19,7 +19,8 @@ type BrowserProps = {
 }
 
 /** The same module cards and page list power both the dashboard and mobile menu. */
-export function AdminModuleBrowser({ moduleId, query = '', pins = [], onTogglePin, onNavigate }: BrowserProps) {
+export function AdminModuleBrowser({ destinations = defaultDestinations, moduleId, query = '', pins = [], onTogglePin, onNavigate }: BrowserProps) {
+  const pages = destinations.filter(page => page.href !== '/dashboard')
   const active = adminModules.find(module => module.id === moduleId)
   const search = query.trim().toLocaleLowerCase()
   const results = pages.filter(page => search
@@ -48,7 +49,8 @@ export function AdminModuleBrowser({ moduleId, query = '', pins = [], onTogglePi
   })}</div>
 }
 
-export function AdminModuleHome({ name, moduleId, pins = everydayPages, onTogglePin }: BrowserProps & { name: string }) {
+export function AdminModuleHome({ destinations = defaultDestinations, name, moduleId, pins = everydayPages, onTogglePin }: BrowserProps & { name: string }) {
+  const pages = destinations.filter(page => page.href !== '/dashboard')
   const active = adminModules.find(module => module.id === moduleId)
   const shortcuts = pins.map(href => pages.find(page => page.href === href)).filter(page => page !== undefined).slice(0, 8)
 
@@ -64,7 +66,7 @@ export function AdminModuleHome({ name, moduleId, pins = everydayPages, onToggle
       </section>}
       <div className={styles.sectionHeading}><h2>Business modules</h2><span>Explore your workspace</span></div>
     </>}
-    <AdminModuleBrowser moduleId={moduleId} pins={pins} onTogglePin={onTogglePin} />
+    <AdminModuleBrowser destinations={destinations} moduleId={moduleId} pins={pins} onTogglePin={onTogglePin} />
     {!active && <section className={styles.displays} aria-label="TV displays">
       <div><span className={styles.displaySymbol}><Tv aria-hidden="true" /></span><div><h2>The bigger picture</h2><p>Open your sales or delivery display.</p></div></div>
       <div className={styles.displayActions}>
