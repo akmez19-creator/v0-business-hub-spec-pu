@@ -23,6 +23,7 @@ import {
   Minimize,
   ChevronDown,
   Map,
+  MapPinned,
   ClipboardCheck,
 } from 'lucide-react'
 import { signOut } from '@/lib/auth-actions'
@@ -48,6 +49,7 @@ const getNavItems = (ordersEnabled: boolean = true) => [
   { href: '/dashboard/riders/collections', label: 'Collect', icon: Banknote },
   ...(ordersEnabled ? [{ href: '/dashboard/riders/deliveries', label: 'Orders', icon: Truck }] : []),
   { href: '/dashboard/riders/map', label: 'Map', icon: Map },
+  { href: '/dashboard/riders/map?view=google', label: 'Google Maps', icon: MapPinned },
   { href: '/dashboard/riders/earnings', label: 'Earnings', icon: Wallet },
   { href: 'more', label: 'More', icon: User },
 ]
