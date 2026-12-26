@@ -12,7 +12,9 @@ type Props = {
   riderId: string
   riderMap: Record<string, string>
   allowUnassigned?: boolean
-  onRiderChange: (id: string) => void
+  onRiderChange?: (id: string) => void
+  onRetry: () => void
+  pinMode?: boolean
   onClose: () => void
   initialStopId?: string
   orderSource?: 'sheet' | 'route'
@@ -79,7 +81,7 @@ function useRoundMarkers(map: google.maps.Map | null, stops: GoogleDeliveryStop[
   }, [map, stops, selected, sheet])
 }
 
-export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnassigned, onRiderChange, onClose, initialStopId, orderSource }: Props) {
+export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnassigned, onRiderChange, onClose, onRetry, pinMode, initialStopId, orderSource }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const [map, setMap] = useState<google.maps.Map | null>(null)
   const [failed, setFailed] = useState(false)
@@ -144,12 +146,12 @@ export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnass
   return (
     <main className="fixed inset-0 z-[10000] flex h-[100dvh] flex-col overflow-hidden bg-white text-slate-900" style={{ fontFamily: "Geist, system-ui, sans-serif", paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
       <header className="flex shrink-0 items-center gap-2 bg-slate-950 px-2 py-2 text-white">
-        <button type="button" onClick={onClose} aria-label="Back to deliveries" className="grid size-11 shrink-0 place-items-center rounded-xl bg-white/10"><ArrowLeft size={20} /></button>
+        <button type="button" onClick={onClose} aria-label={pinMode ? 'Back to pin' : 'Back to deliveries'} className="flex h-11 shrink-0 items-center justify-center gap-1 rounded-xl bg-white/10 px-3 text-sm"><ArrowLeft size={20} />{pinMode && 'Back to pin'}</button>
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-base font-bold">Google Maps</h1>
           <p className="truncate text-xs text-slate-300">{new Date(deliveryDate + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Indian/Mauritius' })} · {pinned}/{stops.length} pinned</p>
         </div>
-        {(Object.keys(riderMap).length > 1 || allowUnassigned) && (
+        {onRiderChange && (Object.keys(riderMap).length > 1 || allowUnassigned) && (
           <select aria-label="Rider" value={riderId} className="h-11 max-w-[30%] rounded-lg bg-slate-800 px-1 text-sm text-white"
             onChange={e => {
               setList(false); setFilter(''); setExternalQuery(''); setPlace(null); setSelectedId(undefined); onRiderChange(e.target.value)
@@ -187,7 +189,7 @@ export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnass
           {failed ? <>
             <p className="font-semibold">Google Maps is unavailable here.</p>
             <p>Choose a stop to open it in Google Maps.</p>
-            <button className="font-bold text-teal-800 underline" onClick={() => window.location.reload()}>Retry</button>
+            <button className="font-bold text-teal-800 underline" onClick={onRetry}>Retry</button>
           </> : 'Loading Google Maps…'}
         </div>}
       </div>

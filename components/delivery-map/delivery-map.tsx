@@ -182,7 +182,7 @@ interface DeliveryMapProps {
   regions?: RegionCluster[]
   regionGroups?: DeliveryRegionGroup[]
   clientListOrder?: MapRegionOrder
-  googleRoundHref?: string
+  onOpenGoogle: (stopId?: string) => void
   apiKey: string
   userName?: string
   userPhoto?: string | null
@@ -305,7 +305,7 @@ function getManeuverIcon(type: string, modifier: string) {
 // ██  DELIVERY MAP v2.0
 // ══════════════════════════════════════════════════════════
 export function DeliveryMap({
-  deliveries, regions = [], regionGroups = [], clientListOrder, googleRoundHref = '?view=google&separate=1', apiKey,
+  deliveries, regions = [], regionGroups = [], clientListOrder, onOpenGoogle, apiKey,
   userName, userPhoto, centerLat, centerLng,
   warehouseLat, warehouseLng, warehouseName = 'Warehouse',
   className, backHref, customTemplates, riderColorMap, riderJuicePolicies = {},
@@ -3135,11 +3135,11 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
               className={cn('btn-holo w-11 h-11 flex items-center justify-center transition', mapTheme !== 'default' ? 'text-cyan-400' : 'text-white/40 hover:text-cyan-400')}>
               <Palette className="w-4 h-4" aria-hidden="true" />
             </button>
-            <a href={googleRoundHref} target="_blank" rel="noopener noreferrer" aria-label="Open Google Maps for this round"
+            <button type="button" onClick={() => onOpenGoogle()} aria-label="Open Google Maps for this round"
               className="btn-holo flex h-11 flex-col items-center justify-center gap-0.5 text-emerald-300" title="Google Maps · shops and landmarks">
-              <ExternalLink className="h-4 w-4" />
+              <MapPin className="h-4 w-4" />
               <span className="text-[9px] font-bold">Google</span>
-            </a>
+            </button>
             <button onClick={() => setShowRiderPois(!showRiderPois)}
               className={cn('btn-holo h-11 px-3 flex items-center justify-center gap-1.5 transition rounded-xl', 
                 showRiderPois ? 'bg-green-500/20 border-green-400/40 text-green-400' : 'text-white/40 hover:text-green-400')}
@@ -3549,10 +3549,10 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
               </div>
               <div className="glow-line mt-3" />
             </div>
-            <a href={googleRoundHref} target="_blank" rel="noopener noreferrer"
+            <button type="button" onClick={() => onOpenGoogle()}
               className="mx-4 mb-2 flex min-h-11 shrink-0 items-center justify-between rounded-xl border border-teal-300/30 bg-teal-400/10 px-3 text-sm font-semibold text-teal-200">
-              Google Maps <span className="flex items-center gap-1 text-xs font-normal">Shops &amp; landmarks <ExternalLink size={14} /></span>
-            </a>
+              Google Maps <span className="flex items-center gap-1 text-xs font-normal">Shops &amp; landmarks <MapPin size={14} /></span>
+            </button>
             {/* Search with holographic border */}
             <div className="px-4 pb-2">
               <div className="relative">
@@ -4147,11 +4147,11 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
               {savingPin ? <div className="w-3.5 h-3.5 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin" /> : <Check className="w-4 h-4" />}
               Confirm Pin
             </button>
-            <a href={`${googleRoundHref}&stop=${encodeURIComponent(placingPin.id)}`} target="_blank" rel="noopener noreferrer"
+            <button type="button" onClick={() => onOpenGoogle(placingPin.id)} disabled={savingPin}
               aria-label="Open Google Maps for this stop without saving the pin"
               className="flex h-10 items-center justify-center gap-1 rounded-lg border border-green-400/20 bg-zinc-900/95 px-2 text-xs font-semibold text-green-400">
-              Google <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+              Google <MapPin className="h-3.5 w-3.5" />
+            </button>
           </div>
         </>
       )}
