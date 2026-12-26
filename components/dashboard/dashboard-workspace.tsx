@@ -23,10 +23,10 @@ type Preferences = { key: string; pins: string[]; wide: boolean; compactInbox: b
 /** Pages whose own layout is the work surface: the chrome collapses to one thin bar by default. */
 const COMPACT_ROUTES = ['/dashboard/inbox']
 
-export function DashboardWorkspace({ profile, children }: { profile: Profile; children: React.ReactNode }) {
+export function DashboardWorkspace({ profile, children, showMcb = false }: { profile: Profile; children: React.ReactNode; showMcb?: boolean }) {
   // Account inspection stays beside the real admin workspace; legacy menu previews must not replace it.
   if (profile.role === 'admin') {
-    return <AdminAppWorkspace profile={profile}>{children}</AdminAppWorkspace>
+    return <AdminAppWorkspace profile={profile} showMcb={showMcb}>{children}</AdminAppWorkspace>
   }
   return <LegacyDashboardWorkspace profile={profile}>{children}</LegacyDashboardWorkspace>
 }

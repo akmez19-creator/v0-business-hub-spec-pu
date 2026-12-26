@@ -1,6 +1,7 @@
 import React from "react"
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { canOpenMcb } from '@/lib/mcb-access'
 import { DashboardWorkspace } from '@/components/dashboard/dashboard-workspace'
 import { RoleSwitcherProvider } from '@/components/dashboard/role-switcher-context'
 import type { Profile } from '@/lib/types'
@@ -87,7 +88,7 @@ export default async function DashboardLayout({
   // For admin, manager, marketing_agent - use full desktop layout with sidebar
   return (
     <RoleSwitcherProvider actualRole={profile.role}>
-      <DashboardWorkspace profile={profile as Profile}>
+      <DashboardWorkspace profile={profile as Profile} showMcb={await canOpenMcb(profile)}>
         {children}
       </DashboardWorkspace>
     </RoleSwitcherProvider>
