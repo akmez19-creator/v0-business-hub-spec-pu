@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto'
 import { generateText, Output } from 'ai'
 import { describeProviderFailure, standbyNotice, standbyTiersOf, withStandbyModel, type StandbyTier } from '@/lib/ai/standby'
 import { salesView } from '@/lib/recruitment/sales-guard'
+import { messengerRecruitmentGreeting } from '@/lib/inbox/draft-recruitment'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
@@ -183,13 +184,15 @@ export async function POST(request: Request) {
       whatsappContext = await loadWhatsAppDraftContext(body.waId, body.phoneNumberId, body.expectedContextVersion, {
         attachmentsReviewed: !automated && body.attachmentsReviewed === true,
         allowStandaloneQuote: automated,
+        checkRecruitment: true,
       })
     }
     // Sales drafts never use application details as order fields. Keep the
     // original WhatsApp context for its version, attachment and pin checks.
     const incoming = salesView(Array.isArray(body.messages) ? body.messages.filter(Boolean) : [])
     const waSales = whatsappContext ? salesView(whatsappContext.turns) : null
-    if (waSales?.held ?? incoming.held) {
+    if ((waSales?.held ?? incoming.held) || whatsappContext?.recruitmentReview ||
+        (body.channel === 'messenger' && await messengerRecruitmentGreeting(body.pageId, body.customerId, incoming.messages.at(-1)))) {
       return NextResponse.json({ success: false, code: 'RECRUITMENT_REVIEW',
         error: 'Recruitment enquiry. Review it separately and check any order issue with Lead Desk.' }, { status: 422 })
     }

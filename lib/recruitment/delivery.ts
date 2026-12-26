@@ -3,6 +3,7 @@ import type { Client } from 'pg'
 import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
 import { ownerOf } from './ingest'
+import { recruitmentGreetingLanguage } from './routing'
 import { conversation, dialogueMessages } from './conversation'
 import { acceptedWindow } from './invitations'
 import { isFollowUpInvitation } from './application'
@@ -12,6 +13,24 @@ import type { Turn } from './store'
 type Manual = { user:string, revision:number, text:string }
 type Automatic = { inbound:string, interpretation?:{source:string,reading:Reading|null} }
 type Claim = { actor:Actor|null, applicant:RecordRow, inbound:string, text:string }
+
+// The template alone says nothing about the job. Require a first, plain
+// message from a source the admin registered, scoped to this business and sender.
+async function firstAdGreeting(db: Client, a: RecordRow, turns: Turn[], adIds: string[]): Promise<Reading | null> {
+  const t = turns[0]
+  if (!adIds.length || turns.length !== 1 || !t || t.reason || t.resolved || t.restricted || t.status ||
+      a.stage !== 'new' || a.owner_id || a.slot_id || !a.contact || a.channel === 'manual') return null
+  const language = recruitmentGreetingLanguage(t.body)
+  if (!language) return null
+  const result = await db.query(a.channel === 'whatsapp'
+    ? `select 1 from public.whatsapp_messages where phone_number_id=$1 and wa_id=$2 and id=$3
+         and direction='in' and ad_id=any($4::text[]) and ad_id=raw#>>'{referral,source_id}'
+         and raw#>>'{referral,source_type}' in ('ad','post')`
+    : `select 1 from public.messenger_messages where page_id=$1 and psid=$2 and mid=$3
+         and direction='in' and coalesce(raw#>>'{referral,ad_id}', raw#>>'{message,referral,ad_id}')=any($4::text[])`,
+    [ownerOf(a), a.contact, t.inbound_id, adIds])
+  return result.rows.length === 1 ? { language, intent: 'interest', affirmative: false } : null
+}
 
 // The channel is authoritative. No reply can attach an earlier "yes" to a
 // different staff question, an unrelated sale, or an ambiguous timestamp.
@@ -44,6 +63,7 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
   const {previous,followUp,homeDraft,alternateDate}=conversation(turns)
   // These exchanges have a bounded clarification or a calendar-backed answer.
   if (followUp || homeDraft || alternateDate) return null
+  if (c.settings.collect && await firstAdGreeting(db,a,turns,c.settings.adIds)) return null
   // A direct acceptance is a deterministic transaction. Never delegate it to AI.
   if (previous?.reply && acceptedWindow(t.body,previous.reply,await slots(db),c.settings.location)) return null
   if (!await sameExchange(db,a,turns)) return null
@@ -62,7 +82,11 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
   const interpretation=automatic?request.interpretation:undefined
   if (interpretation && interpretation.source!==JSON.stringify(dialogueMessages(turns))) return null
   const diary=await slots(db)
-  const p=plan(a,turns,c.settings,diary,interpretation?.reading)
+  // Recheck the registered source at reservation time. All normal controls
+  // still apply, including staff ownership, newer messages and send limits.
+  const greeting = automatic && !interpretation && c.settings.intake === 'open' && c.settings.collect
+    ? await firstAdGreeting(db,a,turns,c.settings.adIds) : null
+  const p=plan(a,turns,c.settings,diary,greeting ?? interpretation?.reading)
   const {pending,previous}=conversation(turns)
   const booking=automatic && p.open && !t.reason && !a.slot_id && a.stage==='new' &&
     c.settings.intake==='open' && c.settings.collect && pending.length===1 && previous?.reply &&
