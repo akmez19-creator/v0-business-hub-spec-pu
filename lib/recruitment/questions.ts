@@ -1,0 +1,156 @@
+import { customerLanguage } from '../inbox/customer-language'
+import type { IntakeFacts } from './intake'
+import type { Settings, Slot } from './contract'
+import { invitation, interviewDocuments, offeredInterview, windowText, type Lang } from './invitations'
+import type { Reading } from './understand'
+
+const normalize = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()
+const local = (lang:Lang,en:string,fr:string,mfe:string) => lang==='fr'?fr:lang==='mfe'?mfe:en
+
+export function intakeQuestions(facts:IntakeFacts,lang:Lang) {
+  const questions:string[]=[]
+  if (!facts.vehicle) questions.push(local(lang,'Do you have your own vehicle?', 'Avez-vous votre propre véhicule ?', 'Eski ou ena ou prop veyikil?'))
+  if (!facts.home) questions.push(local(lang,'Which town or village do you live in?', 'Dans quelle ville ou quel village habitez-vous ?', 'Dan ki landrwa ou reste?'))
+  if (!facts.licence) questions.push(local(lang,'Do you have a valid driving licence?', 'Avez-vous un permis de conduire valide ?', 'Eski ou ena enn permi kondir valid?'))
+  if (!facts.availability) questions.push(local(lang,'Are you looking for full-time or part-time work?', 'Cherchez-vous un poste à plein temps ou à temps partiel ?', 'Eski ou pe rod travay full-time ouswa part-time?'))
+  return questions
+}
+
+export function payAnswer(rate:number, vehicle:IntakeFacts['vehicle'],lang:Lang) {
+  if (!Number.isInteger(rate)||rate<1||rate>9999) return null
+  const monthly=local(lang,'For rider recruitment without a vehicle, the team can confirm the fixed monthly salary.', 'Pour le recrutement sans véhicule, notre équipe peut vous préciser le salaire mensuel fixe.', 'Pou travay livreur san veyikil, nou lekip kapav konfirm saler fix par mwa.')
+  if (vehicle==='none') return monthly
+  const own=local(lang,'For rider recruitment with your own vehicle, the rate is Rs '+rate+' per successful customer delivery.',
+    'Pour le recrutement avec votre propre véhicule, le tarif est de Rs '+rate+' par livraison réussie par client.',
+    'Pou travay livreur avek ou prop veyikil, tarif-la Rs '+rate+' par livrezon reisi par kliyan.')
+  return vehicle==='own'?own:own+' '+monthly
+}
+
+type Topic = 'documents'|'venue'|'time'|'role'|'pay'|'requirements'
+// Only self-contained questions qualify without a model. Document numbers,
+// attachments and unsupported combinations never become a provider prompt.
+function directTopic(text:string):Topic|null {
+  const s=normalize(text).replace(/^(?:hi|hello|bonjour|bonsoir|bonzour|please) /,'').replace(/ (?:please|pls|svp|merci|thanks)$/,'')
+  if (/^(?:what (?:do i (?:need to )?|should i |must i )bring(?: (?:for|to) the interview)?|(?:what|which) documents?(?: (?:are required|are needed|do i need|should i bring|to bring)(?: for the interview)?)?|documents?|do i need (?:a |my )?(?:brn|morality|certificate of character|id copy)|is (?:a )?brn (?:required|compulsory|mandatory)|(?:i )?(?:don t have|dont have|do not have|have no|no) (?:a )?brn(?: yet)?|can i (?:come|attend|apply) without (?:a )?brn|(?:que|qu est ce que je) dois je apporter|quoi (?:apporter|amener)|quels? (?:documents?|papiers?)(?: (?:faut il|apporter|sont necessaires))?|(?:faut il|il faut) un brn|je n ai pas de brn|ki (?:dokiman|document|papie|papier)(?: mo bizin(?: amene| amenn)?)?|ki mo bizin (?:amene|amenn)|(?:eski )?(?:mo )?(?:bizin|pena) (?:enn )?brn)$/.test(s)) return 'documents'
+  if (/^(?:where (?:is|s|will) (?:it|the interview|your office)(?: be| take place| located)?|where should i (?:come|go)|(?:interview |office )?(?:address|location|venue|map|pin)|(?:can you |please )?send (?:me )?(?:the |your )?(?:location|address|map|pin)|ou (?:est|aura lieu|se passe) (?:l entretien|votre bureau)|adresse(?: du bureau)?|kot (?:interview|biro|zot ete|mo bizin vini))$/.test(s)) return 'venue'
+  if (/^(?:(?:when|what time|which day|what date) (?:is|s|will be) (?:it|the (?:next )?interview)|interview (?:date|time)|what time|quand (?:est|aura lieu) l entretien|(?:a )?quelle heure(?: pour l entretien)?|(?:ki ler|kan|ki zour)(?: (?:ena )?interview)?)$/.test(s)) return 'time'
+  if (/^(?:what (?:does the job involve|is the (?:job|role)|do (?:i|you) (?:have to )?do)|(?:job|work) (?:details|description)|tell me (?:more )?about the (?:job|role)|en quoi consiste le travail|quel est le travail|ki travay(?: la)?|ki bizin fer)$/.test(s)) return 'role'
+  if (/^(?:requirements?|what (?:are the requirements|do i need to apply)|quelles sont les conditions pour postuler|ki bizin pou aplike)$/.test(s)) return 'requirements'
+  if (/^(?:how much (?:do you pay|do i get paid|per delivery|per parcel|can i earn)|(?:what is the )?(?:salary|pay|rate per (?:delivery|parcel)|remuneration)|quel est le salaire|combien par livraison|(?:ki|komie|konbien) (?:saler|lapey|par livrezon))$/.test(s)) return 'pay'
+  return null
+}
+
+export function interviewLanguage(text:string,previous:string,reading?:Reading|null):Lang {
+  if (reading) return reading.language
+  const language=customerLanguage([text])
+  if (language==='Mauritian Kreol' || /\b(?:mo|pena|bizin|kot|ki|konbien|wiii*)\b/i.test(text)) return 'mfe'
+  if (language==='French' || /\b(?:bonjour|quels?|quelle|apporter|faut|salaire|entretien|adresse|oui)\b/i.test(text)) return 'fr'
+  if (language==='English'||/\b(?:what|where|when|how|which|please|yes)\b/i.test(text)) return 'en'
+  if (/\b(?:nou|eski|veyikil)\b/i.test(previous)) return 'mfe'
+  if (/\b(?:vous|votre|merci)\b/i.test(previous)) return 'fr'
+  return 'en'
+}
+
+type Enquiry={
+  text:string, previous:string, facts:IntakeFacts, settings:Settings, diary:Slot[], booked?:Slot,
+  acknowledged:boolean, reading?:Reading|null
+}
+
+// A preferred day is not consent. Re-offer only the actual window discussed
+// in the last message, including the day of month, month and both hours.
+function preferredDay(text:string,previous:string,diary:Slot[],place:string) {
+  const day=normalize(text).match(/^(monday|tuesday|wednesday|thursday|friday|saturday|sunday|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche) (?:ok|okay|is ok|works for me|me convient|bon)$/)?.[1]
+  if (!day || !place || !/\b(?:interview|entretien)\b/i.test(previous)) return null
+  const lang=/di$|dimanche/.test(day)?'fr':'en'
+  const zone='Indian/Mauritius'
+  const fmt=new Intl.DateTimeFormat(lang==='en'?'en-GB':'fr-FR',{timeZone:zone,weekday:'long',day:'numeric',month:'long'})
+  const clock=new Intl.DateTimeFormat('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+  const normalized=normalize(previous.replace(/\bnoon\b/gi,'12:00').replace(/\b(\d{1,2})\s*am\b/gi,'$1:00'))
+  const candidates=diary.filter(w=>{
+    if (!w.autoInvite || w.paused || !w.end || !(Date.parse(w.start)>Date.now()+3600000 && Date.parse(w.end)>Date.parse(w.start))) return false
+    const date=normalize(fmt.format(new Date(w.start)))
+    const start=normalize(clock.format(new Date(w.start))), end=normalize(clock.format(new Date(w.end)))
+    return date.startsWith(day+' ') && normalized.includes(date+' ') && normalized.includes(start+' ') && normalized.includes(end)
+  })
+  if (candidates.length!==1) return null
+  return local(lang,'Please confirm the following visit.','Merci de confirmer le rendez-vous suivant.','Konfirm sa randevou-la.')+'\n\n'+invitation(candidates[0],place,lang)
+}
+// No answers from model prose. Offer and confirmation text always comes from
+// the current diary, even if the applicant mentions a different date or venue.
+export function jobQuestion({text,previous,facts,settings,diary,booked,acknowledged,reading}:Enquiry) {
+  if (!settings.faq || settings.intake!=='open' || settings.mode==='paused'||reading?.intent==='staff' ||
+      text.length>240 || /[\d@:/#]/.test(text)) return null
+  if (!booked && settings.collect && acknowledged) {
+    const requested=preferredDay(text,previous,diary,settings.location.trim())
+    if (requested) return requested
+  }
+  if (!booked && settings.collect && !acknowledged && /^(?:no for (?:the )?job|no i mean the job)$/.test(normalize(text)))
+    return 'Thanks for clarifying. Are you asking about applying for work as a delivery rider?'
+  if (!booked && settings.collect && !acknowledged && !text.includes('?') && /^(?:yes(?: i do)?|oui|wi+)$/.test(normalize(text)) &&
+      previous.split('?').length===3 && /own vehicle|propre véhicule|prop veyikil|valid driving licence|permi kondir valid|permis de conduire valide/i.test(previous)) {
+    const language=interviewLanguage(text,previous)
+    const questions=intakeQuestions(facts,language)
+    const next=!facts.home && !facts.vehicle ? questions[1] : questions[0]
+    if (next) return local(language,'Thanks for getting back to us.','Merci pour votre réponse.','Mersi pou ou repons.')+' '+next
+  }
+  const pieces=text.split(/[?\n]+/u).map(v=>v.trim()).filter(Boolean)
+  if (!pieces.length || pieces.length>3) return null
+  const topics=new Set(pieces.map(directTopic))
+  // A free-form question can use only an approved topic. The model cannot
+  // choose a date, supply an amount, change a stage or confirm an interview.
+  const intent=reading?.intent
+  if (topics.has(null) && pieces.length===1 && intent &&
+      !/\b(?:cancel\w*|no|not|refus\w*|annul\w*|change|instead|another|book\w*|confirm\w*|attend\w*|hire\w*|contract|conditions?|shifts?|salary|pay|refund|order|delivery date|fuel|training|experience|age|bonus|fees?|insurance|zone|route|manager|human|weekends?|work hours|hours of work|salaire|horaire|commande|plainte|ignore|instructions?)\b/.test(normalize(text))) {
+    const evidence={role:/\b(?:role|duties|job|responsibilit\w*|travail|travay)\b/,
+      requirements:/\b(?:apply|application|postuler|aplik\w*)\b/,
+      venue:/\b(?:office|interview|entretien|biro|bureau)\b/,
+      time:/\b(?:interview|entretien)\b/}
+    if ((intent==='role'||intent==='requirements'||intent==='venue'||intent==='time') && evidence[intent].test(normalize(text))) {
+      topics.clear()
+      topics.add(intent)
+    }
+  }
+  if (topics.has(null)) return null
+  const lang=interviewLanguage(text,previous,reading)
+  const say=(en:string,fr:string,kr:string)=>local(lang,en,fr,kr)
+  const place=settings.location.trim()
+  const offer=offeredInterview(previous,diary,place)
+  const schedule=topics.has('time')||topics.has('venue')
+  const lines:string[]=[]
+  if (topics.has('role')) lines.push(say('We’re recruiting riders to deliver parcels to customers. You can apply here in this chat.',
+    'Nous recrutons des livreurs pour remettre les colis aux clients. Vous pouvez postuler ici.',
+    'Nou pe rod livreur pou amenn parsel kot kliyan. Ou kapav aplik isi dan chat.'))
+  if (topics.has('requirements')) lines.push(say('To apply here, tell us about your vehicle, home town, driving licence and full-time or part-time availability.',
+    'Pour postuler ici, indiquez votre véhicule, votre localité, votre permis et vos disponibilités à plein temps ou à temps partiel.',
+    'Pou aplik isi, dir nou pou ou veyikil, kot ou reste, ou permi ek si ou anvi travay full-time ouswa part-time.'))
+  if (topics.has('pay')) {
+    const pay=payAnswer(settings.rate,facts.vehicle,lang)
+    if (!pay) return null
+    lines.push(pay)
+  }
+  const needsDocuments=topics.has('documents')||topics.has('requirements')
+  if (booked) {
+    if (booked.paused || Date.parse(booked.end??booked.start)<=Date.now() || !place || (!schedule && !needsDocuments)) return null
+    if (schedule) {
+      const fmt=new Intl.DateTimeFormat(lang==='en'?'en-GB':'fr-FR',{timeZone:'Indian/Mauritius',weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+      const end=booked.end?new Intl.DateTimeFormat('en-GB',{timeZone:'Indian/Mauritius',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(booked.end)):''
+      lines.push(say('Your rider interview','Votre entretien de livreur','Ou interview livreur')+' · '+fmt.format(new Date(booked.start))+(end?'–'+end:'')+'\n'+place)
+    }
+  } else if (offer && settings.collect) {
+    // Preserve a single explicit consent target after a question interrupts an invitation.
+    lines.push(say('Here are the details for your interview.', 'Voici les détails de votre entretien.', 'Ala bann detay pou ou interview.')+'\n\n'+invitation(offer.slot,place,lang))
+    return lines.join('\n\n')
+  } else if (schedule) {
+    if (acknowledged || !place) return null
+    const next=diary.find(d=>d.autoInvite && !d.paused && d.end && Date.parse(d.start)>Date.now()+3600000 && Date.parse(d.end)>Date.parse(d.start))
+    if (!next) return null
+    lines.push(say('The next interview window is','Le prochain créneau d’entretien est le','Prosenn interview pou le')+' '+windowText(next,lang)+'\n'+place+'\n'+
+      say('We’ll ask you to confirm after we have your details.','Nous vous demanderons de confirmer après avoir reçu vos informations.','Nou pou demann ou konfirm apre ki nou gagn ou bann detay.'))
+  }
+  if (needsDocuments) lines.push(interviewDocuments[lang])
+  if (!booked && !acknowledged && settings.collect && facts.licence!=='invalid') {
+    const next=intakeQuestions(facts,lang)[0]
+    if (next) lines.push(next)
+  }
+  return lines.length?lines.join('\n\n'):null
+}

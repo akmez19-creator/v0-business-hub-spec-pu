@@ -7,16 +7,33 @@ export const runtime='nodejs'
 export const dynamic='force-dynamic'
 export const maxDuration=120
 
+// Leave time for in-flight sends to settle. The next scan runs every minute.
+const START_BUDGET_MS=50_000
+const WORKERS=3
+const MAX_APPLICANTS=60
+
 export async function GET(request:Request) {
   if (!cronAuthorized(request) || process.env.VERCEL_ENV!=='production') return Response.json({error:'Unauthorized'},{status:401})
+  const deadline=Date.now()+START_BUDGET_MS
   try {
-    const pending=await transaction(ingest)
-    let review=0
-    for (const entry of pending.slice(0,10)) {
-      try { await deliver(entry.id,{inbound:entry.inbound}) }
-      catch { review++ }
+    // Only the latest incoming message per applicant can be considered.
+    // Once recorded by ingest, these turns won't be returned by another scan.
+    const fresh=await transaction(ingest)
+    const pending=[...new Map(fresh.map(entry=>[entry.id,entry])).values()]
+    const limit=Math.min(pending.length,MAX_APPLICANTS)
+    let next=0, errors=0
+    async function worker() {
+      while (next<limit && Date.now()<deadline) {
+        const entry=pending[next++]
+        // Deliver rechecks the conversation, controls and hourly/personal
+        // limits under lock. Never retry a failed or uncertain transmission.
+        try { await deliver(entry.id,{inbound:entry.inbound}) }
+        catch { errors++ }
+      }
     }
-    return Response.json({ok:true,review})
+    await Promise.all(Array.from({length:Math.min(WORKERS,limit)},worker))
+    const unattempted=pending.length-next
+    return Response.json({ok:true,review:errors+unattempted,unattempted})
   } catch {
     console.error('[recruitment] Unable to collect new enquiries')
     return Response.json({error:'Recruitment unavailable'},{status:503})

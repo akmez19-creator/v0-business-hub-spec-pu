@@ -24,6 +24,12 @@ const detail = (changes: Partial<Applicant> = {}, role: Desk['role'] = 'storekee
 )
 
 describe('Recruitment application controls', () => {
+  it('shows the applicant’s answers separately from staff notes and the appointment',()=>{
+    const html=detail({stage:'scheduled',slotId:'future',sendStatus:'failed',details:'Call next week',
+      intake:{vehicle:'own',home:'Quatre Bornes',availability:'part',licence:null}})
+    for (const text of ['3 of 4 answered','Quatre Bornes','To clarify','Part-time','Call next week','The appointment is saved']) expect(html).toContain(text)
+    expect(detail({stage:'new',sendStatus:'failed'})).not.toContain('The appointment is saved')
+  })
   it('uses the Mauritius calendar day and offers only available sessions', () => {
     expect(when(sample.lastAt)).toContain('23 Dec')
     const html = detail()

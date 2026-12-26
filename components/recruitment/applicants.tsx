@@ -49,7 +49,7 @@ export function Applicants({ desk, followUp, save, open }: Props & { followUp: b
   const [stage, setStage] = useState('')
   const query = search.trim().toLowerCase()
   const rows = desk.applicants.filter(person => (!followUp || needsAttention(person)) && (!stage || person.stage === stage) &&
-    (!query || [person.name, person.details, person.business, person.owner].join(' ').toLowerCase().includes(query)))
+    (!query || [person.name, person.details, person.business, person.owner, person.intake?.home].join(' ').toLowerCase().includes(query)))
   return <div className={s.stack}>
     <div className={s.card}>
       <div className={s.spread}>
@@ -85,6 +85,22 @@ const sentLabel = {
   sent: 'Sent to the messaging service. Delivery may still be pending.',
   failed: 'Send failed. Check the original channel before following up.',
   unknown: 'Delivery is unconfirmed. Check the original channel before following up.',
+}
+
+function Answers({facts}: {facts: NonNullable<Applicant['intake']>}) {
+  const items=[
+    ['Home area',facts.home],
+    ['Own vehicle',facts.vehicle && (facts.vehicle==='own'?'Yes':'No')],
+    ['Driving licence',facts.licence && (facts.licence==='valid'?'Reported valid':'Check with staff')],
+    ['Availability',facts.availability && (facts.availability==='full'?'Full-time':'Part-time')],
+  ]
+  return <section aria-label="Applicant answers">
+    <div className={s.spread}><h3>From the conversation</h3>
+      <small>{items.filter(([,answer])=>answer).length} of 4 answered</small></div>
+    <dl className={s.answers}>{items.map(([label,value])=>
+      <div key={label}><dt>{label}</dt><dd>{value || 'To clarify'}</dd></div>)}</dl>
+    <small>Based on recent replies. Check the original documents at the interview.</small>
+  </section>
 }
 
 export function ApplicantDetail({ desk, person: a, save, back }: Props & { person: Applicant, back: () => void }) {
@@ -123,6 +139,7 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
           </div>
           {a.owner && <p className={s.hint}>{a.mine ? 'You are handling this application.' : 'Handled by ' + a.owner + '.'} Automatic replies are on hold.</p>}
           {a.details && <p className="whitespace-pre-wrap">{a.details}</p>}
+          {a.intake && <Answers facts={a.intake} />}
           {editable && <ApplicationForm key={a.name + a.details} person={a} save={save} />}
         </div>
         {a.channel !== 'manual' && <div className={s.card + ' ' + s.stack}>
@@ -152,6 +169,8 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
           <h3>Interview</h3>
           {scheduled ? <div><strong>{interviewTime(scheduled)}</strong><small>Mauritius · {desk.settings.location || 'Location pending'}</small></div> : <small>No booking yet.</small>}
           {scheduled && Date.parse(scheduled.end || scheduled.start) > Date.now() && <small>{windowReminder}</small>}
+          {scheduled && (a.sendStatus==='failed' || a.sendStatus==='unknown') &&
+            <p className={s.warn}>The appointment is saved. Check the last message in the original chat before replying. No second booking is needed.</p>}
           {editable && a.stage !== 'attended' && (future.length ?
             <form className={s.stack} onSubmit={e => {
               e.preventDefault()

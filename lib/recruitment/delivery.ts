@@ -4,8 +4,9 @@ import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, tra
 import { RecruitmentError } from './validation'
 import { ownerOf } from './ingest'
 import { recruitmentGreetingLanguage } from './routing'
-import { conversation, dialogueMessages } from './conversation'
-import { acceptedWindow } from './invitations'
+import { applicantFacts, conversation, dialogueMessages } from './conversation'
+import { jobQuestion } from './questions'
+import { acceptedWindow, offeredInterview } from './invitations'
 import { isFollowUpInvitation } from './application'
 import { understandRecruitment, type Reading } from './understand'
 import type { Turn } from './store'
@@ -60,12 +61,15 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
   if (!t || t.inbound_id!==inbound || t.status || t.resolved || t.restricted || t.reason ||
       t.received<=c.mode_since || Date.now()-t.received.getTime()>600000 || Date.now()<t.received.getTime() ||
       turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))) return null
-  const {previous,followUp,homeDraft,alternateDate}=conversation(turns)
+  const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
   // These exchanges have a bounded clarification or a calendar-backed answer.
   if (followUp || homeDraft || alternateDate) return null
   if (c.settings.collect && await firstAdGreeting(db,a,turns,c.settings.adIds)) return null
   // A direct acceptance is a deterministic transaction. Never delegate it to AI.
-  if (previous?.reply && acceptedWindow(t.body,previous.reply,await slots(db),c.settings.location)) return null
+  const diary=await slots(db)
+  if (previous?.reply && acceptedWindow(t.body,previous.reply,diary,c.settings.location)) return null
+  const text=pending.map(x=>x.body).join('\n')
+  if (jobQuestion({text,previous:previous?.reply??'',settings:c.settings,facts:applicantFacts(turns),diary,acknowledged:t.acknowledged})) return null
   if (!await sameExchange(db,a,turns)) return null
   return dialogueMessages(turns)
 }
@@ -114,7 +118,8 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
       from recruitment.turns where claimed>now()-interval '1 hour'`,[id])).rows[0]
     // Five regular replies. A window opened after intake can still get one
     // invitation and its explicit acceptance, both within the shared cap.
-    const followUpOffer = isFollowUpInvitation(booking ? previous?.reply ?? '' : text)
+    const offerText=booking ? previous?.reply ?? '' : text
+    const followUpOffer = isFollowUpInvitation(offerText) || !!offeredInterview(offerText,diary,c.settings.location)
     const personalLimit = 5 + Number(followUpOffer) + Number(!!booking)
     if (counts.hourly>=60 || counts.personal>=personalLimit) return null
   }

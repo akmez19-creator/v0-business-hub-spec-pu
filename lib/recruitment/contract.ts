@@ -28,6 +28,7 @@ export type Applicant = {
   channel: 'messenger' | 'whatsapp' | 'manual'
   business: 'MBM' | 'DBM'
   details: string
+  intake?: import('./intake').IntakeFacts
   stage: Stage
   slotId: string | null
   owner: string | null // staff name
