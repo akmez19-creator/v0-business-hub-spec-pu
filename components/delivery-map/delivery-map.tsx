@@ -21,6 +21,7 @@ import { CmsReasonPopup } from './cms-reason-popup'
 import { NwdReasonPopup } from './nwd-reason-popup'
 import { Drive3D } from './drive-3d'
 import { MapAi } from './map-ai'
+import { isLocalPin, previewPin, type PinEditor } from './pin-review'
 import { PinAddressSearch } from './pin-address-search'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -128,6 +129,7 @@ function parseProductsToItems(products: string | null, totalAmount: number): { n
 export interface DeliveryPin {
   addressDetail?: string | null
   pinRecheck?: boolean
+  pinRevision?: string
   id: string
   itemIds: string[]
   customerName: string
@@ -182,7 +184,8 @@ interface DeliveryMapProps {
   regions?: RegionCluster[]
   regionGroups?: DeliveryRegionGroup[]
   clientListOrder?: MapRegionOrder
-  onOpenGoogle: (stopId?: string) => void
+  onOpenGoogle: (editor?: PinEditor) => void
+  canReviewPin: (pin: DeliveryPin) => boolean
   apiKey: string
   userName?: string
   userPhoto?: string | null
@@ -305,7 +308,7 @@ function getManeuverIcon(type: string, modifier: string) {
 // ██  DELIVERY MAP v2.0
 // ══════════════════════════════════════════════════════════
 export function DeliveryMap({
-  deliveries, regions = [], regionGroups = [], clientListOrder, onOpenGoogle, apiKey,
+  deliveries, regions = [], regionGroups = [], clientListOrder, onOpenGoogle, canReviewPin, apiKey,
   userName, userPhoto, centerLat, centerLng,
   warehouseLat, warehouseLng, warehouseName = 'Warehouse',
   className, backHref, customTemplates, riderColorMap, riderJuicePolicies = {},
@@ -419,6 +422,9 @@ export function DeliveryMap({
   const [locationLinkInput, setLocationLinkInput] = useState<string | null>(null) // pin id being edited
   const [locationLinkValue, setLocationLinkValue] = useState('')
   const [savingPin, setSavingPin] = useState(false)
+  const googleTarget = useRef<DeliveryPin | null>(null)
+  const [pinReview, setPinReview] = useState<{ target: DeliveryPin; ok: boolean } | null>(null)
+  const confirmingPin = useRef(false)
   // General map search (all Mauritius)
   const [showMapSearch, setShowMapSearch] = useState(false)
   const [mapSearchQuery, setMapSearchQuery] = useState('')
@@ -1944,22 +1950,58 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
   if (mapRef.current && flyLng && flyLat) mapRef.current.flyTo({ center: [flyLng, flyLat], zoom: 16, pitch: currentPitch, duration: 1400, essential: true })
   }, [regions])
 
-const confirmPinPlacement = useCallback(async () => {
-  if (!mapRef.current || !placingPin) return; setSavingPin(true)
-  const center = mapRef.current.getCenter()
-  const ids = placingPin.itemIds?.length ? placingPin.itemIds : [placingPin.id]
-  const pinLocality = placingPin.locality // Save the region before clearing
-  await Promise.all(ids.map(id => updateDeliveryLocation(id, center.lat, center.lng, 'manual_pin')))
-  setSavingPin(false); setPlacingPin(null)
-    // Re-open client list with the same region expanded so user can continue with next client
-    if (pinLocality) {
-      setClientSearch(pinLocality)
-      setExpandedRegions(new Set([pinLocality]))
+  function openGoogleForPin() {
+    if (!placingPin || savingPin) return
+    googleTarget.current = placingPin
+    onOpenGoogle({
+      target: placingPin,
+      review(point) {
+        const ok = previewPin(mapRef.current, point)
+        setPinReview({ target: placingPin, ok })
+        return ok
+      },
+    })
+  }
+
+  async function confirmPinPlacement() {
+    const map = mapRef.current
+    if (!map || !placingPin || confirmingPin.current) return
+    if (pinReview?.target === placingPin && !pinReview.ok) return
+    if (googleTarget.current === placingPin && !canReviewPin(placingPin)) {
+      alert('This delivery changed. Cancel and reopen the stop to review it.')
+      return
     }
-    setShowClientList(true)
-router.refresh()
-  }, [placingPin, router])
-  
+    confirmingPin.current = true
+    setSavingPin(true)
+    try {
+      if (pinReview?.target === placingPin) map.stop()
+      const center = map.getCenter()
+      if (pinReview?.target === placingPin && !isLocalPin(center)) {
+        alert('Choose a delivery location on Mauritius island.')
+        return
+      }
+      const ids = placingPin.itemIds?.length ? placingPin.itemIds : [placingPin.id]
+      const results = await Promise.allSettled(ids.map(id => updateDeliveryLocation(id, center.lat, center.lng, 'manual_pin')))
+      if (results.some(result => result.status === 'rejected' || result.value?.error)) {
+        alert('Could not save the pin for every item. Check the stop and try again.')
+        return
+      }
+      setPlacingPin(null)
+      setPinReview(null); googleTarget.current = null
+      if (placingPin.locality) {
+        setClientSearch(placingPin.locality)
+        setExpandedRegions(new Set([placingPin.locality]))
+      }
+      setShowClientList(true)
+      router.refresh()
+    } catch {
+      alert('Could not confirm this location. Check the pin and try again.')
+    } finally {
+      confirmingPin.current = false
+      setSavingPin(false)
+    }
+  }
+
   // ── Paste location link handler ──
   const handlePasteLocationLink = useCallback(async (pin: DeliveryPin, link: string) => {
     setUpdatingPinId(pin.id)
@@ -4127,6 +4169,7 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
           <PinAddressSearch
             key={placingPin.id}
             pin={placingPin}
+            review={pinReview?.target === placingPin ? pinReview : null}
             token={mapboxToken}
             mapRef={mapRef}
             region={getRegionOverride(placingPin.locality) ?? regions.find(r => r.locality === placingPin.locality)}
@@ -4138,16 +4181,16 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
           <div className="absolute left-3 right-3 z-40 flex items-center gap-2"
             style={{ bottom: 'max(calc(.75rem + env(safe-area-inset-bottom, 0px)), min(9rem, 50% - 6rem))' }}>
             {/* Compact action row - all in one line */}
-            <button onClick={() => { setPlacingPin(null) }}
+            <button disabled={savingPin} onClick={() => { setPlacingPin(null); setPinReview(null); googleTarget.current = null }}
               className="h-10 px-4 flex items-center justify-center gap-1.5 rounded-lg bg-zinc-800/90 backdrop-blur-xl border border-white/10 text-white/60 font-semibold text-xs active:scale-95 transition">
               <X className="w-3.5 h-3.5" /> Cancel
             </button>
-            <button onClick={confirmPinPlacement} disabled={savingPin}
+            <button onClick={confirmPinPlacement} disabled={savingPin || (pinReview?.target === placingPin && !pinReview.ok)}
               className="flex-1 h-10 flex items-center justify-center gap-1.5 rounded-lg bg-cyan-500/20 backdrop-blur-xl border border-cyan-400/30 text-cyan-400 font-bold text-sm active:scale-95 transition disabled:opacity-50">
               {savingPin ? <div className="w-3.5 h-3.5 border-2 border-cyan-400/30 border-t-cyan-400 rounded-full animate-spin" /> : <Check className="w-4 h-4" />}
               Confirm Pin
             </button>
-            <button type="button" onClick={() => onOpenGoogle(placingPin.id)} disabled={savingPin}
+            <button type="button" onClick={openGoogleForPin} disabled={savingPin}
               aria-label="Open Google Maps for this stop without saving the pin"
               className="flex h-10 items-center justify-center gap-1 rounded-lg border border-green-400/20 bg-zinc-900/95 px-2 text-xs font-semibold text-green-400">
               Google <MapPin className="h-3.5 w-3.5" />

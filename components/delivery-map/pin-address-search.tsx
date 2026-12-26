@@ -76,14 +76,15 @@ export async function findPinAddresses(query: string, origin: Point, locality: s
 }
 
 type PinSearchProps = {
-  pin: Point & { customerName: string; locality: string | null }
+  review?: { ok: boolean } | null
+  pin: Point & { customerName: string; locality: string | null; pinRecheck?: boolean; locationFlagged?: boolean }
   region?: Point
   mapRef: RefObject<SearchMap | null>
   token: string
   onSelect: (center: [number, number]) => void
 }
 
-export function PinAddressSearch({ pin, region, mapRef, token, onSelect }: PinSearchProps) {
+export function PinAddressSearch({ pin, region, mapRef, token, onSelect, review }: PinSearchProps) {
   const [value, setValue] = useState('')
   const [results, setResults] = useState<Result[]>([])
   const [state, setState] = useState<'idle' | 'loading' | 'none' | 'error'>('idle')
@@ -91,6 +92,11 @@ export function PinAddressSearch({ pin, region, mapRef, token, onSelect }: PinSe
   const query = value.trim()
   const lat = region?.lat, lng = region?.lng
   const resultList = useRef<HTMLDivElement>(null)
+
+  // A deliberate handoff clears the old suggestions. Back alone keeps the draft.
+  useEffect(() => {
+    if (review) setValue('')
+  }, [review])
 
   // Mobile keyboards can shrink the visual viewport without changing vh/dvh.
   useEffect(() => {
@@ -154,6 +160,9 @@ export function PinAddressSearch({ pin, region, mapRef, token, onSelect }: PinSe
           onClick={() => { setValue(''); input.current?.focus() }}><X className="size-4" /></button>}
       </div>
       <div role="status" className="text-center text-xs text-white/90">
+        {review && !review.ok && <p className="pt-2 text-amber-200">Preview failed. Retry Google or cancel and reopen the stop.</p>}
+        {review?.ok && !query && <p className="pt-2 text-cyan-200">Check the crosshair. Adjust the map, then tap Confirm Pin.</p>}
+        {review?.ok && (pin.pinRecheck || pin.locationFlagged) && <p className="pt-1 text-amber-200">This address still needs verification. Saving a pin keeps the existing flag.</p>}
         {state === 'none' && <p className="pt-2">No match within 5 km. Try another street or landmark.</p>}
         {state === 'error' && <p className="pt-2">Search unavailable. Try again or move the map manually.</p>}
       </div>
