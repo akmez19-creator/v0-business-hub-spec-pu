@@ -13,6 +13,15 @@ export function isRecruitmentAdName(text?: string | null) {
   return /^(?:(?:mbm|dbm) )?(?:delivery riders?|(?:delivery )?(?:driver|rider) recruitment|recruitment (?:delivery )?(?:driver|rider)s?|recrutement (?:de )?livreurs?)(?: \d+)?$/.test(words(text ?? ''))
 }
 
+/** Standard opening messages also appear on product ads. The caller must verify
+ * the source of this specific message before using it for recruitment. */
+export function recruitmentGreetingLanguage(text: string): 'en' | 'fr' | null {
+  const message = words(text)
+  if (/^(?:(?:hello|hi) )?(?:can i get more info(?:rmation)? on this|i (?:m|am) interested)$/.test(message)) return 'en'
+  if (/^(?:bonjour )?puis je en savoir plus a ce sujet$/.test(message)) return 'fr'
+  return null
+}
+
 // Strong, affirmative evidence of the topic. "Rider", "work", "delivery",
 // "au travail" and "kot mo travay" all occur in ordinary order messages.
 const EMPLOYMENT = /\b(?:hiring|vacanc(?:y|ies)|recruit\w*|recrut\w*|postul\w*|postil\w*|employment|emplois?|l?interviews?|entretien d embauche|(?:mon|un|l) entretien|candidature|applicant|job application|driver position|(?:my|mo|mon|un|send|envoyer) (?:cv|resume)|looking for work)\b/

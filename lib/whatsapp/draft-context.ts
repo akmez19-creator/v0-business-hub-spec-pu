@@ -1,6 +1,8 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
+import { jobReply } from '@/lib/recruitment/sales-guard'
+import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { requireWhatsAppInboxUser, requireWhatsAppNumber, validateWhatsAppScope } from '@/lib/whatsapp/number-scope'
 import { getDraftReadiness } from './draft-readiness'
 import { buildWhatsAppDraftHistory, freshReadableWhatsAppText, isUnreadableRow, WhatsAppDraftBlocked, type DraftMessage } from './draft-policy'
@@ -19,6 +21,7 @@ export type WhatsAppDraftContext = {
   attachmentsReviewed: boolean
   attachmentCount: number
   standaloneQuoteOnly: boolean
+  recruitmentReview: boolean
 }
 
 export const unreadWhatsAppContext = () => new WhatsAppDraftBlocked('CONTEXT_INCOMPLETE', 'Some messages in this conversation cannot be read by the AI. Review them, then draft anyway or reply manually.')
@@ -28,7 +31,7 @@ export async function loadWhatsAppDraftContext(
   waId: unknown,
   phoneNumberId: unknown,
   expectedContextVersion: unknown,
-  options: { attachmentsReviewed?: boolean; allowStandaloneQuote?: boolean } = {},
+  options: { attachmentsReviewed?: boolean; allowStandaloneQuote?: boolean; checkRecruitment?: boolean } = {},
 ): Promise<WhatsAppDraftContext> {
   validateWhatsAppScope(waId, phoneNumberId)
   const phone = phoneNumberId as string
@@ -71,8 +74,14 @@ export async function loadWhatsAppDraftContext(
     // Every turn the model reads as a marker rather than words: media, blanks and lost text.
     const attachmentCount = rows.filter(isUnreadableRow).length
     const fingerprint = createHash('sha256').update(JSON.stringify([contact.activity_version, rows])).digest('hex')
+    // A contact may have clicked both a product and a job ad. Use only the
+    // latest stored turn in this number's snapshot, never the contact's ad.
+    const latest = scopedRows.at(-1)
+    const recruitmentReview = options.checkRecruitment === true && latest?.direction === 'in' &&
+      Object.values(AUTOPILOT_BUSINESSES).some(b => b.phoneNumberId === phone) &&
+      await jobReply({ db, channel: 'whatsapp', inboundId: latest.id, text: typeof latest.body === 'string' ? latest.body : null })
     await db.query('COMMIT')
-    return { waId: waId as string, phoneNumberId: phone, ...history, deliveryPinSince, fingerprint, contextVersion: readiness.contextVersion, attachmentsReviewed, attachmentCount, standaloneQuoteOnly }
+    return { waId: waId as string, phoneNumberId: phone, ...history, deliveryPinSince, fingerprint, contextVersion: readiness.contextVersion, attachmentsReviewed, attachmentCount, standaloneQuoteOnly, recruitmentReview }
   } catch (error) {
     await db.query('ROLLBACK').catch(() => {})
     throw error

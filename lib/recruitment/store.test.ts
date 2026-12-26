@@ -333,6 +333,61 @@ it.each([
   expect(a.messages.filter(m=>m.direction==='out')).toHaveLength(3)
   expect(a.messages.at(-1)).toMatchObject({direction:'in',text:'How to apply ?'})
 })
+const infoText = 'Hello! Can I get more info on this?'
+async function openingFromWhatsApp(body: string, source: 'ad' | 'post', adId = '101', rawId = adId) {
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","adIds":["101","202"]}'::jsonb`)
+  await pg.query("insert into whatsapp_conversations values($1,$2,'Applicant',now())",[number,person])
+  const raw = {id:'wa-open',from:person,text:{body},_inbox:{contentSource:'webhook'},
+    referral:{source_type:source,source_id:rawId,headline:'Made By Moris',body:'APPLY NOW'}}
+  await pg.query(`insert into whatsapp_messages values($1,$2,'wa-open','in',$3,now()-interval '15 seconds',$4::jsonb,$5,'Made By Moris','text',null)`,
+    [number,person,body,JSON.stringify(raw),adId])
+  return ingest(db)
+}
+
+it.each([
+  ['ad', '101',infoText,/rider recruitment.*own vehicle.*town or village/i],
+  ['post','202','Bonjour ! Puis-je en savoir plus à ce sujet ?',/recrutement de livreurs.*véhicule.*village/i],
+  ['post','202','Hello i’m interested',/rider recruitment.*own vehicle/i],
+] as const)('answers the verified WhatsApp %s opening once, even without a model reading (%s, %s)',async(source,adId,body,expected)=>{
+  const [opening]=await openingFromWhatsApp(body,source,adId)
+  expect(await recruitmentSignal({db,channel:'whatsapp',inboundId:'wa-open'})).toBe(true)
+  expect(await contextForReading(db,opening.id,opening.inbound)).toBeNull()
+  const claim=await reserve(db,opening.id,opening)
+  expect(claim?.text).toMatch(expected)
+  expect(claim?.text).not.toMatch(/\brs\b|order|livraison|interview/i)
+  expect(claim?.applicant.slot_id).toBeNull()
+  expect(await reserve(db,opening.id,opening)).toBeNull()
+  expect(await ingest(db)).toEqual([])
+})
+
+it('leaves unrelated sources and explicit shopping in Sales and fails closed on mismatched referral data',async()=>{
+  expect(await openingFromWhatsApp(infoText,'ad','404')).toEqual([])
+  await pg.exec('delete from whatsapp_messages; delete from whatsapp_conversations')
+  expect(await openingFromWhatsApp('I want to buy a fan','ad')).toEqual([])
+  await pg.exec('delete from whatsapp_messages; delete from whatsapp_conversations')
+  const [opening]=await openingFromWhatsApp(infoText,'ad','101','404')
+  expect(await reserve(db,opening.id,opening)).toBeNull()
+})
+
+it('rechecks the approved source and the latest WhatsApp message before sending an opening',async()=>{
+  const [opening]=await openingFromWhatsApp(infoText,'post','202')
+  await pg.exec(`update recruitment.control set settings=settings||'{"adIds":[]}'::jsonb`)
+  expect(await reserve(db,opening.id,opening)).toBeNull()
+  await pg.exec(`update recruitment.control set settings=settings||'{"adIds":["202"]}'::jsonb`)
+  await pg.query(`insert into whatsapp_messages values($1,$2,'human','out','Already answered',now(),'{}',null,null,'text','sent')`,[number,person])
+  expect(await reserve(db,opening.id,opening)).toBeNull()
+})
+
+it('requires a direct referral for the fixed Messenger greeting and leaves interview consent untouched',async()=>{
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","adIds":["101"]}'::jsonb`)
+  await message('first',infoText)
+  await pg.exec(`update messenger_messages set raw=raw||'{"referral":{"ad_id":"101"}}'::jsonb`)
+  const [opening]=await ingest(db)
+  expect(await contextForReading(db,opening.id,opening.inbound)).toBeNull()
+  expect((await reserve(db,opening.id,opening))?.text).toMatch(/rider recruitment/i)
+  expect((await desk()).applicants[0].slotId).toBeNull()
+})
+
 it('answers a plain WhatsApp delivery contractor enquiry without an ad or prior job history',async()=>{
   const body='Can I work as a delivery contractor?'
   await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)
