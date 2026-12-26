@@ -1,17 +1,32 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowUpRight, Check, Copy, CreditCard, Landmark, ShieldCheck, X } from 'lucide-react'
 import { mcbAmount } from './amount'
+import { CardOverview } from './card-overview'
 
 export function McbPanel() {
   const [input, setInput] = useState('')
-  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'manual'>('idle')
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'manual' | 'rejected'>('idle')
   const amount = mcbAmount(input)
-  const invalid = !!input.trim() && !amount
+  const invalid = copyState === 'rejected' || (!!input.trim() && !amount)
   const busy = copyState === 'copying'
 
+  function dismissReceipt() {
+    setCopyState(state => state === 'copied' || state === 'manual' ? 'idle' : state)
+  }
+
+  useEffect(() => {
+    window.addEventListener('blur', dismissReceipt)
+    return () => window.removeEventListener('blur', dismissReceipt)
+  }, [])
+
   function edit(value: string) {
+    if (/[^\d., \u00a0\u202f]/.test(value) || value.replace(/\D/g, '').length > 14 || value.length > 24) {
+      setInput('')
+      setCopyState('rejected')
+      return
+    }
     setInput(value)
     setCopyState('idle')
   }
@@ -30,7 +45,7 @@ export function McbPanel() {
   return (
     <section aria-labelledby="mcb-heading" className="mx-auto max-w-3xl text-[#213c32]">
       <h1 id="mcb-heading" className="text-2xl font-semibold tracking-tight sm:text-3xl">MCB Internet Banking</h1>
-      <p className="mt-2 text-sm leading-6 text-[#53675c]">Check your card balance or make a payment on MCB’s website.</p>
+      <p className="mt-2 text-sm leading-6 text-[#53675c]">Sign in at MCB, then bring your card figures back to this tab.</p>
 
       <div className="mt-6 overflow-hidden rounded-2xl border border-[#dce5dc] bg-white shadow-sm">
         <div className="flex flex-col gap-5 bg-[#184c3b] p-5 text-white sm:flex-row sm:items-center sm:justify-between sm:p-7">
@@ -38,7 +53,7 @@ export function McbPanel() {
             <Landmark className="size-8 shrink-0 text-[#b9ebd4]" aria-hidden="true" />
             <div>
               <h2 className="font-semibold">Mauritius Commercial Bank</h2>
-              <p className="mt-1 text-sm text-[#d5e9df]">Choose Internet Banking → Login on mcb.mu.</p>
+              <p className="mt-1 text-sm text-[#d5e9df]">Internet Banking → Login → Register and/or Login to Internet Banking Pro</p>
             </div>
           </div>
           <a href="https://mcb.mu/" target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
@@ -48,7 +63,9 @@ export function McbPanel() {
           </a>
         </div>
 
-        <div className="p-5 sm:p-7">
+        <CardOverview onImport={dismissReceipt} />
+
+        <div className="border-t border-[#dce5dc] p-5 sm:p-7">
           <h2 className="flex items-center gap-2 text-base font-semibold">
             <CreditCard className="size-5 text-[#36745a]" aria-hidden="true" /> Prepare an amount
           </h2>
@@ -59,6 +76,14 @@ export function McbPanel() {
               <span aria-hidden="true" className="pr-3 text-base text-[#53675c]">Rs</span>
               <input id="mcb-amount" type="text" inputMode="decimal" autoComplete="off" spellCheck={false}
                 value={input} readOnly={busy} onChange={event => edit(event.target.value)}
+                onDrop={event => event.preventDefault()}
+                onPaste={event => {
+                  if (!mcbAmount(event.clipboardData.getData('text/plain'))) {
+                    event.preventDefault()
+                    setInput('')
+                    setCopyState('rejected')
+                  }
+                }}
                 aria-invalid={invalid} aria-describedby="mcb-feedback" placeholder="0.00"
                 className="h-13 min-w-0 flex-1 bg-transparent text-xl font-medium tabular-nums outline-none placeholder:text-[#809187]" />
               {input && <button type="button" disabled={busy} aria-label="Clear amount" onClick={() => edit('')}
@@ -82,7 +107,7 @@ export function McbPanel() {
       </div>
       <div className="mt-5 flex items-start gap-3 text-sm leading-6 text-[#53675c]">
         <ShieldCheck className="mt-0.5 size-5 shrink-0 text-[#36745a]" aria-hidden="true" />
-        <p>Sign in only on MCB’s website. MadeByMoris doesn’t save the amount, see your balance or approve payments.</p>
+        <p>Sign in and approve payments only at MCB. MadeByMoris processes your selected figures in this tab without uploading or saving them.</p>
       </div>
     </section>
   )
