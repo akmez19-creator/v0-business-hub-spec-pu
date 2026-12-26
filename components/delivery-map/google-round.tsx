@@ -6,6 +6,8 @@ import type { GoogleDeliveryStop } from '@/lib/google-delivery-stops'
 import { googleDirectionsUrl, googleSearchUrl, type Landmark } from './google-maps-client'
 import { attachPins, attachTraffic, positionMap } from './google-round-layers'
 import { useGoogleRoundMap } from './use-google-round-map'
+import { GooglePinPicker } from './google-pin-picker'
+import type { PinPoint } from './pin-review'
 import { Attribution, GooglePlaceSearch } from './google-place-search'
 
 type Props = {
@@ -17,6 +19,7 @@ type Props = {
   onRiderChange?: (id: string) => void
   onRetry: () => void
   pinMode?: boolean
+  onUsePin?: (point: PinPoint) => boolean
   onClose: () => void
   initialStopId?: string
   orderSource?: 'sheet' | 'route'
@@ -26,7 +29,7 @@ function stopLabel(stop: GoogleDeliveryStop, index: number, sheet: boolean) {
   return stop.lines.length ? '#' + stop.lines.join(', #') : sheet ? 'Off sheet' : 'Stop ' + (index + 1)
 }
 
-export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnassigned, onRiderChange, onClose, onRetry, pinMode, initialStopId, orderSource }: Props) {
+export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnassigned, onRiderChange, onClose, onRetry, pinMode, onUsePin, initialStopId, orderSource }: Props) {
   const [cameraError, setCameraError] = useState(false)
   const [pinError, setPinError] = useState(false)
   const [trafficError, setTrafficError] = useState(false)
@@ -43,6 +46,8 @@ export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnass
   const stop = stops[selected]
   const { container, view, ready, failed, slow } = useGoogleRoundMap(stop)
   const map = view?.map ?? null
+  const targetIndex = pinMode ? stops.findIndex(s => s.id === initialStopId) : -1
+  const editing = pinMode && onUsePin && targetIndex >= 0 && selected === targetIndex && !failed
   const pinned = stops.filter(s => s.point).length
   const shown = useMemo(() => stops.map((s, index) => ({ s, index })).filter(({ s, index }) =>
     [s.name, s.locality, s.rider, stopLabel(s, index, orderSource === 'sheet')].join(' ').toLowerCase().includes(filter.trim().toLowerCase())
@@ -151,6 +156,14 @@ export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnass
         <div className="absolute inset-0">
           <div ref={container} className="h-full w-full" aria-label="Delivery locations" />
         </div>
+        {editing && map && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center">
+            <div className="relative grid size-5 place-items-center rounded-full border-2 border-white bg-rose-600/20 shadow-[0_0_0_2px_#be123c]">
+              <div className="size-1.5 rounded-full bg-rose-700 ring-1 ring-white" />
+              <MapPin className="absolute bottom-full mb-1 size-9 fill-rose-600 text-white drop-shadow-md" strokeWidth={1.8} />
+            </div>
+          </div>
+        )}
         {(!map || failed) && <div className="absolute inset-0 grid place-content-center gap-3 bg-slate-100 p-5 text-center text-sm" role="status">
           {failed ? <>
             <p className="font-semibold">Google Maps is unavailable here.</p>
@@ -160,6 +173,18 @@ export function GoogleRound({ stops, deliveryDate, riderId, riderMap, allowUnass
           </> : 'Loading Google Maps…'}
         </div>}
       </div>
+      {editing && map && onUsePin && (
+        <GooglePinPicker key={JSON.stringify([stop.id, place?.id])} map={map} customer={stop.name} onUse={onUsePin} />
+      )}
+      {pinMode && !failed && !editing && (
+        <div className="shrink-0 bg-slate-950 px-3 py-2 text-center text-sm text-white">
+          {targetIndex >= 0 && onUsePin
+            ? <button type="button" className="min-h-10 font-semibold text-teal-200" onClick={() => choose(targetIndex)}>
+                Return to {stops[targetIndex].name} to place the pin
+              </button>
+            : 'This stop has changed. Go back and reopen it from the list.'}
+        </div>
+      )}
       <footer className="flex max-h-[28dvh] shrink-0 items-center gap-2 overflow-y-auto border-t border-slate-200 p-2.5 text-sm">
         {place ? <div className="min-w-0 flex-1">
           <p className="truncate font-bold text-amber-800">★ {place.name}</p>

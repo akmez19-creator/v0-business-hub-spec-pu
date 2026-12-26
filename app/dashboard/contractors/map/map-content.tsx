@@ -2,6 +2,7 @@
 
 import { useMemo, useEffect, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { samePinTarget, type PinEditor } from '@/components/delivery-map/pin-review'
 import { GoogleRoundDialog, GoogleRoundScreen } from '@/components/delivery-map/google-round-screen'
 
 import { DeliveryMap, type DeliveryPin, type RegionCluster, type DeliveryRegionGroup } from '@/components/delivery-map/delivery-map'
@@ -71,7 +72,7 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
       : defaultRiderId && Object.keys(riderMap).length > 1 ? defaultRiderId : 'all'
   )
   const [riderDropdownOpen, setRiderDropdownOpen] = useState(false)
-  const [googleSession, setGoogleSession] = useState<{ stopId?: string } | null>(null)
+  const [googleSession, setGoogleSession] = useState<{ editor?: PinEditor } | null>(null)
 
   const RIDER_COLORS = ['#b45309', '#1d4ed8', '#047857', '#c2410c', '#6d28d9', '#b91c1c', '#0d9488', '#7c3aed', '#ca8a04', '#4f46e5']
 
@@ -133,6 +134,12 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
   }, [router, deliveries.length])
 
   const { exactPins, regions, regionGroups, totalMapped, totalUnmapped } = useMemo(() => {
+    // The displayed group uses one representative point. Retain each item's
+    // position and assignment so a refresh of a different line is visible too.
+    const pinRevision = (items: typeof filteredDeliveries) => JSON.stringify(items.map(d => [
+      d.id, d.active_date, d.rider_id, d.status, d.client_lat, d.client_lng,
+      d.latitude, d.longitude, d.location_source, d.address_pin_recheck, d.location_flagged,
+    ]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))))
     const exact: DeliveryPin[] = []
     // Step 1: Group deliveries by client (same name+contact = same client, like orders page)
     // Include all deliveries (including delivered) so stats show correctly
@@ -213,6 +220,7 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
       const pin: DeliveryPin = {
         id: first.id,
         itemIds: allIds,
+        pinRevision: pinRevision(items),
         customerName: first.customer_name || 'Unknown',
         contact1: first.contact_1,
         locality: first.locality,
@@ -304,6 +312,7 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
     for (const d of activeDeliveries) {
       if (!d.latitude && !d.longitude && !d.client_response && !d.delivery_notes && !d.locality) {
         const pin: DeliveryPin = {
+          pinRevision: pinRevision([d]), riderId: d.rider_id || null, pinRecheck: !!d.address_pin_recheck,
           id: d.id, itemIds: [d.id], customerName: d.customer_name || 'Unknown', contact1: d.contact_1,
           locality: d.locality, products: d.products, qty: d.qty || 1, amount: d.amount || 0,
           status: d.status || 'pending', lat: 0, lng: 0, source: 'geocoded',
@@ -339,6 +348,17 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
   }, [filteredDeliveries, riderMap])
 
   const order = selectedRegionOrder(regionOrders, selectedRiderId)
+  const editor = googleSession?.editor
+  // A 60-second refresh can remove, reassign or regroup a stop while the
+  // rider is choosing the entrance. Check the original group again on review.
+  function canReviewPin(target: DeliveryPin) {
+    const current = regionGroups.flatMap(g => [...g.routable, ...g.unreachable]).find(p => p.id === target.id)
+    if (!samePinTarget(target, current)) return false
+    const ids = new Set(target.itemIds.length ? target.itemIds : [target.id])
+    const rows = filteredDeliveries.filter(row => ids.has(row.id))
+    return rows.length === ids.size && rows.every(row => !['delivered', 'cancelled', 'cms'].includes(row.status))
+  }
+
   // Both entry points use the current authorised round, never a separate customer lookup.
   if (googleView) {
     return <GoogleRoundScreen
@@ -356,7 +376,7 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
   return (
     <div className="h-screen w-screen relative overflow-hidden bg-black">
       {(exactPins.length > 0 || regions.length > 0) ? (
-        <DeliveryMap deliveries={exactPins} regions={regions} regionGroups={regionGroups} clientListOrder={order} onOpenGoogle={stopId => setGoogleSession({ stopId })} apiKey={apiKey} userName={userName} userPhoto={userPhoto} warehouseLat={warehouseLat} warehouseLng={warehouseLng} warehouseName={warehouseName} className="h-full w-full" backHref="/dashboard/contractors" customTemplates={customTemplates} riderColorMap={hasMultipleRiders ? riderColorMapData : undefined} riderJuicePolicies={riderJuicePolicies} deviceType={deviceType} allDeliveriesCount={deliveries.length} riderDeliveryCounts={riderDeliveryCounts} />
+        <DeliveryMap deliveries={exactPins} regions={regions} regionGroups={regionGroups} clientListOrder={order} onOpenGoogle={editor => setGoogleSession({ editor })} canReviewPin={canReviewPin} apiKey={apiKey} userName={userName} userPhoto={userPhoto} warehouseLat={warehouseLat} warehouseLng={warehouseLng} warehouseName={warehouseName} className="h-full w-full" backHref="/dashboard/contractors" customTemplates={customTemplates} riderColorMap={hasMultipleRiders ? riderColorMapData : undefined} riderJuicePolicies={riderJuicePolicies} deviceType={deviceType} allDeliveriesCount={deliveries.length} riderDeliveryCounts={riderDeliveryCounts} />
       ) : (
         <div className="h-full flex items-center justify-center">
           <div className="text-center space-y-3 px-6">
@@ -373,9 +393,14 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
       {googleSession && (
         <GoogleRoundDialog
           groups={regionGroups} rows={filteredDeliveries} order={order} deliveryDate={deliveryDate}
-          initialStopId={googleSession.stopId} riderId={selectedRiderId} riderMap={riderMap}
-          pinMode={!!googleSession.stopId} allowUnassigned={!!riderDeliveryCounts.unassigned}
-          onRiderChange={googleSession.stopId ? undefined : setSelectedRiderId}
+          initialStopId={editor?.target.id} riderId={selectedRiderId} riderMap={riderMap}
+          pinMode={!!editor} allowUnassigned={!!riderDeliveryCounts.unassigned}
+          onRiderChange={editor ? undefined : setSelectedRiderId}
+          onUsePin={editor && canReviewPin(editor.target) ? point => {
+            if (!editor.review(point)) return false
+            setGoogleSession(null)
+            return true
+          } : undefined}
           onClose={() => setGoogleSession(null)}
         />
       )}
