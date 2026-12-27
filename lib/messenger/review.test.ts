@@ -37,6 +37,8 @@ describe('unanswered Messenger review', () => {
     expect(review({ pending: ['[Attachment]', 'Thanks'] })?.canSuggest).toBe(false)
   })
   it('marks verified job snapshots separately from the suggested topic', () => {
+    expect(review({ recruitment: true, recruitmentCustomerReview: true, pending: ['I want 2', 'Thanks'] }))
+      .toMatchObject({ recruitment: true, recruitmentCustomerReview: true, topic: 'review', canSuggest: false })
     expect(review({ recruitment: true, pending: ['Grand Port'] })).toMatchObject({ recruitment: true, canSuggest: false, topic: 'recruitment' })
     expect(review({ recruitment: true, pending: ['Grand Port'] })).not.toHaveProperty('recruitmentAnswered')
     expect(review({ pending: ['Need to apply for contractor'] })).not.toHaveProperty('recruitment')

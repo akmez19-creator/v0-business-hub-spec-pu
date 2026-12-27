@@ -68,7 +68,7 @@ import { containsExchangeTemplate, isOrderConfirmationMessage, moveConfirmedDay 
 import { applyAssistResult, completeSend, editOrderField, newLeadSession, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, stopSalesAssist, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
 import { STAFF_CONVERSATION_EVENT, staffConversationIdentity, staffConversationThread } from './staff-conversation'
 import type { CommentItem } from './comments-channel'
-import { clientSilentWithin, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, jobCommentWaiting, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, visibleSelection, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
+import { clientSilentWithin, groupCustomerReplies, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, jobCommentWaiting, manualCustomerReview, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, visibleSelection, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
 import { whatsappDraftBlock, whatsappDraftNotice, type DraftContextStatus } from './draft-readiness-client'
 import { isReadableAttachmentType } from '@/lib/inbox/attachment-kinds'
 import type { DeliveryConversation } from '@/lib/inbox/delivery-conversation'
@@ -88,13 +88,13 @@ const QUEUE_CHIP_URGENT_ON = 'border-red-500 bg-red-500 text-white shadow-[0_0_1
 const QUEUE_COUNT = 'shrink-0 text-sm font-bold tabular-nums sm:text-xs sm:font-semibold'
 
 const QUEUE_VIEWS: { value: QueueView; label: string }[] = [
-  { value: 'needs-reply-24h', label: 'Needs reply · last 24h' },
+  { value: 'needs-reply-24h', label: 'Customer replies · last 24h' },
   { value: 'client-silent-24h', label: 'No reply from client · last 24h' },
   { value: 'to-call', label: 'To call · WhatsApp silent 24h+ (cannot be messaged)' },
   { value: 'all', label: 'All conversations' },
   { value: 'recruitment', label: 'Recruitment · private chats waiting · any age' },
   { value: 'job-comments', label: 'Job comments · any age' },
-  { value: 'needs-action', label: 'Needs reply · any age' },
+  { value: 'needs-action', label: 'All waiting · any age' },
   { value: 'client-silent', label: 'No reply from client · any age' },
   { value: 'closed', label: 'Closed · confirmed, not interested, ok/thanks' },
   { value: 'unread', label: 'Unread · last 24h' },
@@ -177,8 +177,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const jobView = queueView === 'job-comments'
   const recruitmentView = queueView === 'recruitment'
   const pageOnly = jobView || recruitmentView
-  const switchQueue = (view: QueueView) => {
-    if (jobView !== (view === 'job-comments')) setQuery('')
+  const switchQueue = (view: QueueView, keepQuery = false) => {
+    if (!keepQuery && jobView !== (view === 'job-comments')) setQuery('')
+    setShowAiAnswering(false)
     setDirectKey(null)
     setQueueView(view)
   }
@@ -515,6 +516,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // Match the whole Page count even when sales filters would hide a job
   // enquiry. Keep those filters intact for the return to the customer queue.
   const applicants = useMemo(() => pageScoped.filter(privateRecruitmentWaiting), [pageScoped])
+  const matchingJobComments = useMemo(() => filterThreads(jobComments, {
+    channel: 'comment', ad: 'all', query, unreadOnly: false, jobComments: true,
+  }), [jobComments, query])
   const matchingApplicants = useMemo(() => filterThreads(applicants, {
     channel: 'all', ad: 'all', query, unreadOnly: false,
   }), [applicants, query])
@@ -539,18 +543,14 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   )
   const products = useMemo(() => productOptions(inChannel), [inChannel])
   const campaigns = useMemo(() => campaignOptions(inChannel), [inChannel])
-  const rows = useMemo(
+  const orderedRows = useMemo(
     () => {
       if (deliveryFocus) {
         const keys = new Set(deliveryFocus.threads.map((thread) => thread.key))
         return sortThreads(all.filter((thread) => keys.has(thread.key)), 'recent')
       }
       if (queueView === 'recruitment') return newestConversations(matchingApplicants, queueView)
-      if (queueView === 'job-comments') {
-        return newestConversations(filterThreads(jobComments, {
-          channel: 'comment', ad: 'all', query, unreadOnly: false, jobComments: true,
-        }), queueView)
-      }
+      if (queueView === 'job-comments') return newestConversations(matchingJobComments, queueView)
       const ordered = newestConversations(
         filterThreads(pageScoped, {
           channel: channel,
@@ -568,8 +568,12 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       if (!aiLive || queueView !== 'needs-reply-24h') return ordered
       return ordered.filter((row) => aiAnswers(row) === showAiAnswering)
     },
-    [deliveryFocus, all, jobComments, matchingApplicants, pageScoped, channel, query, product, campaign, liveOnly, queueView, aiLive, aiAnswers, showAiAnswering],
+    [deliveryFocus, all, matchingJobComments, matchingApplicants, pageScoped, channel, query, product, campaign, liveOnly, queueView, aiLive, aiAnswers, showAiAnswering],
   )
+
+  const { rows, contextCount } = useMemo(() => groupCustomerReplies(
+    orderedRows, queueView, query, Boolean(deliveryFocus || (aiLive && showAiAnswering)),
+  ), [orderedRows, queueView, query, deliveryFocus, aiLive, showAiAnswering])
 
   // A product picked on one channel usually does not exist on the next, and a
   // filter naming something absent hides every lead with no way to tell why.
@@ -692,6 +696,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // so the draft is written and the gap is reported instead.
   const aiBlockedReason = selected?.jobAdComment
     ? 'Job comment · Reply manually. This message goes to their private inbox.'
+    : selected && manualCustomerReview(selected)
+    ? 'This applicant also needs customer support. Check their messages and reply manually.'
     : selected?.recruitment
     ? 'Recruitment handles this enquiry. Check the latest messages before replying.'
     : draftInput ? whatsappDraftBlock(draftInput) : null
@@ -1101,15 +1107,12 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             </button>
             <button
               type="button"
-              onClick={() => { switchQueue('needs-reply-24h'); setShowAiAnswering(false) }}
+              onClick={() => switchQueue('needs-reply-24h')}
               aria-pressed={needsReplyActive}
-              title={aiLive ? 'Leads waiting on the team: held by the AI Agent, starred, taken over, or not answered by the AI in time' : undefined}
+              title="Customers waiting for the team in the last 24 hours. Job enquiries have separate lists."
               className={`${QUEUE_CHIP} order-1 sm:order-none ${needsReplyActive ? QUEUE_CHIP_URGENT_ON : needsReply24h ? QUEUE_CHIP_URGENT : QUEUE_CHIP_IDLE}`}
             >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <MessageSquare className="h-3.5 w-3.5 shrink-0 sm:h-3 sm:w-3" aria-hidden="true" />
-                <span className="truncate">Needs reply<span className="hidden sm:inline"> · 24h</span></span>
-              </span>
+              <span className="min-w-0 text-left sm:whitespace-normal sm:leading-tight">Customer replies <span className="text-[11px]">· 24h</span></span>
               <span className={QUEUE_COUNT}>{needsReply24h}</span>
             </button>
             <button
@@ -1177,7 +1180,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 type="button"
                 onClick={() => { switchQueue('needs-reply-24h'); setShowAiAnswering(!aiChipActive) }}
                 aria-pressed={aiChipActive}
-                title="Leads the AI Agent is answering right now. They come to Needs reply only if the AI holds them."
+                title="Leads the AI Agent is answering right now. Customer replies shows any that still need the team."
                 className={`${QUEUE_CHIP} order-3 sm:order-none sm:col-span-2 ${aiChipActive ? 'border-emerald-500 bg-emerald-500 text-black' : aiAnswering ? 'border-emerald-500/40 bg-emerald-500/5 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400' : QUEUE_CHIP_IDLE}`}
               >
                 <span className="flex min-w-0 items-center gap-1.5">
@@ -1201,6 +1204,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 messageCount: row.messageCount, unreadCount: row.unreadCount,
                 updatedTime: row.lastAt, snippet: row.preview,
                 recruitment: row.recruitment, recruitmentAnswered: row.recruitmentAnswered,
+                recruitmentCustomerReview: row.recruitmentCustomerReview,
                 lastFromCustomer: row.cause !== 'capture' && row.cause !== 'handover',
                 outsideWindow: Date.now() - Date.parse(row.incomingAt) >= NEEDS_REPLY_WINDOW_MS,
               })
@@ -1248,6 +1252,13 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             <button type="button" onClick={() => switchQueue('recruitment')}
               className="text-left text-xs font-medium text-primary underline underline-offset-2">
               View {matchingApplicants.length} matching {matchingApplicants.length === 1 ? 'chat' : 'chats'} in Recruitment
+            </button>
+          ) : null}
+
+          {!deliveryFocus && needsReplyActive && query.trim() && matchingJobComments.length > 0 ? (
+            <button type="button" onClick={() => switchQueue('job-comments', true)}
+              className="text-left text-xs font-medium text-primary underline underline-offset-2">
+              View {matchingJobComments.length} matching {matchingJobComments.length === 1 ? 'comment' : 'comments'} in Job comments
             </button>
           ) : null}
 
@@ -1398,27 +1409,34 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 : query.trim() ? `No loaded customer conversation matches "${query.trim()}"${queueView !== 'all' ? ' in this queue. Try All' : ''}. Try a name or phone number with or without spaces.`
                 : queueView === 'starred' ? 'No starred conversations match this view.'
                 : queueView === 'all' ? 'No conversations match this view.'
-                : channel === 'comment' && queueView === 'needs-reply-24h' ? 'No comments from the last 24 hours need a reply here.'
+                : channel === 'comment' && queueView === 'needs-reply-24h' ? 'No customer comments from the last 24 hours need a reply here.'
                 : channel === 'comment' && queueView === 'client-silent-24h' ? 'No comment you replied to in the last 24 hours is still waiting on the commenter.'
                 : channel === 'comment' ? 'No comments match these filters.'
                 : queueView === 'needs-reply-24h' && aiLive && showAiAnswering ? 'The AI Agent has nothing in hand right now.'
-                : queueView === 'needs-reply-24h' && aiAnswering ? `Nothing needs you right now. The AI Agent is answering ${aiAnswering} lead${aiAnswering === 1 ? '' : 's'}; they come here only if it holds them.`
-                : queueView === 'needs-reply-24h' ? 'No messages from the last 24 hours need a reply here.'
+                : queueView === 'needs-reply-24h' && aiAnswering ? `The AI Agent is answering ${aiAnswering} lead${aiAnswering === 1 ? '' : 's'}. Customer replies shows any that still need the team.`
+                : queueView === 'needs-reply-24h' ? 'No customer messages from the last 24 hours need a reply here.'
                 : queueView === 'client-silent-24h' ? 'No unanswered sales follow-ups in the last 24 hours.'
-                : queueView === 'unread' ? 'Nothing unread from the last 24 hours. Older unread conversations are in "Needs reply · any age".'
+                : queueView === 'unread' ? 'Nothing unread from the last 24 hours. Older unread conversations are in "All waiting · any age".'
                 : 'No leads match these filters.'}
             </p>
           ) : (
             <ul>
-              {rows.map((r) => {
+              {rows.map((r, index) => {
                 const Icon = CHANNEL_ICON[r.channel]
                 const active = r.key === selectedKey
-                const jobLabel = isClientThread(r) ? null : leadWaiting(r) ? 'Recruitment · waiting'
+                const jobLabel = isClientThread(r) ? null : manualCustomerReview(r) ? 'Customer support' : leadWaiting(r) ? 'Recruitment · waiting'
                   : r.commentHidden ? 'Recruitment · hidden' : r.mark ? 'Recruitment · marked' : 'Recruitment · answered'
                 return (
                   <li key={r.key}>
+                    {index === rows.length - contextCount && (
+                      <div id="customer-context-review" className="border-y border-border bg-muted/50 px-4 py-2 text-xs">
+                        <h3 className="font-semibold text-foreground">Check context · {contextCount}</h3>
+                        <p className="mt-0.5 text-muted-foreground">These job chats may include a customer request. Read the latest messages before replying.</p>
+                      </div>
+                    )}
                     <button
                       type="button"
+                      aria-describedby={index >= rows.length - contextCount ? 'customer-context-review' : undefined}
                       onClick={() => { selectedSnapshot.current = r; setSelectedKey(r.key); setMobilePane('conversation') }}
                       aria-current={active ? 'true' : undefined}
                       className={`flex w-full items-start gap-3 border-b border-border px-4 py-3.5 text-left transition-colors active:bg-muted lg:py-3 ${
@@ -1470,7 +1488,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                             // AI first: the AI is answering this one, or it looked at this very
                             // message and left it to the team - say which, in the queue.
                             if (aiLive && aiAnswers(r)) return (
-                              <Badge variant="outline" className="h-5 shrink-0 gap-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400" title="The AI Agent is answering this lead. It comes to you only if the AI holds it - or press Take over inside.">
+                              <Badge variant="outline" className="h-5 shrink-0 gap-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400" title="The AI Agent is answering this lead. Press Take over to reply yourself.">
                                 <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
                                 AI answering
                               </Badge>

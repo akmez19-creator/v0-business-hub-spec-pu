@@ -1,6 +1,7 @@
 import { mauritiusNow, todayInMauritius } from '../business-date'
 import type { Slot } from './contract'
-import { invitation, offeredInterview, windowText } from './invitations'
+import type { Turn } from './store'
+import { acceptedWindow, invitation, offeredInterview, windowText } from './invitations'
 
 const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 const weekday = '(' + days.join('|') + ')'
@@ -8,6 +9,83 @@ const decline = new RegExp('^(?:no )?(?:not possible|i am not free|im not free|i
 const alternative = new RegExp('^tomorrow sorry i (?:cant|cannot) but (?:on )?' + weekday + ' yes(?: \\1 if possible)?$')
 const preferred = new RegExp('^' + weekday + ' if possible$')
 const visit = new RegExp('^can i (?:come|attend)(?: (?:on )?' + weekday + ')?(?: at (.+))?$')
+
+const dayNames = [
+  days,
+  ['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'],
+  ['dimans','lindi','mardi','merkredi','zedi','vandredi','samdi'],
+]
+const namedDay = '(?:'+dayNames.flat().join('|')+'|tomorrow|demain|demin)'
+const startDay = new RegExp('^(?:on |this |ce )?('+namedDay+') ')
+const endDay = new RegExp(' (?:on |this |ce )?('+namedDay+')$')
+
+// Only accept an explicit inability to attend. A simple explanation may
+// follow a dated refusal, but never use or repeat the reason in our reply.
+function unavailable(first:string):string|null {
+  if (first.length>160 || !/^[\p{L} ’',.!]+$/u.test(first)) return null
+  let s=first.normalize('NFD').replace(/\p{M}/gu,'').replace(/['’]/g,'').replace(/[ .!]+$/,'')
+    .replace(/^(?:(?:oh+|no|nn|non|sorry|desolee?|malerezman|malheureusement|unfortunately),? ){1,3}/,'')
+  const before=startDay.exec(s)
+  if (before) {
+    s=s.slice(before[0].length)
+    if (!/\b(?:cancel|stop|unsubscribe|withdraw|refund|order|delivery|parcel|product|agent|customer|staff|instead|other|change|booking|confirm|if|but|or|time|morning|afternoon|evening)\b/.test(s))
+      s=s.replace(/, (?:i )?have to (?:take|bring|help|drive) my [a-z]{3,18} for (?:a|an|the|his|her|their) [a-z]{3,24}$/,'')
+  }
+  const after=endDay.exec(s.replace(/ at that time$/,''))
+  if (after) s=s.slice(0,after.index)
+  if (before && after) return null
+  if (!/^(?:(?:i am|im|am) not (?:free|available)|i will not (?:be )?available|i (?:cant|cnt|cannot)(?: come| attend)?|not possible|(?:je ne suis|je suis) pas (?:libre|disponible)|je (?:ne )?(?:peux|pourrai) pas venir|mo pa (?:pou )?(?:lib|libre|disponib|kapav(?: vini)?|kav vini))$/.test(s)) return null
+  return before?.[1] ?? after?.[1] ?? ''
+}
+
+// Changing an invitation never moves a booking. Match the immediately
+// preceding sent offer in the live diary. A paused window can identify the
+// old invitation here, but is never passed to the booking path as available.
+export function nextVisitOffer(turns:Turn[],pending:Turn[],previous:Turn|null,diary:Slot[],place:string) {
+  if (!previous?.reply || !previous.sent_at || !previous.outbound_id || previous.status!=='sent' ||
+      !pending.length || pending.length>2 || previous!==turns[pending.length] || previous.team ||
+      previous.sent_at<=previous.received || +turns[0].received-+previous.sent_at>=86400_000 ||
+      turns.some(t=>t.resolved || t.restricted || t.reason || t.status && t.status!=='sent') ||
+      pending.some((t,i)=>t.status || t.reply || t.claimed || t.sent_at || t.outbound_id || t.team ||
+        t.received<=(i ? pending[i-1].received : previous.sent_at!)) ||
+      +turns[0].received-+pending[0].received>60_000 || !place.trim()) return null
+  const [first,second]=pending.map(t=>t.body.trim().replace(/ +/g,' ').toLowerCase())
+  const shortNotice=pending.length===2 && /^no sorry not tomorrow[.!]*$/.test(first) && /^too short notice[.!]*$/.test(second)
+  if (pending.length===2 && !shortNotice) return null
+  const dayOff=shortNotice?'tomorrow':unavailable(first)
+  const requested=preferred.exec(first.replace(/[?!.]+$/,''))?.[1]
+  const yes=/^(?:yes|oui+|wi+)[.!]*$/.test(first)
+  if (!yes && dayOff===null && !requested) return null
+
+  const now=Date.now()
+  const windows=diary.filter(s=>s.autoInvite && s.end && Date.parse(s.start)>now &&
+    Date.parse(s.end)>Date.parse(s.start) && todayInMauritius(new Date(s.start))===todayInMauritius(new Date(s.end)))
+  const matches=windows.filter(s=>offeredInterview(previous.reply!,[{...s,paused:false}],place))
+  if (matches.length!==1) return null
+  const original=matches[0]
+  if (yes && (!original.paused || !acceptedWindow(first,previous.reply,[{...original,paused:false}],place))) return null
+  const day=todayInMauritius(new Date(original.start))
+  const tomorrow=!!dayOff && /^(?:tomorrow|demain|demin)$/.test(dayOff)
+  if (dayOff && !tomorrow && !dayNames.some(names=>names[mauritiusNow(new Date(original.start)).getDay()]===dayOff)) return null
+  if (tomorrow && (todayInMauritius(pending[0].received)!==todayInMauritius(new Date(now)) ||
+      todayInMauritius(new Date(+pending[0].received+86400_000))!==day)) return null
+  const available=windows.filter(s=>!s.paused && Date.parse(s.start)>now+3600000 &&
+    todayInMauritius(new Date(s.start))>day).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))
+  const next=available[0]
+  if (!next || (requested && days[mauritiusNow(new Date(next.start)).getDay()]!==requested) ||
+      turns.some(t=>t.reply && offeredInterview(t.reply,[next],place))) return null
+  const {lang}=offeredInterview(previous.reply,[{...original,paused:false}],place)!
+  const intro=original.paused ? {
+    en:'The previous interview time is no longer available. Please check the new date below.',
+    fr:'Le créneau précédent n’est plus disponible. Voici la nouvelle date proposée.',
+    mfe:'Ler interview avan-la nepli disponib. Get nouvo dat anba.',
+  } : {
+    en:'Thanks for letting us know. Here’s another interview date.',
+    fr:'Merci de nous avoir prévenus. Voici une autre date pour l’entretien.',
+    mfe:'Mersi pou fer nou kone. Ala enn lot dat pou interview.',
+  }
+  return intro[lang]+'\n\n'+invitation(next,place,lang)
+}
 
 function proposedMinutes(value: string) {
   const parts = /^(\d{1,2})(?:[.:]([0-5]\d))?(?: ?(am|pm|hrs?|h))?$/.exec(value)

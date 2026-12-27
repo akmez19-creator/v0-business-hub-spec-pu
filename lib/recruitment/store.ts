@@ -15,6 +15,7 @@ import { continuationQuestion } from './continuation-questions'
 import { routineReply, reviewAfterReply } from './follow-up-replies'
 import { interviewSummary } from './interview-summary'
 import { jobQuestion } from './questions'
+import { nextVisitOffer } from './visit-questions'
 import { alternateDateReply } from './invitations'
 import type { Reading } from './understand'
 import type { Applicant, Command, Desk, Role, Settings, Slot, Stage } from './contract'
@@ -155,6 +156,8 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   }
   if (!reading && !a.details && !a.slot_id && a.stage==='new' && !a.owner_name && a.channel!=='manual' &&
       settings.intake==='open' && settings.collect && settings.faq) {
+    const alternative=nextVisitOffer(turns,pending,previous,diary,settings.location)
+    if (alternative) return {open:true,draft:alternative,automatic:settings.mode==='automatic',reason:null,routine:true,verifyVisitOrigin:true}
     const reply=continuationQuestion({turns,previous,pending,facts,settings,diary})
     if (reply) return {open:true,...reply,automatic:settings.mode==='automatic',reason:null,routine:true}
   }

@@ -24,6 +24,10 @@ export type UnifiedThread = {
   /** Recruitment owns the current exchange. The same contact may return to sales. */
   recruitment?: boolean
   recruitmentAnswered?: boolean
+  /** Show potential customer requests to people while keeping sales automation off. */
+  recruitmentCustomerReview?: boolean
+  /** Sort uncertain application events after customers. Never hide them or infer ownership. */
+  recruitmentContext?: boolean
   /** Public job questions have their own queue and manual reply path. */
   jobAdComment?: boolean
   jobCommentAnswered?: boolean
@@ -167,6 +171,8 @@ export type MessengerRow = AttributedRow & {
   id: string
   recruitment?: boolean
   recruitmentAnswered?: boolean
+  recruitmentCustomerReview?: boolean
+  recruitmentContext?: boolean
   recruitmentClosingAck?: boolean
   snippet?: string
   updatedTime?: string
@@ -199,6 +205,8 @@ export type WhatsAppRow = AttributedRow & {
   waId: string
   recruitment?: boolean
   recruitmentAnswered?: boolean
+  recruitmentCustomerReview?: boolean
+  recruitmentContext?: boolean
   recruitmentClosingAck?: boolean
   customerTextCount?: number
   orderOnFileAt?: string | null
@@ -233,6 +241,8 @@ export function fromMessenger(c: MessengerRow): UnifiedThread {
     key: `messenger:${c.id}`,
     channel: 'messenger',
     ...(c.recruitment === true ? { recruitment: true, recruitmentAnswered: c.recruitmentAnswered === true } : {}),
+    ...(c.recruitment && c.recruitmentCustomerReview ? { recruitmentCustomerReview: true } : {}),
+    ...(c.recruitmentContext && !c.recruitment ? { recruitmentContext: true } : {}),
     nativeId: c.id,
     name: c.customer?.name?.trim() || 'Facebook user',
     snippet: c.snippet ?? '',
@@ -268,6 +278,8 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
     key: whatsappConversationKey(c),
     channel: 'whatsapp',
     ...(c.recruitment === true ? { recruitment: true, recruitmentAnswered: c.recruitmentAnswered === true } : {}),
+    ...(c.recruitment && c.recruitmentCustomerReview ? { recruitmentCustomerReview: true } : {}),
+    ...(c.recruitmentContext && !c.recruitment ? { recruitmentContext: true } : {}),
     nativeId: c.waId,
     name: c.profileName?.trim() || c.waId,
     snippet: c.lastSnippet ?? '',

@@ -19,6 +19,11 @@ const localTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Indian/Mauritius
 type Result = { rows: ReviewItem[]; checkedAt: string }
 type View = 'missed' | 'today' | 'recent' | 'older'
 
+export function reviewTopic(row: ReviewItem, suggested?: ReviewTopic): ReviewTopic {
+  if (row.recruitment) return row.recruitmentCustomerReview ? 'review' : 'recruitment'
+  return suggested ?? row.topic
+}
+
 export function reviewGroups(recent: Result | undefined, history: Result | undefined) {
   // The optional verified flag is independent of suggested topic labels.
   // A newer recruitment row also supersedes a stale historical result.
@@ -51,7 +56,7 @@ export function MessengerReview({ active, onOpen }: { active: boolean; onOpen: (
   const groups = reviewGroups(recent.data, history.data)
   const current = view === 'older' ? history : recent
   const choices: [View, string][] = [['missed','Missed · 24h'], ['today','Today'], ['recent','Last 24h'], ['older','Older · 30 days']]
-  const displayed = groups[view].filter(r => (topic === 'all' || (r.recruitment ? 'recruitment' : labels[r.version] ?? r.topic) === topic)
+  const displayed = groups[view].filter(r => (topic === 'all' || reviewTopic(r, labels[r.version]) === topic)
     && [r.customerName, r.pageName, r.preview, r.product, r.recruitment ? 'recruitment' : ''].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
   const batch = displayed.filter(r => !r.recruitment && r.canSuggest && !attempts.has(r.version)).slice(0, 12)
   const refresh = () => {
@@ -126,8 +131,10 @@ export function MessengerReview({ active, onOpen }: { active: boolean; onOpen: (
             </div>
             <p className="mt-1 line-clamp-2 break-words text-sm">{row.preview}</p>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-primary">{row.recruitment ? 'Recruitment · waiting' : (labels[row.version] ? 'AI · ' : '') + topics[labels[row.version] ?? row.topic]}</span>
-              <span>{row.pageName}</span><span>{reasons[row.cause]}</span>{row.held && <span>AI held</span>}
+              <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-primary">{row.recruitment
+                ? row.recruitmentCustomerReview ? 'Customer support · check manually' : 'Recruitment · waiting'
+                : (labels[row.version] ? 'AI · ' : '') + topics[reviewTopic(row, labels[row.version])]}</span>
+              <span>{row.pageName}</span><span>{reasons[row.cause]}</span>{row.held && <span>AI held earlier</span>}
             </div>
           </div><ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         </button>)}

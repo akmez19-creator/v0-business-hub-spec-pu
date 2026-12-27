@@ -75,6 +75,12 @@ export function Feed({ rows, total, filters, now, loading, configs, onFilters, o
         </span>
       </div>
 
+      {filters.decision === 'held' && (
+        <p className="text-xs text-muted-foreground">
+          This history includes repeat holds and messages answered later. See Customer replies in Lead Desk for customers still waiting.
+        </p>
+      )}
+
       {loading ? (
         <ul className="space-y-3" aria-busy="true">
           {Array.from({ length: 4 }).map((_, i) => <li key={i} className="h-40 animate-pulse rounded-lg border border-border bg-card" />)}

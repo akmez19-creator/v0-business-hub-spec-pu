@@ -91,6 +91,7 @@ export async function loadMessengerReview(days: 1 | 30 = 30): Promise<MessengerR
       return [{
         ...row,
         ...(current?.recruitment ? { recruitment: true } : {}),
+        ...(current?.recruitmentCustomerReview ? { recruitmentCustomerReview: true } : {}),
         lastAt: row.lastAt.toISOString(),
         incomingAt: row.incomingAt.toISOString(),
       }]
