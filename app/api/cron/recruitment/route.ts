@@ -1,5 +1,5 @@
 import { cronAuthorized } from '@/lib/inbox-autopilot/http'
-import { deliver } from '@/lib/recruitment/delivery'
+import { deliver, previewRecovery } from '@/lib/recruitment/delivery'
 import { ingest } from '@/lib/recruitment/ingest'
 import { waitForCapacity } from '@/lib/recruitment/pending'
 import { transaction } from '@/lib/recruitment/store'
@@ -35,7 +35,13 @@ export async function GET(request:Request) {
     await Promise.all(Array.from({length:Math.min(WORKERS,limit)},worker))
     const unattempted=pending.length-next
     if (unattempted) await transaction(async db=>{
-      for (const turn of pending.slice(next)) await waitForCapacity(db,turn.id,turn.inbound,null)
+      for (const turn of pending.slice(next)) {
+        if (await waitForCapacity(db,turn.id,turn.inbound,null)) continue
+        // An attachment hold requires original channel proof and an exact
+        // non-booking draft even when a burst exhausts this scan's budget.
+        const draft=await previewRecovery(db,turn.id,turn.inbound)
+        if (draft && !draft.appointment) await waitForCapacity(db,turn.id,turn.inbound,draft.text)
+      }
     })
     return Response.json({ok:true,review:errors+unattempted,unattempted})
   } catch {

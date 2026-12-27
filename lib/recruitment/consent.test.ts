@@ -206,3 +206,17 @@ it.each(['in','out'])('does not allow a split quote with an extra later message 
     .toEqual([{reason:expect.stringMatching(/original message/)}])
   expect(await reserve(db,applicant,{inbound:'second'})).toBeNull()
 })
+
+it('rechecks the native delivery result before acting on a tracked invitation',async()=>{
+  await reply({},'Yes')
+  await pg.exec("update whatsapp_messages set status='failed' where id='invite'")
+  expect(await reserve(db,applicant,{inbound:'rsvp'})).toBeNull()
+  expect((await pg.query('select slot_id,stage from recruitment.applicants')).rows).toEqual([{slot_id:null,stage:'new'}])
+})
+it('does not book an alternate date or give an alternative time a YES target',async()=>{
+  await reply({context:undefined},'Can I come on Tuesday at 10')
+  const claim=await reserve(db,applicant,{inbound:'rsvp'})
+  expect(claim?.text).toContain('Monday')
+  expect(claim?.text).not.toContain('Reply YES')
+  expect((await pg.query('select slot_id,stage from recruitment.applicants')).rows).toEqual([{slot_id:null,stage:'new'}])
+})

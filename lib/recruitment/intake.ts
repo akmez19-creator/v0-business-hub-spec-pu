@@ -101,6 +101,12 @@ export function intakeConfirmation(previous:string, text:string) {
       if (home) return {vehicle:'own' as const,home}
     }
   }
+  // A frustrated repeat still answers exactly one question. Never treat
+  // these words alone as a vehicle, licence or interview confirmation.
+  if (/^yes,? (?:i (?:already )?told (?:you|u)|told (?:you|u)|for the (?:third|3rd) time)$/.test(answer)) {
+    if (previous==='Thanks for the details. Do you have your own vehicle?') return {vehicle:'own' as const}
+    if (previous==='Thanks for the details. Do you have a valid driving licence?') return {licence:'valid' as const}
+  }
   const affirmative=/^yes(?:,? i (?:do|have|do have|have one))?$/.test(answer)
   if ((manualVehicle.has(previous) || previous===formPrefix+'Do you have your own vehicle?') && affirmative)
     return {vehicle:'own' as const}
@@ -189,7 +195,7 @@ const IDENTIFIER = /\b(?:passport|nic|national id|id card|(?:licen[cs]e|permis?|
 // a question, condition, second request or third-party licence cannot qualify.
 export function isPositiveLicenceAnswer(text:string) {
   return /^[a-z ,.!-]+$/i.test(text) &&
-    /^(?:yes )?(?:i (?:do )?have )?(?:a )?valide? (?:driving )?licen[cs]e$/.test(words(text))
+    /^(?:(?:yes )?(?:i (?:do )?have )?(?:a )?valide? (?:driving )?licen[cs]e|yes i (?:do )?hold a valid one)$/.test(words(text))
 }
 
 function vehicleAnswer(s: string, asked: boolean) {

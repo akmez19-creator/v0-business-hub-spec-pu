@@ -9,7 +9,9 @@ import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
 import { HOURLY_REPLY_LIMIT, WAITING, maxWait } from './pending'
 import { channelHistory, isFollowUpTurn, type ReplyEvidence } from './channel-history'
-import { staffFormReply } from './staff-form'
+import { LEGACY_STAFF_FORM, staffFormReply } from './staff-form'
+import { roleQuestion } from './role-questions'
+import { continuationQuestion } from './continuation-questions'
 import { routineReply, reviewAfterReply } from './follow-up-replies'
 import { interviewSummary } from './interview-summary'
 import { jobQuestion } from './questions'
@@ -24,6 +26,8 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  verifiedJobSource?:boolean
+  verifiedLicenceQuote?:boolean
   team?: {id:string, at:Date, form:boolean, delivered:boolean}
   inbound_id: string, received: Date, body: string, restricted: boolean, reason: string|null,
   resolved: boolean, status: Applicant['sendStatus'], claimed: Date|null, sent_at: Date|null, reply: string|null
@@ -126,10 +130,12 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const slot = diary.find(s=>bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const window = diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
+  const facts=applicantFacts(turns)
+  const text=pending.map(x=>x.body).join('\n')
   const routine=()=>a.stage==='new' && !a.slot_id && !a.details && !reading && !t.acknowledged &&
     !turns.some(x=>x.reply && /interview|entretien/i.test(x.reply)) && !previous?.resolved
     ? routineReply({bodies:pending.map(x=>x.body),previous:previous?.reply??null,staffForm:!!previous?.team?.form,
-      facts:applicantFacts(turns),settings,acknowledged:t.acknowledged,hasNotes:!!a.details,window}) : null
+      facts,settings,acknowledged:t.acknowledged,hasNotes:!!a.details,window}) : null
   if (previous?.team) {
     // Only the verified questionnaire can start a new intake. Preserve the
     // same seven-day history and eight-message channel check as the sender.
@@ -141,9 +147,16 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
       pending.length>0 && pending.length<=8 && t.received.getTime()-pending[0].received.getTime()<=60_000 &&
       pending.every((x,i)=>!x.team && !x.claimed && !x.sent_at && !x.outbound_id &&
         x.received>(i ? pending[i-1].received : form.at))
-    const draft=eligible ? staffFormReply({text:pending.map(x=>x.body),settings,window,diary}) ?? routine() : null
+    const answer=eligible && settings.collect && !turns.some(x=>x.resolved || x.status && x.status!=='sent')
+      ? roleQuestion(text,LEGACY_STAFF_FORM,facts,settings) : null
+    const draft=eligible ? answer ?? staffFormReply({text:pending.map(x=>x.body),settings,window,diary}) ?? routine() : null
     return {open:true,draft,automatic:!!draft && settings.mode==='automatic',
       reason:draft?null:'Review the reply to the team’s message before continuing.'}
+  }
+  if (!reading && !a.details && !a.slot_id && a.stage==='new' && !a.owner_name && a.channel!=='manual' &&
+      settings.intake==='open' && settings.collect && settings.faq) {
+    const reply=continuationQuestion({turns,previous,pending,facts,settings,diary})
+    if (reply) return {open:true,...reply,automatic:settings.mode==='automatic',reason:null,routine:true}
   }
   if (homeDraft || alternateDate) {
     const eligible=a.stage==='new' && !a.slot_id && settings.intake==='open' && settings.collect && reading?.intent!=='staff'
@@ -158,8 +171,6 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
     return {open:true,draft,automatic:!!draft && settings.mode==='automatic',
       reason:draft?null:'Check the application and the latest question.'}
   }
-  const facts=applicantFacts(turns)
-  const text=pending.map(x=>x.body).join('\n')
   const booked=a.stage==='scheduled' && a.slot_id?diary.find(s=>s.id===a.slot_id):undefined
   if ((a.stage==='new'&&!a.slot_id) || booked) {
     const draft=jobQuestion({text,previous:previous?.reply??'',facts,settings,diary,booked,acknowledged:t.acknowledged,reading})

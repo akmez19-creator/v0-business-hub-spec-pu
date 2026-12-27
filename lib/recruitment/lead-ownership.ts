@@ -11,6 +11,8 @@ import { endsRecruitmentExchange, isRecruitmentThanks } from './closing'
 import { reviewAfterReply } from './follow-up-replies'
 import { channelHistory, isFollowUpTurn } from './channel-history'
 import type { Turn } from './store'
+import { verifiedRiderPayQuestions } from './ingest'
+import { isDirectRiderPayQuestion } from './role-questions'
 
 type Channel = 'messenger' | 'whatsapp'
 type Summary = { lastFromCustomer?: boolean } & (
@@ -153,7 +155,7 @@ function matchesSnapshot(row: Summary, events: Event[]) {
   return true
 }
 
-function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth) {
+function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth, verifiedPay?: Set<string>) {
   const [last] = events
   if (!last?.body || !last.plain) return false
   let firstInbound = 0
@@ -193,7 +195,8 @@ function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth) {
         !courtesy(m.body)) return false
     if (!m.plain || (!m.claimed && !(firstInbound === 0 && beforeScan(m, events[i + 1]))) ||
         !m.body || isCancellationRequest(m.body) || isAfterSalesMessage(m.body) ||
-        classifyRecruitment({ text: m.body, recentJob: !m.other_ad }) !== 'job') return false
+        (classifyRecruitment({ text: m.body, recentJob: !m.other_ad }) !== 'job' &&
+          !(whatsapp && i===firstInbound && m.claimed && verifiedPay?.has(m.id)))) return false
   }
   return events.length < limit
 }
@@ -291,12 +294,22 @@ export async function withRecruitmentOwnership<T extends Summary>(
       history.push(event)
       byRow.set(event.idx, history)
     }
+    // A pay question remains visible until the scanner has verified and
+    // claimed the entire pair. Only a tracked provider reply can clear it.
+    const payTargets=channel==='whatsapp' ? targets.flatMap(({idx,owner_id,contact})=>{
+      const history=byRow.get(idx)
+      if (!history || !matchesSnapshot(rows[idx],history)) return []
+      const m=history[history[0].direction==='out'?1:0]
+      return m?.direction==='in' && m.claimed && m.body && isDirectRiderPayQuestion(m.body)
+        ? [{owner:owner_id,contact,id:m.id,body:m.body,created_at:m.created_at}] : []
+    }) : []
+    const pay=payTargets.length ? await verifiedRiderPayQuestions(db,payTargets,'display').catch(()=>new Set<string>()) : undefined
     // Optional legacy verification must not disturb ordinary inbox ownership.
     const extra = await answeredFollowUps(db, channel, rows, byRow).catch(() => new Set<number>())
     return rows.map((row, idx) => {
       const history = byRow.get(idx)
       if (extra.has(idx)) return { ...row, recruitment: true, recruitmentAnswered: true }
-      if (!history || !matchesSnapshot(row, history) || !verifiedExchange(history, channel === 'whatsapp')) return row
+      if (!history || !matchesSnapshot(row, history) || !verifiedExchange(history, channel === 'whatsapp',depth,pay)) return row
       // The exchange is answered even when its final message is a verified
       // acknowledgement. Keep the actual sender and direction intact.
       const closed = closingThanks(channel, history)
