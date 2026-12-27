@@ -3,7 +3,10 @@ import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import type { Turn } from './store'
 import { verifiedAdTextSql } from './ad-text'
 import { privateHistory } from './private-history'
+import { verifiedRepeatGreeting } from './repeat-greeting'
+import { verifyStaffReceipts } from './staff-receipts'
 import { privateMedia } from './private-media'
+import { finishedReactions } from './reaction-evidence'
 import { verifiedEdit } from './channel-edit'
 import { readerPrompt } from './channel-reader'
 import { channelReviewProof } from './channel-review-proof'
@@ -18,11 +21,36 @@ import { listFacts, reviewAfterReply } from './follow-up-replies'
 import { isStaffForm, staffFormFacts } from './staff-form'
 import { classifyRecruitment, isDirectRiderApplication, recruitmentGreetingLanguage } from './routing'
 
+// Check the latest two tracked exchanges when a previous attachment has
+// interrupted the earlier form. This establishes the previous offer only.
+// It supplies no intake facts, booking consent or permission to replay a send.
+function verifiedOfferRepeat(turns:Turn[],events:Event[],tail:number) {
+  const [t,question,offer]=turns
+  if (!offer || !/^already (?:forward(?:ed)?|sent|provided) (?:these|the|my) details[.!]?$/i.test(t.body.trim()) ||
+      question.reply!=='Thanks for the details. Do you have your own vehicle? Which town or village do you live in?' ||
+      !offer.reply?.includes('You’re invited to a rider interview on ') || !events[tail]?.available ||
+      turns.some(x=>x.team || x.restricted || x.resolved || x.unsafeHistory ||
+        (x!==t && x.reason) || x.reviewProof==='failed' || x.status && x.status!=='sent') ||
+      t.reason===attachmentHold || t.storedReason===attachmentHold || t.claimed || t.reply || t.outbound_id || t.sent_at ||
+      tail<4 || +t.received-+offer.received>=86400000) return false
+  const rows=events.slice(tail-4,tail+1)
+  if (new Set(rows.map(e=>e.id)).size!==5 || rows.some((e,i)=>e.app!==rows[4].app ||
+      !e.id || e.id.startsWith('local-') || !plain(e) || (i>0 && rows[i-1].created_at>=e.created_at))) return false
+  return [offer,question,t].every((turn,i)=>{
+    const e=rows[i*2], next=rows[i*2+1]
+    return e.direction==='in' && e.id===turn.inbound_id && turn.body===e.body && +turn.received===+e.created_at &&
+      (i===2 || (next.direction==='out' && turn.status==='sent' && turn.claimed && turn.sent_at &&
+        next.id===turn.outbound_id && next.body===turn.reply && turn.received<turn.claimed &&
+        turn.claimed<=next.created_at && next.created_at<=turn.sent_at && turn.sent_at<rows[i*2+2].created_at))
+  })
+}
+
 // Compare the recent transcript to the original channel without importing sales
 // messages into Recruitment. Only the exact team questionnaire can drive intake.
 export type ReplyEvidence = 'answered' | 'finished' | 'failed' | 'staffAnswered'
 
 type Event = {
+  adId:string|null
   recoveredText:boolean
   verifiedDocument:boolean
   editTarget:string|null, editedBody:string|null
@@ -405,6 +433,9 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
   if (!histories.size) return
   for (const [latest] of histories.values()) {
     if (!latest) continue
+    delete latest.staffReceipts
+    delete latest.repeatGreeting
+    delete latest.repeatedOffer
     delete latest.privateProof
     delete latest.correctedAnswer
     delete latest.channelProof
@@ -553,7 +584,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and jsonb_typeof(m.raw->'errors')='array' and m.raw#>'{errors,0,code}'='131060'::jsonb
           and m.raw#>'{errors,1}' is null and nullif(m.body,'') is not null
           and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','errors','unsupported'])='{}'::jsonb,
-          false) as "recoveredText"
+          false) as "recoveredText",m.ad_id as "adId"
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -593,7 +624,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and nullif(raw#>>'{message,reply_to,mid}','') is not null
           and raw->>'timestamp'=floor(extract(epoch from created_at)*1000)::bigint::text
           and raw->'message'=jsonb_build_object('mid',mid,'text',body,'reply_to',jsonb_build_object('mid',raw#>>'{message,reply_to,mid}'))
-          and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false, false
+          and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false, false, null::text
         from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)
@@ -601,10 +632,11 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
     [[...histories.keys()],b.made_by_moris.phoneNumberId,b.destockage.phoneNumberId,b.made_by_moris.pageId,b.destockage.pageId,
       [adGreeting,...continuations],adGreeting])
   const senders=await verifiedQuoteSenders(db,histories,events.rows)
+  let start=0
   let inbound:Turn|undefined, app='',lastTime=0
   const verified=new Set<Turn>()
   for (const [i,m] of events.rows.entries()) {
-    if (app!==m.app) { inbound=undefined; app=m.app; lastTime=0 }
+    if (app!==m.app) { start=i; inbound=undefined; app=m.app; lastTime=0 }
     const when=m.created_at.getTime()
     if (m.direction==='in') {
       inbound=histories.get(app)?.find(t=>t.inbound_id===m.id && t.received.getTime()===when && t.body===m.body && !t.restricted)
@@ -648,7 +680,9 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       }
       const latest=turns[0]
       if (latest && latest.inbound_id===m.id && !latest.status && latest.reviewProof!=='failed') {
-        if (privateHistory(turns,events.rows,i,senders.get(app))) latest.privateProof='text'
+        if (verifiedRepeatGreeting(turns,events.rows,i,senders.get(app))) latest.repeatGreeting=true
+        if (verifiedOfferRepeat(turns,events.rows,i)) latest.repeatedOffer=true
+        if (latest.repeatGreeting || latest.repeatedOffer || privateHistory(turns,events.rows,i,senders.get(app))) latest.privateProof='text'
         else if (privateMedia(turns,events.rows,i)) latest.privateProof='file'
       }
       const channel=channelReviewProof(turns,events.rows,i,senders.get(app),reviewPrompt)
@@ -661,6 +695,8 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         }
       }
     }
+    if (events.rows[i+1]?.app!==app && events.rows[start+4]?.body==='Will get back to you')
+      verifyStaffReceipts(histories.get(app)!,events.rows.slice(start,i+1))
     lastTime=when
   }
   for (const turns of histories.values()) for (const t of turns) {
@@ -668,13 +704,14 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       t.reason='Check the original application and follow-up in the conversation before replying.'
   }
   if (evidence) {
+    const reacted=await finishedReactions(db,histories,events.rows)
     for (const [i,event] of events.rows.entries()) {
       const id=event.app
       if (events.rows[i+1]?.app===id) continue
       const turns=histories.get(id)??[]
       const tail=events.rows.slice(Math.max(i-2,0),i+1).reverse().filter(e=>e.app===id)
       const state=latestEvidence(turns,tail) ?? (outsideAnswer(turns,events.rows,i) ||
-        verifiedOutsideReply(turns,events.rows,i) ?'staffAnswered':undefined)
+        verifiedOutsideReply(turns,events.rows,i) ?'staffAnswered':reacted.has(id)?'finished':undefined)
       const last=turns[0]
       if (last && !state) {
         const activity=outsideActivity(turns,events.rows,i)

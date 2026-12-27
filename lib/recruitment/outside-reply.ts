@@ -5,7 +5,7 @@ import { licenceFormFacts } from './licence-form'
 import { protectedInput } from './protected-input'
 import { isDirectRiderApplication, recruitmentGreetingLanguage } from './routing'
 import { formLicencePrompt } from './licence-answer'
-import { interviewDocuments } from './invitations'
+import { isInterviewDocuments } from './invitations'
 
 // Derived from the original provider rows in channelHistory, never from a
 // browser, a draft or a summary. No outside text leaves this module.
@@ -62,7 +62,7 @@ function staffInvitation(body:string) {
   if (lines.length>14) return false
   let invited=false, dated=false, timed=false, located=false
   for (const original of lines) {
-    if (map.test(original) || original===interviewDocuments.en) continue
+    if (map.test(original) || isInterviewDocuments(original,'en')) continue
     const line=original.replace(/^[📅📍🕙⏰]\uFE0F? */u,'').replace(/\*/g,'')
       .replace(/^you['’]re /i,'you re ').replace(/\. Come any time in that window\.$/,'')
       .replace(/[.,!:]+$/,'').trim()

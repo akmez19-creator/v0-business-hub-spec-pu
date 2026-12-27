@@ -25,19 +25,29 @@ const reasons = {
   delivery: ['Check delivery', 'A send failed or delivery is uncertain. Check the original chat before retrying.'],
   channel: ['Check original chat', 'An attachment or activity outside Recruitment needs checking in Messenger or WhatsApp.'],
   paused: ['AI paused', 'Automatic recruitment replies are off.'],
-  closed: ['Closed', 'The application or the channel’s reply window has closed.'],
-  protected: ['Manual handling', 'A teammate is handling the chat, the applicant opted out, or there may be a customer request.'],
+  closed: ['Closed for AI review', 'The reply window, message date or application stage prevents an automatic reply.'],
+  protected: ['Protected chat', 'AI paused for a takeover, opt-out, customer issue or a restriction in the application history.'],
   unclear: ['Unclear enquiry', 'There is too little context to confirm this is a recruitment request.'],
   unavailable: ['Status unavailable', 'Refresh to check whether AI review is available.'],
 } as const
 type Blocked = keyof typeof reasons
 const limit = 500
 
+export const needsAttention = (a: Applicant) => Boolean(a.reason || a.draft || a.canReply)
+export function replyGroup(a: Applicant) {
+  if (a.replyState === 'sending') return 'queued'
+  if (a.replyState) return a.replyState
+  // Older responses have no replyState. Keep their drafts and warnings visible.
+  if (needsAttention(a) || a.sendStatus === 'failed' || a.sendStatus === 'unknown') return 'review'
+  return a.sendStatus === 'sending' ? 'queued' : 'other'
+}
+
 // The server decides eligibility. Neither a draft nor the ability to reply
 // manually is permission for the AI to continue a conversation.
 function status(a: Applicant, mode: Settings['mode']): Blocked | 'eligible' | null {
-  if (a.replyState !== 'review') return null
-  if (!a.aiReview) return 'unavailable'
+  if (replyGroup(a) !== 'review') return null
+  if (a.sendStatus === 'failed' || a.sendStatus === 'unknown' || a.sendStatus === 'sending') return 'delivery'
+  if (!a.replyState || !a.aiReview) return 'unavailable'
   if (a.aiReview==='closed' && a.stage==='scheduled' && a.slotId && !a.reason?.startsWith('Reply window closed')) return 'scheduled'
   if (a.aiReview==='channel' || a.aiReview==='unclear') {
     if (a.sourceCheck && a.sourceCheck !== 'text') {
@@ -55,8 +65,41 @@ function status(a: Applicant, mode: Settings['mode']): Blocked | 'eligible' | nu
   if (a.aiReview !== 'eligible') return a.aiReview
   if (mode !== 'automatic') return 'paused'
   if (a.owner || a.mine || a.channel === 'manual') return 'protected'
-  if (a.sendStatus === 'failed' || a.sendStatus === 'unknown' || a.sendStatus === 'sending') return 'delivery'
   return 'eligible'
+}
+
+export const attentionLabels = {
+  eligible: 'AI can continue',
+  outside: 'Activity outside Recruitment',
+  history: 'Message or attachment to verify',
+  context: 'More context needed',
+  reaction: 'Reactions',
+  delivery: 'Failed or uncertain sends',
+  protected: 'Protected or mixed chats',
+  closed: 'Reply window or stage',
+  scheduled: 'After booking',
+  paused: 'AI paused',
+  unavailable: 'Status unavailable',
+} as const
+export type AttentionGroup = keyof typeof attentionLabels
+export type AttentionFilter = { attention?: AttentionGroup, onAttention?: (group?: AttentionGroup) => void }
+
+// Use the same primary reason for the count, list filter and applicant detail.
+// For instance a failed send takes precedence over a reaction in the thread.
+function groupOf(reason: Blocked | 'eligible'): AttentionGroup {
+  switch (reason) {
+    case 'response': case 'receipt': case 'unverified': return 'outside'
+    case 'edit': case 'removed': case 'media': case 'quoted': case 'earlier':
+    case 'attachment': case 'content': case 'channel': return 'history'
+    case 'text': case 'held': case 'unclear': return 'context'
+    case 'mixed': return 'protected'
+    default: return reason
+  }
+}
+
+export function attentionGroup(a: Applicant, mode: Settings['mode']) {
+  const reason = status(a, mode)
+  return reason ? groupOf(reason) : null
 }
 
 export function reviewLabel(a: Applicant, mode: Settings['mode']) {
@@ -66,21 +109,15 @@ export function reviewLabel(a: Applicant, mode: Settings['mode']) {
 
 export function reviewSummary(applicants: Applicant[], mode: Settings['mode']) {
   const counts = new Map<Blocked, number>()
-  const breakdown = { outside: 0, delivery: 0, reaction: 0, other: 0 }
+  const breakdown: Partial<Record<AttentionGroup, number>> = {}
   const ids: string[] = []
   for (const applicant of applicants) {
     const reason = status(applicant, mode)
+    if (!reason) continue
+    const group = groupOf(reason)
+    breakdown[group] = (breakdown[group] ?? 0) + 1
     if (reason === 'eligible') ids.push(applicant.id)
-    else if (reason) {
-      counts.set(reason, (counts.get(reason) ?? 0) + 1)
-      // Display each blocked chat once. A delivery warning takes precedence
-      // even if the original thread also shows activity outside Recruitment.
-      const source = applicant.sourceCheck
-      if (reason === 'delivery' || applicant.sendStatus === 'failed' || applicant.sendStatus === 'unknown' || applicant.sendStatus === 'sending') breakdown.delivery++
-      else if (reason === 'outside' || source === 'activity' || source === 'response' || source === 'receipt' || source === 'unverified') breakdown.outside++
-      else if (source === 'reaction') breakdown.reaction++
-      else breakdown.other++
-    }
+    else counts.set(reason, (counts.get(reason) ?? 0) + 1)
   }
   const blocked = Array.from(counts.values()).reduce((a, b) => a + b, 0)
   return { counts, blocked, breakdown, total: ids.length, ids: ids.slice(0, limit) }
@@ -120,9 +157,8 @@ const scanTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: MAURITIUS_TZ, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
 })
 
-function ReviewProgress({ review, eligible, blocked, breakdown }: {
+function ReviewProgress({ review, eligible, blocked }: {
   review: NonNullable<Desk['background']>, eligible: number, blocked: number,
-  breakdown: ReturnType<typeof reviewSummary>['breakdown'],
 }) {
   const scanned = Date.parse(review.lastScan)
   return <div aria-live="polite" aria-atomic="true">
@@ -131,13 +167,6 @@ function ReviewProgress({ review, eligible, blocked, breakdown }: {
       <div><dt>Queued for review</dt><dd>{review.queued}</dd></div>
       <div><dt>Blocked</dt><dd>{blocked}</dd></div>
     </dl>
-    {blocked > 0 && <small>
-      Some blocked chats may already have a reply.{' '}
-      <span className="inline-block">Activity outside Recruitment <strong>{breakdown.outside}</strong></span>
-      {' · '}<span className="inline-block">Failed or uncertain sends <strong>{breakdown.delivery}</strong></span>
-      {' · '}<span className="inline-block">Reactions <strong>{breakdown.reaction}</strong></span>
-      {' · '}<span className="inline-block">Other checks <strong>{breakdown.other}</strong></span>
-    </small>}
     <small>
       {Number.isFinite(scanned)
         ? <>Last scan <time dateTime={review.lastScan}>{scanTime.format(scanned)}</time> · Mauritius</>
@@ -150,7 +179,7 @@ function ReviewProgress({ review, eligible, blocked, breakdown }: {
   </div>
 }
 
-export function ContinueAI({ desk, person, save }: { desk: Desk, person?: Applicant, save: Save }) {
+export function ContinueAI({ desk, person, save, attention, onAttention }: AttentionFilter & { desk: Desk, person?: Applicant, save: Save }) {
   const description = useId()
   const { counts, blocked, breakdown, total, ids } = reviewSummary(person ? [person] : desk.applicants, desk.settings.mode)
   const count = ids.length
@@ -179,13 +208,25 @@ export function ContinueAI({ desk, person, save }: { desk: Desk, person?: Applic
         <Sparkles size={16} aria-hidden />{background ? 'Continue now' : 'Continue with AI'}{!person && <span className={s.actionCount}>{count}</span>}
       </button>}
     </div>
-    {background && <ReviewProgress review={background} eligible={total} blocked={blocked} breakdown={breakdown} />}
+    {background && <ReviewProgress review={background} eligible={total} blocked={blocked} />}
+    {!person && (total + blocked > 0 || attention) && <div className={s.attention}>
+      <h3>Needs attention · {total + blocked}</h3>
+      <small>Each chat appears once. Queued chats are separate.{blocked > 0 && ' Some blocked chats may already have a reply.'}</small>
+      <div className={s.attentionGroups} role="group" aria-label="Filter by reason for attention">
+        {(Object.keys(attentionLabels) as AttentionGroup[]).map(group => {
+          const n = breakdown[group] ?? 0
+          if (!n && attention !== group) return null
+          const label = <>{attentionLabels[group]} <strong>{n}</strong></>
+          return onAttention
+            ? <button type="button" key={group} aria-pressed={attention === group} data-ready={group === 'eligible'}
+                onClick={() => onAttention(attention === group ? undefined : group)}>{label}</button>
+            : <span key={group}>{label}</span>
+        })}
+      </div>
+    </div>}
     {total > count && <small>First {count} of {total} eligible chats. Refresh after this batch to continue with the rest.</small>}
     {!person && blocked > 0 && <details>
       <summary>{background ? 'Why chats are blocked' : blocked + (blocked === 1 ? ' chat needs' : ' chats need') + ' a separate check'}
-        <span className="mt-1 flex flex-wrap gap-2 text-xs">
-          {Array.from(counts, ([key, n]) => <span key={key} className={s.pill}>{reasons[key][0]} {n}</span>)}
-        </span>
       </summary>
       <dl className={s.reviewReasons}>{Array.from(counts, ([key, n]) => <div key={key}>
         <dt>{reasons[key][0]} <strong>{n}</strong></dt><dd>{reasons[key][1]}</dd>

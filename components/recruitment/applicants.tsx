@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Send } from 'lucide-react'
 import { MAURITIUS_TZ } from '../../lib/business-date'
 import { interviewDocuments } from '@/lib/recruitment/invitations'
 import { bookable, type Action, type Applicant, type Desk, type Slot, type Stage } from '@/lib/recruitment/contract'
-import { ContinueAI, reviewLabel } from './continue-ai'
+import { attentionGroup, attentionLabels, ContinueAI, needsAttention, replyGroup, reviewLabel, type AttentionFilter } from './continue-ai'
+import { LeadAttachment } from '../inbox/lead-attachment'
 import s from './panel.module.css'
 
 export type Save = (action: Action) => Promise<boolean>
@@ -18,7 +19,7 @@ export const when = (value: string) => stamp.format(new Date(value))
 const clock = new Intl.DateTimeFormat('en-GB', { timeZone: MAURITIUS_TZ, hour: '2-digit', minute: '2-digit' })
 export const interviewTime = (slot: Slot) => when(slot.start) + (slot.end ? '–' + clock.format(new Date(slot.end)) : '')
 export const windowReminder = interviewDocuments.en
-export const needsAttention = (a: Applicant) => Boolean(a.reason || a.draft || a.canReply)
+export { needsAttention }
 const final = (stage: Stage) => ['hired', 'declined', 'withdrawn'].includes(stage)
 
 const replies = {
@@ -35,20 +36,13 @@ const replyHints: Record<ReplyFilter, string> = {
   other: 'Includes manual entries and applications without a current reply status.',
 }
 
-function replyGroup(a: Applicant) {
-  if (a.replyState === 'sending') return 'queued'
-  if (a.replyState) return a.replyState
-  // Older responses have no replyState. Keep their drafts and warnings visible.
-  if (needsAttention(a) || a.sendStatus === 'failed' || a.sendStatus === 'unknown') return 'review'
-  return a.sendStatus === 'sending' ? 'queued' : 'other'
-}
 export const needsStaff = (a: Applicant) => replyGroup(a) === 'review'
 function replyLabel(a: Applicant) {
   const group = replyGroup(a)
   return group === 'queued' && (a.replyState === 'sending' || a.sendStatus === 'sending') ? 'Sending' : replies[group]
 }
 
-export function RecruitmentOverview({ desk, filter, onFilter, save }: {
+export function RecruitmentOverview({ desk, filter, onFilter, save, attention, onAttention }: AttentionFilter & {
   desk: Desk, save?: Save, filter: ReplyFilter, onFilter: (value: ReplyFilter) => void
 }) {
   const counts: Record<ReplyFilter, number> = { all: desk.applicants.length, queued: 0, answered: 0, review: 0, finished: 0, other: 0 }
@@ -67,7 +61,7 @@ export function RecruitmentOverview({ desk, filter, onFilter, save }: {
       </button>)}
     </div>
     <small>{replyHints[filter]}</small>
-    {save && <ContinueAI desk={desk} save={save} />}
+    {save && <ContinueAI desk={desk} save={save} attention={attention} onAttention={onAttention} />}
     {desk.interviews && <InterviewOverview totals={desk.interviews} />}
     <JobComments desk={desk} />
   </div>
@@ -158,11 +152,12 @@ function ApplicationForm({ person, save }: { person?: Applicant, save: Save }) {
   </details>
 }
 
-export function Applicants({ desk, followUp, save, open, filter = 'all' }: Props & { followUp: boolean, open: (id: string) => void, filter?: ReplyFilter }) {
+export function Applicants({ desk, followUp, save, open, filter = 'all', attention, onAttention }: Props & AttentionFilter & { followUp: boolean, open: (id: string) => void, filter?: ReplyFilter }) {
   const [search, setSearch] = useState('')
   const [stage, setStage] = useState('')
   const query = search.trim().toLowerCase()
-  const rows = desk.applicants.filter(person => (followUp ? needsStaff(person) : filter === 'all' || replyGroup(person) === filter) && (!stage || person.stage === stage) &&
+  const rows = desk.applicants.filter(person => (followUp ? needsStaff(person) : filter === 'all' || replyGroup(person) === filter) &&
+    (!attention || attentionGroup(person, desk.settings.mode) === attention) && (!stage || person.stage === stage) &&
     (!query || [person.name, person.details, person.business, person.owner, person.intake?.home].join(' ').toLowerCase().includes(query)))
   return <div className={s.stack}>
     <div className={s.card}>
@@ -170,7 +165,11 @@ export function Applicants({ desk, followUp, save, open, filter = 'all' }: Props
         <h2 aria-live="polite" aria-atomic="true">{followUp ? replies.review : filter === 'all' ? 'All applications' : replies[filter]} · {rows.length}</h2>
         <small>Times in Mauritius</small>
       </div>
-      {followUp ? <ContinueAI desk={desk} save={save} /> : <ApplicationForm save={save} />}
+      {attention && <div className={s.spread}>
+        <strong>{attentionLabels[attention]}</strong>
+        <button type="button" onClick={() => onAttention?.()}>Show all reasons</button>
+      </div>}
+      {followUp ? <ContinueAI desk={desk} save={save} attention={attention} onAttention={onAttention} /> : <ApplicationForm save={save} />}
       <div className={s.row + ' mt-2'}>
         <input type="search" aria-label="Search applications" className={s.grow} placeholder="Search name, area or notes" value={search} onChange={e => setSearch(e.target.value)} />
         <select aria-label="Application stage" style={{ width: 'auto' }} value={stage} onChange={e => setStage(e.target.value)}>
@@ -188,10 +187,10 @@ export function Applicants({ desk, followUp, save, open, filter = 'all' }: Props
           <span className={s.preview}>{a.reason || a.messages.at(-1)?.text || a.details}</span>
         </span>
         <span className={s.pill}>{stages[a.stage]}</span>
-        {needsStaff(a) && <span className={a.aiReview === 'eligible' ? 'text-xs text-[var(--mint)]' : 'text-xs text-amber-200'}>{reviewLabel(a, desk.settings.mode) ?? (a.draft ? 'Review draft' : 'Follow up')}</span>}
+        {needsStaff(a) && <span className={attentionGroup(a, desk.settings.mode) === 'eligible' ? 'text-xs text-[var(--mint)]' : 'text-xs text-amber-200'}>{reviewLabel(a, desk.settings.mode)}</span>}
         <ChevronRight aria-hidden size={17} />
       </button>)}
-    </div> : <p className={s.hint}>{stage || query || (!followUp && filter !== 'all') ? 'No matching applications.' : followUp ? 'No replies waiting for review.' : 'No applications yet. New rider enquiries will appear here.'}</p>}
+    </div> : <p className={s.hint}>{stage || query || attention || (!followUp && filter !== 'all') ? 'No matching applications.' : followUp ? 'No replies waiting for review.' : 'No applications yet. New rider enquiries will appear here.'}</p>}
   </div>
 }
 
@@ -200,6 +199,66 @@ const sentLabel = {
   sent: 'Sent to the messaging service. Delivery may still be pending.',
   failed: 'Send failed. Check the original channel before following up.',
   unknown: 'Delivery is unconfirmed. Check the original channel before following up.',
+}
+
+type OriginalMessage = Applicant['messages'][number] & {
+  kind: string
+  status: string | null
+  attachments: { type: string, url: string }[]
+}
+
+export async function readOriginalMessages(id: string, signal: AbortSignal, show: (result: OriginalMessage[] | 'failed') => void) {
+  try {
+    const response = await fetch('/api/recruitment/original?id=' + encodeURIComponent(id), { cache: 'no-store', signal })
+    if (signal.aborted) return
+    if (!response.ok) return show('failed')
+    const { messages } = await response.json()
+    if (signal.aborted) return
+    if (!Array.isArray(messages) || !messages.every((m: OriginalMessage) =>
+      (m.direction === 'in' || m.direction === 'out') && typeof m.at === 'string' && Number.isFinite(Date.parse(m.at)) &&
+      typeof m.text === 'string' && typeof m.kind === 'string' && (m.status === null || typeof m.status === 'string') &&
+      Array.isArray(m.attachments) && m.attachments.every(file => typeof file.type === 'string' && typeof file.url === 'string')
+    )) return show('failed')
+    show(messages)
+  } catch {
+    if (!signal.aborted) show('failed')
+  }
+}
+
+export function OriginalTranscript({ messages }: { messages: OriginalMessage[] }) {
+  if (!messages.length) return <small>No original messages are available for this application.</small>
+  return <div>
+    <small>Original conversation · Read only · Mauritius time</small>
+    <div className={s.transcript} role="region" aria-label="Original messages and attachments" tabIndex={0}>
+      {[...messages].reverse().map((msg, i) => <div key={i} className={s.bubble} data-out={msg.direction === 'out'}>
+        <small>{msg.direction === 'in' ? 'Applicant' : 'Team'} · {when(msg.at)} · {msg.kind}{msg.status && ' · ' + msg.status}</small>
+        {msg.text || (!msg.attachments.length && 'Content unavailable.')}
+        {msg.attachments.map((file, j) => <LeadAttachment key={j} type={file.type} url={file.url} />)}
+      </div>)}
+    </div>
+  </div>
+}
+
+function OriginalMessages({ id }: { id: string }) {
+  const [view, setView] = useState<'closed' | 'loading' | 'failed' | OriginalMessage[]>('closed')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+  function toggle() {
+    request.current?.abort()
+    if (view !== 'closed') return setView('closed')
+    const controller = new AbortController()
+    request.current = controller
+    setView('loading')
+    void readOriginalMessages(id, controller.signal, setView)
+  }
+  return <div>
+    <button type="button" aria-expanded={view !== 'closed'} onClick={toggle}>
+      {view === 'closed' ? 'View original messages and attachments' : 'Close original messages'}
+    </button>
+    {view === 'loading' && <small role="status">Loading original conversation…</small>}
+    {view === 'failed' && <small role="status">Original conversation unavailable. Close and reopen it to try again.</small>}
+    {Array.isArray(view) && <OriginalTranscript messages={view} />}
+  </div>
 }
 
 function Answers({facts}: {facts: NonNullable<Applicant['intake']>}) {
@@ -269,6 +328,7 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
             </div>)}</div>
           {a.sendStatus && <small>{sentLabel[a.sendStatus]}</small>}
           {a.reason && <p className={needsStaff(a) ? s.warn : s.hint}>{a.reason}</p>}
+          {admin && <OriginalMessages key={id + ':' + a.lastAt + ':' + desk.revision} id={id} />}
           <ContinueAI desk={desk} person={a} save={save} />
           {editable && a.canReply && <form key={a.lastAt + a.draft} className={s.stack} onSubmit={e => {
             e.preventDefault()

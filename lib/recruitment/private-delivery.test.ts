@@ -1,7 +1,9 @@
+import { applicationReceipt } from './application'
 import { readFileSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { interviewConfirmation } from './invitations'
+import { interviewConfirmation, invitation } from './invitations'
+import { LEGACY_STAFF_FORM } from './staff-form'
 import { withWorkRegionPrompt } from './work-regions'
 import { deliver } from './delivery'
 import { ownerOf } from './ingest'
@@ -47,9 +49,9 @@ beforeEach(async()=>{
   mocks.connect.mockReset().mockResolvedValue({query:(sql:string,args?:unknown[])=>pg.query(sql,args),end:async()=>{}})
   mocks.send.mockReset().mockResolvedValue({id:'accepted-outbound'})
   mocks.model.mockReset().mockResolvedValue(verdict)
-  await pg.exec(`truncate recruitment.turns,recruitment.applicants,recruitment.activity,whatsapp_messages;
+  await pg.exec(`truncate recruitment.turns,recruitment.applicants,recruitment.slots,recruitment.activity,whatsapp_messages;
     update recruitment.control set mode_since=now()-interval '1 hour',
-      settings=settings||'{"mode":"automatic","intake":"open","collect":true,"faq":true,"location":"Test office"}'::jsonb`)
+      settings=settings||'{"mode":"automatic","intake":"open","collect":true,"faq":true,"location":"Test office","invite":false,"adIds":[],"interviewWindows":{}}'::jsonb`)
   await pg.query("insert into recruitment.applicants (id,business,channel,name,contact) values ($1,'MBM','whatsapp','Example',$2)",[id,contact])
   const now=Math.floor(Date.now()/1000)
   for (const [mid,body,age] of [['request','I want to apply as a delivery rider',1200],['prompt',prompt,1180],['latest','Yes my own',900]] as const) {
@@ -221,6 +223,251 @@ it.each([
   await queue()
   await run()
   expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,'Thanks for confirming. Do you have your own vehicle?')
+  expect(await sweep()).toEqual([])
+  await unchanged()
+})
+
+const application=['Alex Example','Quatre Bornes','51111111','Driving license : Car','Own vehicle : Yes',
+  'Type : Toyota Yaris 2015','Delivery experience : Yes','Currently employed: No','Availability: Full Time',
+  'Starting date : Immediately'].join('\n')
+
+async function staffReceipts(details=application,receiptAge=600) {
+  const now=Math.floor(Date.now()/1000)
+  const slot={id:'eeeeeeee-1111-4111-8111-111111111112',start:new Date((now+86400)*1000).toISOString(),
+    end:new Date((now+93600)*1000).toISOString(),capacity:1,booked:0,autoInvite:true,paused:false}
+  await pg.exec('truncate recruitment.turns,whatsapp_messages')
+  await pg.query('insert into recruitment.slots(id,starts,capacity) values($1,$2,1)',[slot.id,slot.start])
+  await pg.query('update recruitment.control set settings=settings||$1::jsonb',[
+    {invite:false,adIds:['101'],interviewWindows:{[slot.id]:{end:slot.end,autoInvite:true}}}])
+  for (const [mid,body,age,out] of [
+    ['request','Hello! Can I get more info on this?',1500,false],['form',LEGACY_STAFF_FORM,1400,true],
+    ['latest',details,900,false],['ack','Noted',receiptAge+9,true],['receipt','Will get back to you',receiptAge,true],
+  ] as const) {
+    const ad=mid==='request'
+    const raw={type:'text',id:mid,text:{body},timestamp:String(now-age),...(out?{to:contact}:{from:contact}),
+      ...(ad?{referral:{source_type:'ad',source_id:'101'}}:{}),
+      _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+    await pg.query("insert into whatsapp_messages values($1,$2,$3,$4,$5,$6,$7,$8,'text',$9,null)",
+      [owner,contact,mid,out?'out':'in',body,new Date((now-age)*1000),raw,ad?'101':null,out?'delivered':null])
+  }
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body)
+    select 'whatsapp',id,$1,created_at,body from whatsapp_messages where direction='in'`,[id])
+  return invitation(slot,'Test office','en')
+}
+
+it('offers the exact open interview once after verified staff form receipts without booking',async()=>{
+  const offer=await staffReceipts()
+  await queue()
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining(offer))
+  expect(mocks.send.mock.calls[0][2]).not.toMatch(/Alex Example|51111111|Toyota|interview is confirmed/)
+  expect(await current()).toMatchObject({status:'sent',outbound_id:'accepted-outbound',reason:null})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+const receiptChanges=[
+  "insert into whatsapp_messages select phone_number_id,wa_id,'later','out','Staff answered',now(),'{}',null,'text','read',null from whatsapp_messages where id='receipt'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'later','in','Stop',now(),'{}',null,'text',null,null from whatsapp_messages where id='receipt'",
+  "update whatsapp_messages set raw=raw||'{\"edit\":{}}' where id='latest'",
+  "update whatsapp_messages set status='failed' where id='receipt'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{text,body}','\"Call me\"') where id='ack'",
+  "update recruitment.applicants set owner_id=id",
+  "update recruitment.slots set paused=true",
+  "update recruitment.control set settings=settings||'{\"interviewWindows\":{}}'",
+  "update recruitment.control set settings=settings||'{\"mode\":\"paused\"}'",
+]
+it.each([...receiptChanges,
+  "update recruitment.control set settings=settings||'{\"adIds\":[]}'",
+  "update whatsapp_messages set status='failed' where id='form'",
+  "update whatsapp_messages set status='failed' where id='ack'",
+  "delete from whatsapp_messages where id='ack'",
+  "update whatsapp_messages set body='Noted, I will call you',raw=jsonb_set(raw,'{text,body}',to_jsonb('Noted, I will call you'::text)) where id='ack'",
+  "update recruitment.applicants set owner_name='Staff'",
+  "update recruitment.turns set status='unknown' where inbound_id='request'",
+  "update whatsapp_messages set wa_id='other' where id='receipt'",
+  "update whatsapp_messages set created_at=(select created_at from whatsapp_messages where id='ack') where id='receipt'",
+])('does not queue an unverified staff receipt · %#',async sql=>{
+  await staffReceipts()
+  await pg.exec(sql)
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each(receiptChanges)('rechecks staff receipts and the open invitation before sending · %#',async sql=>{
+  await staffReceipts()
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(await current()).toMatchObject({status:null,claimed:null})
+  await unchanged()
+})
+it.each([
+  [application,60],[application+'\nPlease cancel my order',600],
+  [application.replace('Own vehicle : Yes','Own vehicle : Maybe'),600],
+  [application+'\nCan you call me?',600],
+] as const)('leaves recent or ambiguous staff receipt exchanges alone · %#',async(body,age)=>{
+  await staffReceipts(body,age)
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+const missingTown=application.replace('Quatre Bornes','25 years old')
+const townQuestion='Thanks for the details. Which town or village do you live in?'
+it('asks for the missing town once when the second line is an age',async()=>{
+  await staffReceipts(missingTown)
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,townQuestion)
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it('continues a verified town answer after staff receipts with the open invitation only',async()=>{
+  const offer=await staffReceipts(missingTown)
+  const now=Math.floor(Date.now()/1000)
+  const at=(age:number)=>new Date((now-age)*1000)
+  for (const [mid,text,age,out] of [['town-question',townQuestion,450,true],['town','Quatre Bornes',180,false]] as const) {
+    const raw={type:'text',id:mid,text:{body:text},timestamp:String(now-age),...(out?{to:contact}:{from:contact}),
+      _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+    await pg.query("insert into whatsapp_messages values($1,$2,$3,$4,$5,$6,$7,null,'text',$8,null)",
+      [owner,contact,mid,out?'out':'in',text,at(age),raw,out?'delivered':null])
+  }
+  await pg.query(`update recruitment.turns set status='sent',reply=$1,outbound_id='town-question',claimed=$2,sent_at=$3
+    where inbound_id='latest'`,[townQuestion,at(451),at(449)])
+  await pg.query("insert into recruitment.turns(channel,inbound_id,applicant_id,received,body) values('whatsapp','town',$1,$2,'Quatre Bornes')",[id,at(180)])
+  await sweep()
+  await deliver(id,{inbound:'town'})
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining(offer))
+  expect(await sweep()).toEqual([])
+  await deliver(id,{inbound:'town'})
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  await unchanged()
+})
+
+const localSend={localSend:true,_inbox:{contentSource:'send',provisionalTimestamp:true,receiptOnly:false}}
+it('checks a recovered registered ad and locally sent staff receipts before offering the interview once',async()=>{
+  const offer=await staffReceipts()
+  await pg.query("update whatsapp_messages set raw=$1::jsonb where direction='out'",[localSend])
+  await pg.query("update whatsapp_messages set type='unsupported',raw=raw||$1::jsonb where id='request'",[
+    {errors:[{code:131060}],unsupported:{type:'unknown',raw_type:'unknown'}}])
+  await pg.query("update recruitment.turns set reason=$1 where inbound_id='request'",[attachmentHold])
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining(offer))
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  await unchanged()
+})
+
+async function repeatGreeting() {
+  const now=Math.floor(Date.now()/1000)
+  const greeting='Hello! Can I get more info on this?'
+  const question='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
+  await pg.exec(`truncate recruitment.turns,whatsapp_messages;
+    update recruitment.control set mode_since=now()-interval '4 hours', settings=settings||'{"adIds":["101","102"]}'::jsonb`)
+  for (const [mid,body,age] of [['request',greeting,11100],['prompt',question,11080],
+    ['interest','je suis intereC',10930],['places','floreal curepipe',10915],
+    ['vehicle',"oui j'ai une moto",10900],['latest',greeting,580]] as const) {
+    const out=mid==='prompt', ad=mid==='request'||mid==='latest'
+    const raw=out?localSend:{type:'text',id:mid,text:{body},from:contact,timestamp:String(now-age),
+      ...(ad?{referral:{source_type:'ad',source_id:'101'}}:{}),
+      _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+    await pg.query("insert into whatsapp_messages values($1,$2,$3,$4,$5,$6,$7,$8,'text',$9,null)",
+      [owner,contact,mid,out?'out':'in',body,new Date((now-age)*1000),raw,ad?'101':null,out?'delivered':null])
+  }
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body)
+    select 'whatsapp',id,$1,created_at,body from whatsapp_messages where direction='in'`,[id])
+  await pg.query(`update recruitment.turns set status='sent',reply=$1,outbound_id='prompt',claimed=received+interval '17 seconds',
+    sent_at=received+interval '21 seconds' where inbound_id='request'`,[question])
+}
+it('asks one French home question after three answers and the same repeated job ad',async()=>{
+  await repeatGreeting()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/moto.*(?:ville|village).*\?/iu))
+  expect(mocks.send.mock.calls[0][2]).not.toMatch(/flor[ée]al|curepipe|entretien|confirm[ée] pour/i)
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it('blocks a change to a different registered ad before sending a home clarification',async()=>{
+  await repeatGreeting()
+  await queue()
+  await pg.exec(`update whatsapp_messages set ad_id='102',raw=jsonb_set(raw,'{referral,source_id}','"102"') where id='latest'`)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+
+const acceptedWithCertificate="Yes. I don't have certificate of character. YES I WILL ATTEND"
+async function prepareInterview() {
+  const start=new Date(Date.now()+86400000)
+  start.setUTCHours(6,0,0,0)
+  const slot={id:'eeeeeeee-1111-4111-8111-111111111113',start:start.toISOString(),capacity:1,booked:0,
+    end:new Date(+start+7200000).toISOString(),autoInvite:true,paused:false}
+  await pg.query('insert into recruitment.slots(id,starts,capacity) values($1,$2,1)',[slot.id,slot.start])
+  await pg.query('update recruitment.control set settings=settings||$1::jsonb',[
+    {interviewWindows:{[slot.id]:{end:slot.end,autoInvite:true}}}])
+  await setup(applicationReceipt(true,'en',slot,'Test office'),acceptedWithCertificate)
+  await pg.query("update whatsapp_messages set raw=$1::jsonb where direction='out'",[localSend])
+  return slot
+}
+it('books an explicitly accepted live offer once and explains that the certificate may follow',async()=>{
+  const slot=await prepareInterview()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('apply for your Certificate of Character'))
+  expect(mocks.send.mock.calls[0][2]).toContain('10:00–12:00')
+  expect((await desk()).applicants[0]).toMatchObject({stage:'scheduled',slotId:slot.id})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+})
+it.each(["update recruitment.slots set paused=true",
+  "update recruitment.applicants set owner_id=id",
+  "update whatsapp_messages set status='failed' where id='prompt'",
+  "update whatsapp_messages set body='Actually no' where id='latest'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'extra','out','Different time',now(),'{}',null,'text','read',null from whatsapp_messages where id='prompt'"
+])('rechecks certificate acceptance before sending and booking · %#',async sql=>{
+  await prepareInterview()
+  expect(await sweep()).toHaveLength(1)
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it('keeps a split later-time request waiting for a real second window and offers it once without booking',async()=>{
+  const slot=await prepareInterview()
+  await setup(applicationReceipt(true,'en',slot,'Test office'),'As I am not available in the time frame provided')
+  const stamp=Math.floor(Date.now()/1000)-1100
+  const body='A bit later please'
+  const raw={type:'text',id:'earlier',from:contact,text:{body},timestamp:String(stamp),
+    _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+  await pg.query("insert into whatsapp_messages values ($1,$2,'earlier','in',$3,$4,$5,null,'text',null,null)",[owner,contact,body,new Date(stamp*1000),raw])
+  await pg.query("insert into recruitment.turns(channel,inbound_id,applicant_id,received,body) values ('whatsapp','earlier',$1,$2,$3)",[id,new Date(stamp*1000),body])
+  expect(await sweep()).toEqual([])
+  expect((await desk()).applicants[0].reason).toContain('Later interview time')
+  const next={...slot,id:'eeeeeeee-1111-4111-8111-111111111114',start:new Date(Date.parse(slot.start)+14400000).toISOString(),end:new Date(Date.parse(slot.end)+14400000).toISOString()}
+  await pg.query('insert into recruitment.slots(id,starts,capacity) values($1,$2,1)',[next.id,next.start])
+  await pg.query('update recruitment.control set settings=settings||$1::jsonb',[
+    {interviewWindows:{[slot.id]:{end:slot.end,autoInvite:true},[next.id]:{end:next.end,autoInvite:true}}}])
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining(invitation(next,'Test office','en')))
   expect(await sweep()).toEqual([])
   await unchanged()
 })

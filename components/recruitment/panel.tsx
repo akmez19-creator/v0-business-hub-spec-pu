@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarDays, History, Inbox, Pause, RefreshCw, Settings2, Users } from 'lucide-react'
-import { muToday } from '../../lib/business-date'
+import { muToday, todayInMauritius } from '../../lib/business-date'
 import type { Action, Desk, Settings, Slot } from '@/lib/recruitment/contract'
 import { ApplicantDetail, Applicants, RecruitmentOverview, interviewTime, needsStaff, when, windowReminder, type ReplyFilter, type Save } from './applicants'
 import { listReader } from './live-list'
-import { continuationNotice, hasDraft } from './continue-ai'
+import { continuationNotice, hasDraft, type AttentionGroup } from './continue-ai'
 import s from './panel.module.css'
 
 const tabs = [
@@ -17,10 +17,44 @@ type Tab = typeof tabs[number][0]
 const modes = { paused: 'Paused', drafts: 'Drafts only', automatic: 'Automatic' }
 const intake = { open: 'Open', waitlist: 'Waitlist', closed: 'Closed' }
 
+type WindowProposal = { day: string, from: string, until: string, start: string, end: string }
+
+function canProposeWindow(desk: Desk) {
+  const { mode, intake, collect, location } = desk.settings
+  return desk.role === 'admin' && mode === 'automatic' && intake === 'open' && collect && !!location.trim()
+}
+
+function windowTimes(day: string, from: string, until: string, now = Date.now()): WindowProposal | undefined {
+  const clock = /^([01]\d|2[0-3]):[0-5]\d$/
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !clock.test(from) || !clock.test(until) || until <= from) return
+  const start = new Date(day + 'T' + from + ':00+04:00')
+  if (!(start.getTime() > now) || todayInMauritius(start) !== day) return
+  return { day, from, until, start: start.toISOString(), end: new Date(day + 'T' + until + ':00+04:00').toISOString() }
+}
+
+// A link only suggests a time. Access and the venue come from the signed-in desk.
+export function interviewProposal(desk: Desk, search: string, now = Date.now()) {
+  if (!canProposeWindow(desk)) return
+  const params = new URLSearchParams(search)
+  const only = (key: string) => params.getAll(key).length === 1 ? params.get(key)! : ''
+  return windowTimes(only('interviewDay'), only('from'), only('until'), now)
+}
+
+function collision(slots: Slot[], proposal: WindowProposal) {
+  const start = Date.parse(proposal.start), end = Date.parse(proposal.end)
+  return slots.find(slot => {
+    const at = Date.parse(slot.start)
+    return at < end && (slot.end ? Date.parse(slot.end) > start : at >= start)
+  })
+}
+
 export function RecruitmentPanel() {
   const [desk, setDesk] = useState<Desk>()
+  const [proposal, setProposal] = useState<WindowProposal>()
   const [tab, setTab] = useState<Tab>('Applicants')
   const [replyFilter, setReplyFilter] = useState<ReplyFilter>('all')
+  const [attention, setAttention] = useState<AttentionGroup>()
+  const applicationList = useRef<HTMLDivElement>(null)
   const [selected, select] = useState<string>()
   const [checkedAt, setCheckedAt] = useState('')
   const [busy, setBusy] = useState(false)
@@ -49,6 +83,14 @@ export function RecruitmentPanel() {
       const data = await response.json()
       if (signal?.aborted) return false
       if (!response.ok || !data.role) throw new Error(data.error || 'Recruitment is unavailable. Please refresh.')
+      if (signal && !action) {
+        const requested = interviewProposal(data, window.location.search)
+        if (requested) {
+          setProposal(requested)
+          setTab('Interviews')
+        }
+      }
+      if (action?.type === 'createWindow') setProposal(undefined)
       setDesk(data)
       setStale(false)
       setCheckedAt(new Date().toISOString())
@@ -114,11 +156,23 @@ export function RecruitmentPanel() {
   const waiting = desk?.applicants.filter(needsStaff).length
   function navigate(next: Tab, id?: string) {
     reader.current?.cancel()
+    if (next !== 'Interviews') setProposal(undefined)
+    if (next !== tab) setAttention(undefined)
     setTab(next)
     select(id)
     setNotice('')
     setError('')
     status.current?.closest('section')?.scrollIntoView({ block: 'start' })
+  }
+  function filterAttention(group?: AttentionGroup) {
+    setAttention(group)
+    if (tab === 'Applicants') {
+      setReplyFilter('review')
+      requestAnimationFrame(() => {
+        applicationList.current?.focus({ preventScroll: true })
+        applicationList.current?.scrollIntoView({ block: 'start' })
+      })
+    }
   }
 
   return <section className={s.desk} aria-label="Rider recruitment" aria-busy={busy}>
@@ -153,7 +207,7 @@ export function RecruitmentPanel() {
       </div>
       {desk && (current ? <ApplicantDetail key={current.id} desk={desk} person={current} save={save} back={() => navigate(tab)} />
         : tab === 'Controls' && admin ? <Controls key={desk.revision} settings={desk.settings} save={save} />
-        : tab === 'Interviews' ? <Interviews desk={desk} save={save} open={id => navigate(tab, id)} />
+        : tab === 'Interviews' ? <Interviews desk={desk} save={save} open={id => navigate(tab, id)} proposal={proposal} />
         : tab === 'Activity' ? <div className={s.card}>
           <h2>Recent activity</h2>
           {!desk.activity.length && <small>No recruitment changes recorded yet.</small>}
@@ -163,8 +217,12 @@ export function RecruitmentPanel() {
           </div>)}
         </div>
         : <>
-          {tab === 'Applicants' && <RecruitmentOverview desk={desk} save={save} filter={replyFilter} onFilter={setReplyFilter} />}
-          <Applicants key={tab} desk={desk} followUp={tab === 'Follow-up'} filter={tab === 'Applicants' ? replyFilter : 'all'} save={save} open={id => navigate(tab, id)} />
+          {tab === 'Applicants' && <RecruitmentOverview desk={desk} save={save} filter={replyFilter}
+            attention={attention} onAttention={filterAttention} onFilter={value => { setAttention(undefined); setReplyFilter(value) }} />}
+          <div ref={applicationList} tabIndex={-1} className="scroll-mt-24">
+            <Applicants key={tab} desk={desk} followUp={tab === 'Follow-up'} filter={tab === 'Applicants' ? replyFilter : 'all'}
+              attention={attention} onAttention={filterAttention} save={save} open={id => navigate(tab, id)} />
+          </div>
         </>)}
     </fieldset>
   </section>
@@ -219,37 +277,17 @@ function Controls({ settings, save }: { settings: Settings, save: Save }) {
   </form>
 }
 
-function Interviews({ desk, save, open }: { desk: Desk, save: Save, open: (id: string) => void }) {
+export function Interviews({ desk, save, open, proposal }: { desk: Desk, save: Save, open: (id: string) => void, proposal?: WindowProposal }) {
+  const suggested = canProposeWindow(desk) ? proposal : undefined
+  const conflict = suggested && collision(desk.slots, suggested)
+  const preset = conflict ? undefined : suggested
   return <div className={s.stack}>
     <div className={s.card}>
       <h2>Interview diary</h2>
       <small>All times in Mauritius · {desk.settings.location || 'Ask Admin to set the interview location'}</small>
-      <details><summary>Add open interview window</summary>
-        <small>Applicants can arrive any time during the window. There’s no limit on places. Saving sends no messages.</small>
-        <form className={s.row + ' mt-2'} onSubmit={async e => {
-          e.preventDefault()
-          const form = e.currentTarget
-          const data = new FormData(form)
-          const time = (key: string) => new Date(data.get('day') + 'T' + data.get(key) + ':00+04:00').toISOString()
-          const autoInvite = desk.role === 'admin' && data.has('autoInvite')
-          if (await save({ type: 'createWindow', start: time('start'), end: time('end'), ...(autoInvite ? { autoInvite } : {}) })) {
-            form.reset()
-            form.closest('details')?.removeAttribute('open')
-          }
-        }}>
-          <label>Interview date<input name="day" type="date" min={muToday()} required /></label>
-          <label>From<input name="start" type="time" required /></label>
-          <label>Until<input name="end" type="time" required /></label>
-          {desk.role === 'admin' && <div className="basis-full">
-            <label className={s.check}><input type="checkbox" name="autoInvite" disabled={!desk.settings.location.trim()} />
-              Invite new applicants automatically and book on explicit agreement
-            </label>
-            <small>{desk.settings.location.trim() ? 'Applies only to this window once applicants provide their details. Recruitment AI must be automatic.'
-              : 'Save the interview location in Controls to enable automatic invitations.'}</small>
-          </div>}
-          <button className={s.primary + ' self-end'}>Add window</button>
-        </form>
-      </details>
+      {conflict && <p className={s.warn} role="status">An interview already exists at {interviewTime(conflict)}
+        {conflict.paused && ' (paused)'}. Check the diary before adding another time.</p>}
+      <WindowForm key={preset?.start ?? 'manual'} desk={desk} save={save} preset={preset} />
       <details><summary>Add interview slot</summary>
         <form className={s.row} onSubmit={async e => {
           e.preventDefault()
@@ -268,6 +306,45 @@ function Interviews({ desk, save, open }: { desk: Desk, save: Save, open: (id: s
     {!desk.slots.length && <p className={s.hint}>Add a window or a fixed slot to start booking interviews.</p>}
     {desk.slots.map(slot => <Session key={slot.id} {...{ desk, slot, open, save }} />)}
   </div>
+}
+
+function WindowForm({ desk, save, preset }: { desk: Desk, save: Save, preset?: WindowProposal }) {
+  const [invite, setInvite] = useState(!!preset)
+  const [warning, setWarning] = useState('')
+  const canInvite = desk.role === 'admin' && !!desk.settings.location.trim()
+  return <details open={!!preset}><summary>Add open interview window</summary>
+    <small>Applicants can arrive any time during the window. There’s no limit on places. Saving sends no messages.</small>
+    {preset && <p className={s.hint}>Suggested time · {when(preset.start)}–{preset.until} · Mauritius. Review and add the window to make it available.</p>}
+    <form className={s.row + ' mt-2'} onChange={() => setWarning('')} onSubmit={async e => {
+      e.preventDefault()
+      const form = e.currentTarget
+      const data = new FormData(form)
+      const times = windowTimes(String(data.get('day')), String(data.get('start')), String(data.get('end')))
+      if (!times) return setWarning('Choose a future start and a later end on the same day in Mauritius.')
+      const conflict = preset && collision(desk.slots, times)
+      if (conflict) return setWarning('This overlaps the interview at ' + interviewTime(conflict) + '. Choose another time.')
+      const autoInvite = canInvite && data.has('autoInvite')
+      if (await save({ type: 'createWindow', start: times.start, end: times.end, ...(autoInvite ? { autoInvite } : {}) })) {
+        form.reset()
+        setInvite(false)
+        form.closest('details')?.removeAttribute('open')
+      }
+    }}>
+      <label>Interview date<input name="day" type="date" min={muToday()} required defaultValue={preset?.day} /></label>
+      <label>From<input name="start" type="time" required defaultValue={preset?.from} /></label>
+      <label>Until<input name="end" type="time" required defaultValue={preset?.until} /></label>
+      {desk.role === 'admin' && <div className="basis-full">
+        <label className={s.check}><input type="checkbox" name="autoInvite" disabled={!canInvite}
+          defaultChecked={!!preset} onChange={e => setInvite(e.target.checked)} />
+          Invite new applicants automatically and book on explicit agreement
+        </label>
+        <small>{canInvite ? 'Applies only to this window once applicants provide their details. Recruitment AI must be automatic.'
+          : 'Save the interview location in Controls to enable automatic invitations.'}</small>
+      </div>}
+      {warning && <p className={s.warn + ' basis-full'} role="alert">{warning}</p>}
+      <button type="submit" className={s.primary + ' self-end'}>{canInvite && invite ? 'Add window with automatic invitations' : 'Add window'}</button>
+    </form>
+  </details>
 }
 
 function Session({ slot, desk, save, open }: { slot: Slot, desk: Desk, save: Save, open: (id: string) => void }) {

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Applicant, Desk } from '../../lib/recruitment/contract'
-import { ApplicantDetail, Applicants, RecruitmentOverview, when, type ReplyFilter } from './applicants'
+import { ApplicantDetail, Applicants, OriginalTranscript, readOriginalMessages, RecruitmentOverview, when, type ReplyFilter } from './applicants'
 import { RecruitmentPanel } from './panel'
 
 const sample: Applicant = {
@@ -134,6 +134,60 @@ describe('Recruitment overview', () => {
     expect(html.match(/Open in Lead Desk/g)).toHaveLength(3)
     expect(html.indexOf('Comment 4')).toBeGreaterThan(0)
     expect(html.indexOf('Comment 4')).toBeLessThan(html.indexOf('Comment 0'))
+  })
+})
+
+describe('Original recruitment conversation', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  const messages = [
+    {direction:'in' as const, at:sample.lastAt, text:'My question', kind:'image', status:null,
+      attachments:[{type:'image/png',url:'/api/inbox/whatsapp/media/3456'}]},
+    {direction:'out' as const, at:'2026-12-22T20:12:00Z', text:'Our response', kind:'text', status:'failed', attachments:[]},
+  ]
+
+  it('offers the closed viewer only to admins on private chats without loading content on render', () => {
+    const get = vi.fn()
+    vi.stubGlobal('fetch', get)
+    const label = 'View original messages and attachments'
+    for (const channel of ['whatsapp', 'messenger'] as const) {
+      const html = detail({channel}, 'admin')
+      expect(html).toContain(label)
+      expect(html).toContain('aria-expanded="false"')
+      expect(html).not.toMatch(/<img|<video|<audio|\/api\/recruitment\/original/)
+      expect(detail({channel})).not.toContain(label)
+    }
+    expect(detail({channel:'manual'}, 'admin')).not.toContain(label)
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('requests just the selected applicant and presents original media, authors and delivery warnings read-only', async () => {
+    const get = vi.fn(async () => Response.json({messages}))
+    vi.stubGlobal('fetch', get)
+    const display = vi.fn()
+    const {signal} = new AbortController()
+    await readOriginalMessages('sample&id=test', signal, display)
+    expect(get).toHaveBeenCalledExactlyOnceWith('/api/recruitment/original?id=sample%26id%3Dtest', {cache:'no-store',signal})
+    expect(display).toHaveBeenCalledExactlyOnceWith(messages)
+    const html = renderToStaticMarkup(<OriginalTranscript messages={messages} />)
+    for (const value of ['Team · ' + when(messages[1].at), 'text · failed', 'Applicant · ' + when(sample.lastAt), 'My question', 'Our response',
+      'Read only', 'Open image attachment', 'src="/api/inbox/whatsapp/media/3456"']) expect(html).toContain(value)
+    expect(html).not.toMatch(/<form|<button|Send on|Continue with AI/)
+    expect(renderToStaticMarkup(<OriginalTranscript messages={[]} />)).toContain('No original messages are available')
+  })
+
+  it('discards late messages even after the previous response started loading, and handles missing content', async () => {
+    const controller = new AbortController()
+    const get = vi.fn()
+      .mockResolvedValueOnce({ok:true, json:async () => { controller.abort(); return {messages} }})
+      .mockResolvedValueOnce(new Response(null, {status:403}))
+      .mockResolvedValueOnce(Response.json({messages:[{...messages[0],at:'invalid'}]}))
+      .mockRejectedValueOnce(new Error('unavailable'))
+    vi.stubGlobal('fetch', get)
+    const display = vi.fn()
+    await readOriginalMessages('previous', controller.signal, display)
+    expect(display).not.toHaveBeenCalled()
+    for (let i=0;i<3;i++) await readOriginalMessages('next', new AbortController().signal, display)
+    expect(display.mock.calls).toEqual([['failed'], ['failed'], ['failed']])
   })
 })
 
