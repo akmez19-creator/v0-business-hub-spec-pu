@@ -1,0 +1,113 @@
+import { useId } from 'react'
+import { Sparkles } from 'lucide-react'
+import type { Applicant, Desk, Settings } from '@/lib/recruitment/contract'
+import type { Save } from './applicants'
+import s from './panel.module.css'
+
+const reasons = {
+  delivery: ['Check delivery', 'A send failed or delivery is uncertain. Check the original chat before retrying.'],
+  channel: ['Check original chat', 'An attachment or activity outside Recruitment needs checking in Messenger or WhatsApp.'],
+  paused: ['AI paused', 'Automatic recruitment replies are off.'],
+  closed: ['Closed', 'The application or the channel’s reply window has closed.'],
+  protected: ['Manual handling', 'A teammate is handling the chat, the applicant opted out, or there may be a customer request.'],
+  unclear: ['Unclear enquiry', 'There is too little context to confirm this is a recruitment request.'],
+  unavailable: ['Status unavailable', 'Refresh to check whether AI review is available.'],
+} as const
+type Blocked = keyof typeof reasons
+const limit = 500
+
+// The server decides eligibility. Neither a draft nor the ability to reply
+// manually is permission for the AI to continue a conversation.
+function status(a: Applicant, mode: Settings['mode']): Blocked | 'eligible' | null {
+  if (a.replyState !== 'review') return null
+  if (!a.aiReview) return 'unavailable'
+  if (a.aiReview !== 'eligible') return a.aiReview
+  if (mode !== 'automatic') return 'paused'
+  if (a.owner || a.mine || a.channel === 'manual') return 'protected'
+  if (a.sendStatus === 'failed' || a.sendStatus === 'unknown' || a.sendStatus === 'sending') return 'delivery'
+  return 'eligible'
+}
+
+export function reviewLabel(a: Applicant, mode: Settings['mode']) {
+  const reason = status(a, mode)
+  return reason === 'eligible' ? 'AI eligible' : reason ? reasons[reason][0] : null
+}
+
+export function reviewSummary(applicants: Applicant[], mode: Settings['mode']) {
+  const counts = new Map<Blocked, number>()
+  const ids: string[] = []
+  for (const applicant of applicants) {
+    const reason = status(applicant, mode)
+    if (reason === 'eligible') ids.push(applicant.id)
+    else if (reason) counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  const blocked = Array.from(counts.values()).reduce((a, b) => a + b, 0)
+  return { counts, blocked, total: ids.length, ids: ids.slice(0, limit) }
+}
+
+export function continuationNotice(result: Desk['continued']) {
+  return result
+    ? 'AI review · ' + result.queued + ' queued · ' + result.skipped + ' skipped. Refresh to check progress. Queued chats may still need attention.'
+    : 'Queue result unavailable. Refresh and check the chats before trying again.'
+}
+
+// Refresh is deliberate. A staff member editing a reply or application can
+// cancel a refresh before replacing the form with a newer server copy.
+export function hasDraft(root: HTMLFieldSetElement | null) {
+  if (!root) return false
+  for (const el of root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('form textarea, form input')) {
+    if (el.type === 'checkbox' && 'checked' in el) {
+      if (el.checked !== el.defaultChecked) return true
+    } else if (el.value !== el.defaultValue) return true
+  }
+  return false
+}
+
+function scope(count: number) {
+  return count + ' eligible ' + (count === 1 ? 'chat' : 'chats') + ' across all filters'
+}
+
+export function askToContinue(ids: string[], save: Save, name?: string, editing = false) {
+  if (!ids.length || ids.length > limit) return
+  const who = name || scope(ids.length)
+  const impact = 'Recruitment AI will recheck the latest messages. It may send real replies and book an interview after explicit acceptance. Some chats may be skipped.'
+  const warning = editing ? '\n\nYour unsaved edits will not be sent and may be lost.' : ''
+  if (window.confirm('Continue with AI for ' + who + '?\n\n' + impact + warning)) return save({ type: 'continueAI', ids })
+}
+
+export function ContinueAI({ desk, person, save }: { desk: Desk, person?: Applicant, save: Save }) {
+  const description = useId()
+  const { counts, blocked, total, ids } = reviewSummary(person ? [person] : desk.applicants, desk.settings.mode)
+  const count = ids.length
+  if (person && !total && !blocked) return null
+  const singleBlock = person ? counts.keys().next().value : undefined
+  const label = singleBlock ? reasons[singleBlock][0] : person ? 'AI review available' : total + ' eligible for AI review'
+  return <section className={s.continueAI} aria-label="Continue recruitment conversations">
+    <div className={s.spread}>
+      <div className={s.grow}>
+        <h3>{label}</h3>
+        <small id={description}>
+          {singleBlock ? reasons[singleBlock][1]
+            : count ? (person ? '' : 'Across all filters. ') + 'AI checks the latest messages and may send a reply.'
+            : blocked ? 'Review the reasons below before following up.' : 'No applications need AI review right now.'}
+        </small>
+      </div>
+      {!singleBlock && <button type="button" disabled={!count} className={s.primary} aria-describedby={description}
+        aria-label={'Continue with AI for ' + (person?.name || scope(count))}
+        onClick={e => void askToContinue(ids, save, person?.name, hasDraft(e.currentTarget.closest('fieldset')))}>
+        <Sparkles size={16} aria-hidden />Continue with AI{!person && <span className={s.actionCount}>{count}</span>}
+      </button>}
+    </div>
+    {total > count && <small>First {count} of {total} eligible chats. Refresh after this batch to continue with the rest.</small>}
+    {!person && blocked > 0 && <details>
+      <summary>{blocked} {blocked === 1 ? 'chat needs' : 'chats need'} a separate check
+        <span className="mt-1 flex flex-wrap gap-2 text-xs">
+          {Array.from(counts, ([key, n]) => <span key={key} className={s.pill}>{reasons[key][0]} {n}</span>)}
+        </span>
+      </summary>
+      <dl className={s.reviewReasons}>{Array.from(counts, ([key, n]) => <div key={key}>
+        <dt>{reasons[key][0]} <strong>{n}</strong></dt><dd>{reasons[key][1]}</dd>
+      </div>)}</dl>
+    </details>}
+  </section>
+}

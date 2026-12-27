@@ -8,7 +8,10 @@ const { authorized, collect, send }=vi.hoisted(()=>({
 }))
 vi.mock('@/lib/inbox-autopilot/http',()=>({cronAuthorized:authorized}))
 vi.mock('@/lib/recruitment/store',()=>({transaction:(fn:typeof collect)=>fn()}))
-vi.mock('@/lib/recruitment/ingest',()=>({ingest:collect}))
+const topicOpenings=vi.hoisted(()=>vi.fn())
+const checkTopics=vi.hoisted(()=>vi.fn())
+vi.mock('@/lib/recruitment/ingest',()=>({ingest:collect,topicOpenings}))
+vi.mock('@/lib/recruitment/topic-check',()=>({checkTopics}))
 const preview=vi.hoisted(()=>vi.fn())
 vi.mock('@/lib/recruitment/delivery',()=>({deliver:send,previewRecovery:preview}))
 
@@ -21,6 +24,8 @@ beforeEach(()=>{
   vi.stubEnv('VERCEL_ENV','production')
   authorized.mockReturnValue(true)
   collect.mockResolvedValue([])
+  topicOpenings.mockResolvedValue([])
+  checkTopics.mockResolvedValue(new Set())
   send.mockResolvedValue(undefined)
   defer.mockResolvedValue(true)
 })
@@ -36,7 +41,15 @@ it('keeps authorization and production checks ahead of intake',async()=>{
   vi.stubEnv('VERCEL_ENV','preview')
   expect((await run()).status).toBe(401)
   expect(collect).not.toHaveBeenCalled()
+  expect(topicOpenings).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalled()
+})
+
+it('continues the main scan when the optional topic reader is unavailable',async()=>{
+  checkTopics.mockRejectedValueOnce(new Error('offline'))
+  collect.mockResolvedValueOnce(enquiries(1))
+  expect((await run()).status).toBe(200)
+  expect(send).toHaveBeenCalledOnce()
 })
 
 it('handles a burst beyond ten, once per applicant, without retrying uncertain sends on the next scan',async()=>{

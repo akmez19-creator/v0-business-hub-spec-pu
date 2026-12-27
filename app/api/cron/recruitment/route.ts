@@ -1,6 +1,7 @@
 import { cronAuthorized } from '@/lib/inbox-autopilot/http'
 import { deliver, previewRecovery } from '@/lib/recruitment/delivery'
-import { ingest } from '@/lib/recruitment/ingest'
+import { ingest, topicOpenings } from '@/lib/recruitment/ingest'
+import { checkTopics } from '@/lib/recruitment/topic-check'
 import { waitForCapacity } from '@/lib/recruitment/pending'
 import { transaction } from '@/lib/recruitment/store'
 
@@ -19,7 +20,10 @@ export async function GET(request:Request) {
   try {
     // Only the latest incoming message per applicant can be considered.
     // Only an explicitly deferred, unclaimed turn can return on a later scan.
-    const fresh=await transaction(ingest)
+    // An optional classifier outage cannot stall the existing sales or job paths.
+    let topics:Set<string>|undefined
+    try { topics=await checkTopics(await transaction(topicOpenings,true)) } catch { /* normal routing below */ }
+    const fresh=await transaction(db=>ingest(db,topics))
     const pending=[...new Map(fresh.map(entry=>[entry.id,entry])).values()]
     const limit=Math.min(pending.length,MAX_APPLICANTS)
     let next=0, errors=0

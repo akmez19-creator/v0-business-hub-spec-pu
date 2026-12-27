@@ -5,6 +5,7 @@ import { CalendarDays, History, Inbox, Pause, RefreshCw, Settings2, Users } from
 import { muToday } from '../../lib/business-date'
 import type { Action, Desk, Settings, Slot } from '@/lib/recruitment/contract'
 import { ApplicantDetail, Applicants, RecruitmentOverview, interviewTime, needsStaff, when, windowReminder, type ReplyFilter, type Save } from './applicants'
+import { continuationNotice, hasDraft } from './continue-ai'
 import s from './panel.module.css'
 
 const tabs = [
@@ -20,6 +21,7 @@ export function RecruitmentPanel() {
   const [tab, setTab] = useState<Tab>('Applicants')
   const [replyFilter, setReplyFilter] = useState<ReplyFilter>('all')
   const [selected, select] = useState<string>()
+  const [checkedAt, setCheckedAt] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -44,7 +46,11 @@ export function RecruitmentPanel() {
       if (signal?.aborted) return false
       if (!response.ok || !data.role) throw new Error(data.error || 'Recruitment is unavailable. Please refresh.')
       setDesk(data)
-      if (action) setNotice(action.type === 'reply' ? 'Check the message status below before following up.' : 'Changes saved.')
+      setCheckedAt(new Date().toISOString())
+      if (action?.type === 'continueAI') {
+        setNotice(continuationNotice(data.continued))
+        requestAnimationFrame(() => status.current?.scrollIntoView({ block: 'nearest' }))
+      } else if (action) setNotice(action.type === 'reply' ? 'Check the message status below before following up.' : 'Changes saved.')
       return true
     } catch (e) {
       if (!signal?.aborted) {
@@ -86,11 +92,15 @@ export function RecruitmentPanel() {
             <span className={s.pill}>AI · {modes[desk.settings.mode]}</span>
             <small>Applications · {intake[desk.settings.intake]}</small>
           </div>}
+          {desk && checkedAt && <small>Last checked <time dateTime={checkedAt}>{when(checkedAt)}</time> · Mauritius</small>}
           {desk?.capacity && <small>Last 60 minutes · {desk.capacity.used} of {desk.capacity.limit} reply slots used · {desk.capacity.queued} queued</small>}
         </div>
         <div className={s.row}>
           {desk && desk.settings.mode !== 'paused' && <button onClick={() => save({ type: 'pause' })}><Pause size={16} /> Pause recruitment AI</button>}
-          <button type="button" onClick={() => load()} aria-label="Refresh recruitment"><RefreshCw size={17} className={busy ? 'animate-spin' : ''} />Refresh</button>
+          <button type="button" onClick={event => {
+            if (hasDraft(event.currentTarget.closest('fieldset')) && !window.confirm('Refresh recruitment? Unsaved edits may be lost.')) return
+            void load()
+          }} aria-label="Refresh recruitment"><RefreshCw aria-hidden size={17} className={busy ? 'animate-spin' : ''} />Refresh</button>
         </div>
       </div>
       {desk?.settings.mode === 'paused' && <small>Automatic replies are paused. Staff can still send permitted manual replies and manage interviews.</small>}
@@ -114,7 +124,7 @@ export function RecruitmentPanel() {
           </div>)}
         </div>
         : <>
-          {tab === 'Applicants' && <RecruitmentOverview desk={desk} filter={replyFilter} onFilter={setReplyFilter} />}
+          {tab === 'Applicants' && <RecruitmentOverview desk={desk} save={save} filter={replyFilter} onFilter={setReplyFilter} />}
           <Applicants key={tab} desk={desk} followUp={tab === 'Follow-up'} filter={tab === 'Applicants' ? replyFilter : 'all'} save={save} open={id => navigate(tab, id)} />
         </>)}
     </fieldset>

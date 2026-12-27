@@ -15,7 +15,7 @@ const staff:Actor={id:'11111111-1111-4111-a111-111111111111',role:'storekeeper',
 const admin:Actor={...staff,role:'admin'}
 const start='2099-12-28T10:00:00+04:00',end='2099-12-28T12:00:00+04:00'
 const windowRequest = {type:'createWindow',start,end} as const
-async function save(action: Exclude<Action,{type:'reply'}>,actor=staff) {
+async function save(action: Exclude<Action,{type:'reply'|'continueAI'}>,actor=staff) {
   return change(db,actor,{...action,revision:(await control(db)).revision})
 }
 beforeAll(async()=>{

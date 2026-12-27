@@ -4,17 +4,19 @@ import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { isAfterSalesMessage } from '@/lib/inbox/after-sales'
 import { isCancellationRequest } from '@/lib/inbox/cancellation-review'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
-import { classifyRecruitment, isRecruitmentAdName, recruitmentGreetingLanguage } from './routing'
+import { classifyRecruitment, isRecruitmentAdName, isRecruitmentApplyPrompt, recruitmentGreetingLanguage } from './routing'
 
 type Comment = Pick<CommentItem, 'pageId' | 'adId' | 'adName' | 'postId' | 'productId' | 'message' | 'replies' | 'fromPage' | 'createdTime' | 'repliedAt'>
 const pages = new Set<string>(Object.values(AUTOPILOT_BUSINESSES).map(b => b.pageId))
 
 // An ad identifies the subject of a short "Details please". It is never
 // sufficient evidence that every person under that post wants a job.
-function clearJobText(text: string) {
+function clearJobText(text: string, registered: boolean) {
   if (!text || text.length > 600 || isAfterSalesMessage(text) || isCancellationRequest(text)) return false
   const s = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   if (!s || /\b(?:sell\w*|order\w*|product\w*|produit\w*|item\w*|parcel|payment|rs|pri|cost|how much|shipping|komann\w*|refund\w*|buy\w*|purchased?|promo\w*|disponible|stock|offer|customer|client|where is|not interested)\b/.test(s)) return false
+  // The ad title alone cannot disambiguate a generic button label.
+  if (isRecruitmentApplyPrompt(text)) return registered
   const intent = classifyRecruitment({ text, recentJob: false })
   if (intent === 'mixed') return false
   if (intent === 'job' || recruitmentGreetingLanguage(text)) return true
@@ -65,8 +67,9 @@ export function identifyJobComments<T extends Comment>(rows: T[], ids: unknown[]
     const post = c.postId ?? ''
     if (post.includes('_') && !post.startsWith(c.pageId + '_')) return c
     const postId = post.startsWith(c.pageId + '_') ? post.slice(c.pageId.length + 1) : post
-    if (!sources.has(c.adId ?? '') && !sources.has(postId) && !isRecruitmentAdName(c.adName)) return c
-    if (!clearJobText(c.message) || c.replies.some(r => !r.fromPage && !clearJobText(r.message))) return c
+    const registered = sources.has(c.adId ?? '') || sources.has(postId)
+    if (!registered && !isRecruitmentAdName(c.adName)) return c
+    if (!clearJobText(c.message, registered) || c.replies.some(r => !r.fromPage && !clearJobText(r.message, registered))) return c
     return { ...c, jobAdComment: true, ...(answeredAfterLastComment(c) ? {jobCommentAnswered: true} : {}) }
   })
 }

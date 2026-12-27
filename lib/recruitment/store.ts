@@ -7,7 +7,8 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
-import { HOURLY_REPLY_LIMIT, WAITING, maxWait } from './pending'
+import { CHECKED, HOURLY_REPLY_LIMIT, RECHECK, WAITING, maxWait } from './pending'
+import { reviewStatus } from './review-status'
 import { channelHistory, isFollowUpTurn, type ReplyEvidence } from './channel-history'
 import { LEGACY_STAFF_FORM, staffFormReply } from './staff-form'
 import { roleQuestion } from './role-questions'
@@ -27,6 +28,8 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  reviewProof?: 'direct' | 'registered' | 'failed'
+  unsafeHistory?: boolean
   verifiedJobSource?:boolean
   verifiedLicenceQuote?:boolean
   team?: {id:string, at:Date, form:boolean, delivered:boolean}
@@ -82,13 +85,16 @@ export async function slots(db:Client):Promise<Slot[]> {
 export async function byId(db:Client,id:string):Promise<RecordRow> {
   return (await db.query('select * from recruitment.applicants where id=$1',[id])).rows[0] ?? conflict('Application not found.')
 }
-export async function recentTurns(db:Client, id?:string, evidence?:Map<string,ReplyEvidence>):Promise<Map<string,Turn[]>> {
+export async function recentTurns(db:Client, id?:string|string[], evidence?:Map<string,ReplyEvidence>):Promise<Map<string,Turn[]>> {
   // Check the whole application for an earlier receipt, even beyond the 12 visible turns.
-  const rows=(await db.query(`select t.*, exists(select from recruitment.turns r where r.applicant_id=a.id
+  const rows=(await db.query(`select t.*, exists(select from recruitment.turns u where u.applicant_id=a.id
+    and not u.resolved and (u.restricted or u.status in ('unknown','failed','sending'))) as "unsafeHistory",
+    exists(select from recruitment.turns r where r.applicant_id=a.id
     and r.status='sent' and exists(select from unnest($2::text[]) receipt where starts_with(r.reply,receipt))) as acknowledged
     from recruitment.applicants a cross join lateral (
     select * from recruitment.turns where applicant_id=a.id order by received desc,inbound_id desc limit 12
-  ) t where ($1::uuid is null or a.id=$1) order by t.received desc,t.inbound_id desc`,[id??null,INTAKE_RECEIPTS])).rows
+  ) t where ($1::uuid[] is null or a.id=any($1::uuid[])) order by t.received desc,t.inbound_id desc`,
+    [typeof id==='string'?[id]:id??null,INTAKE_RECEIPTS])).rows
   const result = new Map<string,Turn[]>()
   for (const row of rows) {
     const list = result.get(row.applicant_id)??[]
@@ -97,7 +103,8 @@ export async function recentTurns(db:Client, id?:string, evidence?:Map<string,Re
   // A newer message supersedes a reply which never went out. It must not
   // become a permanent staff hold or part of the applicant's history.
   for (const history of result.values()) for (const prior of history.slice(1)) {
-    if (prior.reason===WAITING && !prior.status && !prior.claimed && history[0].received>prior.received) {prior.reason=null;prior.reply=null}
+    if ((prior.reason===WAITING || prior.reason===RECHECK || prior.reason===CHECKED) &&
+        !prior.status && !prior.claimed && history[0].received>prior.received) {prior.reason=null;prior.reply=null}
   }
   // A delivered answer on the old form/terms path must not block a new
   // application reply. Keep real staff, delivery and mixed-message holds.
@@ -199,10 +206,11 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     const verified=evidence.get(a.id)
     const finished=verified==='finished' && !a.owner_id && !p.draft && !last.team
     let reason=finished ? null : verified==='failed' ? 'WhatsApp reported a failed send. Check the original conversation.' : p.reason
-    if (reason===WAITING) {
+    if (reason===WAITING || reason===RECHECK) {
       const age=Date.now()-last.received.getTime()
       if (c.settings.mode==='automatic' && !a.owner_id && !last.status && !last.restricted && !last.claimed &&
           !last.sent_at && !last.outbound_id && last.received>c.mode_since && age>=0 && age<maxWait &&
+          (reason!==RECHECK || (c.settings.intake==='open' && c.settings.collect && a.stage==='new' && !a.slot_id)) &&
           (!history[1] || history[1].received<last.received)) capacity.queued++
       else reason='No longer queued. Check the latest conversation before replying.'
     }
@@ -219,12 +227,13 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       : verified==='failed' ? 'review'
       : finished ? 'finished'
       : verified==='answered' && !a.owner_id && !last.team ? 'answered'
-      : reason===WAITING ? 'queued'
+      : reason===WAITING || reason===RECHECK ? 'queued'
       : last.status==='sending' && !reason ? 'sending'
       : !last.resolved && (reason || p.draft || p.open || last.status==='failed' || last.status==='unknown') ? 'review'
       : (last.status==='sent' && last.sent_at && last.outbound_id) || (last.team?.delivered && last.team.form) ? 'answered'
       : 'other'
-    return {replyState,id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
+    const aiReview=replyState==='review' ? reviewStatus(a,history,c) : undefined
+    return {replyState,aiReview,id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
       details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:verified==='failed'?'failed':last?.status??null,
       lastAt:(last?.team?.at??last?.received??a.updated_at).toISOString(),draft:p.draft,reason,
       canReply:!finished && p.open && (!a.owner_id || mine)}
@@ -237,8 +246,37 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
   return {role:actor.role, revision:c.revision,settings:c.settings,slots:diary,applicants,activity,capacity,interviews}
 }
 
+// Queue only the exact, still unanswered turn the server can verify. This
+// transaction never transmits a message or reserves an interview.
+export async function continueAI(db:Client,actor:Actor,cmd:Extract<Command,{type:'continueAI'}>) {
+  const c=await control(db,true)
+  if (c.revision!==cmd.revision) return conflict()
+  const ids=cmd.ids
+  const histories=await recentTurns(db,ids)
+  const rows=await db.query<RecordRow>('select * from recruitment.applicants where id=any($1::uuid[])',[ids])
+  const targets=rows.rows.flatMap(a=>{
+    const turns=histories.get(a.id)??[]
+    return reviewStatus(a,turns,c)==='eligible' ? [{id:a.id,inbound:turns[0].inbound_id,body:turns[0].body}] : []
+  })
+  if (!targets.length) return {queued:0,skipped:ids.length}
+  const updated=await db.query(`update recruitment.turns t set reason=$2
+    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text), recruitment.applicants a
+    where t.applicant_id=x.id and t.inbound_id=x.inbound and t.body=x.body
+      and a.id=x.id and a.stage='new' and a.channel=t.channel and a.channel in ('whatsapp','messenger')
+      and a.owner_id is null and a.details='' and a.slot_id is null
+      and t.reason is null and t.reply is null and t.status is null and t.claimed is null
+      and t.sent_at is null and t.outbound_id is null and not t.resolved and not t.restricted
+      and t.received>now()-interval '23 hours 50 minutes' and t.received<now()
+      and not exists(select from recruitment.turns n where n.applicant_id=a.id
+        and n.inbound_id<>t.inbound_id and n.received>=t.received)
+    returning t.applicant_id`,[JSON.stringify(targets),RECHECK])
+  const queued=updated.rows.length,skipped=ids.length-queued
+  if (queued) await audit(db,actor,`Continue with AI · ${queued} queued · ${skipped} skipped`)
+  return {queued,skipped}
+}
+
 const slotDate=(start:string)=>new Date(start).toLocaleString('en-GB',{timeZone:'Indian/Mauritius',dateStyle:'medium',timeStyle:'short'})
-export async function change(db:Client, actor:Actor, cmd:Exclude<Command,{type:'reply'}>) {
+export async function change(db:Client, actor:Actor, cmd:Exclude<Command,{type:'reply'|'continueAI'}>) {
   const c=await control(db,true)
   const admin=actor.role==='admin'
   if (cmd.type==='settings' && !admin) return deny()

@@ -10,6 +10,7 @@ import { isDirectRiderPayQuestion, isRiderPayPair } from './role-questions'
 import { intakeFacts, isIntakePrompt, isPositiveLicenceAnswer } from './intake'
 import type { Slot } from './contract'
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
+import { topicCandidate } from './topic-candidate'
 
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
 export const ownerOf = (a: Pick<RecordRow,'business'|'channel'>) => {
@@ -187,8 +188,46 @@ export async function verifiedRiderPayQuestions(db:Pick<Client,'query'>,targets:
   return verified
 }
 
-export async function ingest(db:Client) {
-  const fresh=await collect(db)
+type DirectOpening = {channel:string,owner:string,contact:string,id:string,body:string,created_at:Date,
+  plain:boolean,quoted:boolean,ad:string|null,ad_name:string|null,previous_id:string|null}
+
+// A second opinion is only useful for a plausible application missed by
+// the normal rules. Do not export arbitrary customer chats or run a model
+// while holding the Recruitment lock. Bind its verdict to this exact turn.
+async function directOpening(db:Client,m:DirectOpening,c:Awaited<ReturnType<typeof control>>) {
+  if (c.settings.mode!=='automatic' || !c.settings.collect || c.settings.intake!=='open' ||
+      !m.plain || m.quoted || m.previous_id || m.ad || m.ad_name || !topicCandidate(m.body) ||
+      m.created_at<=c.mode_since || +m.created_at<=+c.last_scan || Date.now()-+m.created_at>600000) return null
+  const matches=await db.query(m.channel==='messenger'
+    ? `select m.mid=$3 and m.direction='in'
+      and coalesce(m.raw->>'imported','false')<>'true' and m.raw->'referral' is null
+      and m.raw->'message'=jsonb_build_object('mid',m.mid,'text',m.body)
+      and (m.raw#>>'{recipient,id}' is null or m.raw#>>'{recipient,id}'=m.page_id) as ok
+      from public.messenger_messages m where m.page_id=$1 and m.psid=$2 and m.created_at>=$4 limit 2`
+    : `select id=$3 and direction='in' and type='text' and raw->>'type'='text' and ad_id is null
+        and not (raw ?| array['referral','audio','image','video','document','contacts','location','sticker','revoke','edit','errors','unsupported']) as ok
+      from public.whatsapp_messages where phone_number_id=$1 and wa_id=$2 and created_at>=$4 limit 2`,
+    [m.owner,m.contact,m.id,m.created_at])
+  if (matches.rows.length!==1 || !matches.rows[0].ok) return null
+  return JSON.stringify([m.channel,m.owner,m.contact,m.id,m.body,m.created_at])
+}
+
+export async function topicOpenings(db:Client) {
+  const c=await control(db)
+  const topics:{id:string,pending:string[]}[]=[]
+  if (c.settings.mode!=='automatic'||c.settings.intake!=='open'||!c.settings.collect) return topics
+  const now=new Date(),from=new Date(Math.max(+c.last_scan,+c.mode_since,+c.installed_at,+now-600000))
+  const rows=await db.query<DirectOpening>(incoming,[from,now,businesses.map(b=>b.pageId),businesses.map(b=>b.phoneNumberId)])
+  for (const m of rows.rows) {
+    const id=await directOpening(db,m,c)
+    if (id) topics.push({id,pending:[m.body]})
+    if (topics.length===12) break
+  }
+  return topics
+}
+
+export async function ingest(db:Client,topics?:ReadonlySet<string>) {
+  const fresh=await collect(db,undefined,topics)
   // A burst of new enquiries must not consume the entire minute's work
   // before earlier deferred replies get a chance. Keep the newest turn per person.
   const updated=new Set(fresh.map(entry=>entry.id))
@@ -207,7 +246,7 @@ export async function recordMissing(db: Client, since: Date, ids: ReadonlySet<st
   await collect(db, {since,ids})
 }
 
-async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>}):Promise<{id:string,inbound:string}[]> {
+async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>},topics?:ReadonlySet<string>):Promise<{id:string,inbound:string}[]> {
   const c=await control(db,true)
   const now = (await db.query('select now() as at')).rows[0].at as Date
   const from = history ? new Date(Math.max(c.installed_at.getTime(),history.since.getTime(),now.getTime()-2*86400000))
@@ -229,7 +268,9 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>}):
     const payQuestion=!history && kind==='other' && m.channel==='whatsapp' && recentJob && !recentSales &&
       !m.ad && !m.ad_name && m.prev_direction==='in' && isDirectRiderPayQuestion(m.body??'') &&
       (await verifiedRiderPayQuestions(db,[m],'ingest')).has(m.id)
-    if (kind==='other' && !payQuestion) continue
+    if (kind==='other' && !payQuestion) {
+      if (!topics?.size || history || recentSales || recentJob || !topics.has(await directOpening(db,m,c)??'')) continue
+    }
     // A mixed request stays with staff even if the next bubble looks routine.
     const mixed=kind==='mixed'
     const name=m.name?.trim().slice(0,100)||'Applicant · '+m.contact.slice(-4)

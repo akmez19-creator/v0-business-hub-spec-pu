@@ -18,6 +18,8 @@ const settings = z.object({
   adIds: z.array(z.string().regex(/^\d{1,30}$/)).max(50),
 }).strict()
 const schema = z.discriminatedUnion('type', [
+  z.object({ type:z.literal('continueAI'), revision, ids:z.array(id).min(1).max(500)
+    .refine(ids=>new Set(ids.map(i=>i.toLowerCase())).size===ids.length) }).strict(),
   z.object({ type:z.literal('settings'), revision, settings }).strict(),
   z.object({ type:z.literal('pause'), revision }).strict(),
   z.object({ type:z.literal('createSlot'), revision, start:z.string().datetime({offset:true}), capacity }).strict(),

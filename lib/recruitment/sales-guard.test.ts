@@ -22,6 +22,34 @@ describe('separate recruitment from sales in a shared conversation', () => {
     expect(await jobReply({channel:'messenger',inboundId:'new',text:application.text,adName:'MBM - Nail Free Glue - B1G1 - 3'})).toBe(true)
     expect(recruitmentSignal).not.toHaveBeenCalled()
   })
+  it.each([
+    'Can I apply to be a delivery rider?',
+    'Mo kapav travay avek zot kouma driver?',
+    'Je voudrais travailler chez vous comme chauffeur livreur.',
+  ])('holds a fresh candidate before the scanner has recorded the turn: %s', async text => {
+    const request = incoming(text)
+    expect(salesView([request])).toEqual({ held: true, messages: [] })
+    expect(salesView([{ fromBusiness: false, text }]).held).toBe(true)
+    expect(salesView([{ from: 'customer', text }]).held).toBe(true)
+    expect(salesView([ours(text)]).held).toBe(false)
+    for (const channel of ['whatsapp', 'messenger']) {
+      expect(await jobReply({channel, inboundId:'fresh', text})).toBe(true)
+    }
+    expect(recruitmentSignal).not.toHaveBeenCalled()
+    const prior = incoming('Can you change my order?')
+    const sales = incoming('I want to buy the fan')
+    const pending = [prior, request, incoming('Hello'), ours('Thanks'), incoming('Curepipe 50000000')]
+    expect(salesView(pending)).toEqual({held:true,messages:[prior]})
+    expect(salesView([...pending,sales])).toEqual({held:false,messages:[prior,sales]})
+    // Sales is paused, but waiting customers must remain visible until
+    // Recruitment verifies this exact exchange.
+    const unverified = fromMessenger({id:'fresh', snippet:text, lastFromCustomer:true, updatedTime:new Date().toISOString()})
+    expect(newestConversations([unverified], 'needs-reply-24h')).toEqual([unverified])
+  })
+  it('leaves ordinary customer references to a driver and product instructions alone', () => {
+    const messages = ['Can I apply the glue?', 'Where is my driver?', 'I need a delivery rider', 'How do I apply this product?'].map(incoming)
+    expect(salesView(messages)).toEqual({held:false,messages})
+  })
   it.each(['I will be present', 'Mo pou vini', 'Oui, merci', 'Phoenix 50000000', '', 'Cancel it please'])('holds an interview reply %s', text => {
     expect(salesView([ours('Your fan is Rs 875'), invite, incoming(text)]).held).toBe(true)
   })

@@ -1,5 +1,6 @@
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
 import { recruitmentSignal } from './lookup'
+import { topicCandidate } from './topic-candidate'
 
 type Message = {
   text?: string | null, fromBusiness?: boolean, direction?: 'in' | 'out', from?: string,
@@ -31,7 +32,9 @@ export function salesView<T extends Message>(messages: readonly T[]) {
     const out = m.fromBusiness || m.direction === 'out' || m.from === 'business' || m.from === 'agent' || m.from === 'out'
     if (!(out && held)) {
       const text = typeof m.text === 'string' ? m.text : ''
-      held = classifyRecruitment({ text, recentJob: held }) !== 'other'
+      // While a new applicant's topic check is pending, withhold sales
+      // automation. This does not mark the chat as a verified application.
+      held = classifyRecruitment({ text, recentJob: held }) !== 'other' || (!out && topicCandidate(text))
     }
     if (!held) sales.push(m)
   }
@@ -46,7 +49,7 @@ export async function jobReply(input: Parameters<typeof recruitmentSignal>[0] & 
   // Explicit applications and mixed requests do not depend on an ad lookup or
   // the next recruitment scan. Only ambiguous short replies need that context.
   const text = input.text ?? ''
-  if (classifyRecruitment({ text, recentJob: false }) !== 'other') return true
+  if (classifyRecruitment({ text, recentJob: false }) !== 'other' || topicCandidate(text)) return true
   if (classifyRecruitment({ text, recentJob: true }) === 'other') return false
   return isRecruitmentAdName(input.adName) || isRecruitmentAdName(input.campaignName) || recruitmentSignal(input)
 }

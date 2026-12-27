@@ -4,10 +4,13 @@ import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, tra
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
-import { HOURLY_REPLY_LIMIT, PERSONAL_BASE, WAITING, maxWait, waitForCapacity } from './pending'
+import { CHECKED, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, WAITING, maxWait, waitForCapacity } from './pending'
+import { reviewStatus } from './review-status'
+import { possiblePurchase } from './customer-request'
+import { resumeQuestion } from './resume-question'
 import { isStaffForm } from './staff-form'
 import { verifiedAdTextSql } from './ad-text'
-import { classifyRecruitment, recruitmentGreetingLanguage } from './routing'
+import { classifyRecruitment, isRecruitmentApplyPrompt, recruitmentGreetingLanguage } from './routing'
 import { applicantFacts, conversation, dialogueMessages } from './conversation'
 import { reviewAfterReply } from './follow-up-replies'
 import { jobQuestion } from './questions'
@@ -36,7 +39,10 @@ async function firstAdGreeting(db: Client, a: RecordRow, turns: Turn[], adIds: s
          and direction='in' and (type='text' or (${verifiedAdTextSql})) and ad_id=any($4::text[]) and ad_id=raw#>>'{referral,source_id}'
          and raw#>>'{referral,source_type}' in ('ad','post')`
     : `select 1 from public.messenger_messages where page_id=$1 and psid=$2 and mid=$3
-         and direction='in' and coalesce(raw#>>'{referral,ad_id}', raw#>>'{message,referral,ad_id}')=any($4::text[])`,
+         and direction='in' and coalesce(raw#>>'{referral,ad_id}', raw#>>'{message,referral,ad_id}')=any($4::text[])
+         and (raw#>>'{message,referral,ad_id}' is null or raw#>>'{referral,ad_id}' is null
+              or raw#>>'{message,referral,ad_id}'=raw#>>'{referral,ad_id}')
+         and (raw#>>'{recipient,id}' is null or raw#>>'{recipient,id}'=page_id)`,
     [ownerOf(a), a.contact, t.inbound_id, adIds])
   return result.rows.length === 1 ? { language, intent: 'interest', affirmative: false } : null
 }
@@ -132,12 +138,17 @@ async function readingWork(db:Client,id:string,inbound:string) {
   const a=await byId(db,id)
   if (a.stage!=='new'||a.owner_id||!a.contact||a.channel==='manual') return null
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
+  const resuming=t?.reason===RECHECK
+  if (resuming) {
+    if (reviewStatus(a,turns,c,true)!=='eligible') return null
+    t.reason=null
+  }
   if (!t || t.inbound_id!==inbound || t.status || t.resolved || t.restricted || t.reason ||
-      t.received<=c.mode_since || Date.now()-t.received.getTime()>600000 || Date.now()<t.received.getTime() ||
+      t.received<=c.mode_since || Date.now()-t.received.getTime()>(resuming?maxWait:600000) || Date.now()<t.received.getTime() ||
       turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))) return null
   const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
   // These exchanges have a bounded clarification or a calendar-backed answer.
-  if (previous?.team && !previous.team.form || followUp || homeDraft || alternateDate) return null
+  if (previous?.team && !previous.team.form || followUp || homeDraft || alternateDate || pending.some(x=>possiblePurchase(x.body))) return null
   if (c.settings.collect && await firstAdGreeting(db,a,turns,c.settings.adIds)) return null
   // A direct acceptance is a deterministic transaction. Never delegate it to AI.
   const diary=await slots(db)
@@ -146,6 +157,7 @@ async function readingWork(db:Client,id:string,inbound:string) {
   if (jobQuestion({text,previous:previous?.reply??'',settings:c.settings,facts:applicantFacts(turns),diary,acknowledged:t.acknowledged})) return null
   const proposed=plan(a,turns,c.settings,diary)
   if ('routine' in proposed && proposed.routine) return null
+  if (unresolved(proposed) && reviewStatus(a,turns,c)==='eligible' && resumeQuestion(turns,c.settings,diary)) return null
   const candidate=unresolved(proposed) ? reviewCandidate(a,turns,c) : null
   const check=candidate && await sameExchange(db,a,turns,true) ? {...candidate,a,turns,settings:c.settings,diary} : null
   if (previous?.team) return check ? {messages:null,check} : null
@@ -166,6 +178,11 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const a=await byId(db,id)
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   const automatic='inbound' in request
+  const resuming=automatic && t?.reason===RECHECK
+  if (resuming) {
+    if (reviewStatus(a,turns,c,true)!=='eligible') return null
+    t.reason=null
+  }
   const queued=t?.reason===WAITING && !t.claimed && !t.status && !t.outbound_id && !t.sent_at && !t.restricted && !t.resolved
   const expected=queued?t.reply:null
   // A saved draft cannot replace the channel proof that allowed it.
@@ -174,7 +191,7 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   if (queued) {t.reason=null; t.reply=null}
   if (automatic && (t?.status || t?.claimed || t?.sent_at || t?.outbound_id || t?.team || t?.restricted || t?.resolved)) return null
   if (automatic && (!t || t.inbound_id!==request.inbound || c.settings.mode!=='automatic' ||
-    t.received<=c.mode_since || Date.now()-t.received.getTime()>(queued||preview?maxWait:10*60000) || a.owner_id)) return null
+    t.received<=c.mode_since || Date.now()-t.received.getTime()>(queued||resuming||preview?maxWait:10*60000) || a.owner_id)) return null
   const interpretation=automatic?request.interpretation:undefined
   if (interpretation && interpretation.source!==JSON.stringify(dialogueMessages(turns))) return null
   const diary=await slots(db)
@@ -182,8 +199,10 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   // still apply, including staff ownership, newer messages and send limits.
   const greeting = automatic && !interpretation && c.settings.intake === 'open' && c.settings.collect
     ? await firstAdGreeting(db,a,turns,c.settings.adIds) : null
+  if (automatic && !greeting && turns.length===1 && isRecruitmentApplyPrompt(t.body)) return null
   const p=plan(a,turns,c.settings,diary,greeting ?? interpretation?.reading)
   const {pending,previous}=conversation(turns)
+  if (automatic && pending.some(x=>possiblePurchase(x.body))) return null
   const pair=automatic && yesAfterOk(pending,previous,c.mode_since)
   const booking=automatic && p.open && !t.reason && !a.slot_id && a.stage==='new' &&
     c.settings.intake==='open' && c.settings.collect && previous?.reply && !previous.team &&
@@ -198,11 +217,14 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     reviewed=reviewedReply(check.input,request.review.result,check.prior,c.settings,diary)
     if (!reviewed) return null
   }
+  if (automatic && !booking && !reviewed && !interpretation?.reading && unresolved(p) &&
+      reviewStatus(a,turns,c)==='eligible') reviewed=resumeQuestion(turns,c.settings,diary)
   if (automatic && !booking && !reviewed && (!p.automatic || !p.draft)) return null
   if (!p.open || !t || !a.contact || a.channel==='manual' || (a.owner_id && a.owner_id!==actor?.id)) {
     return conflict('Check the latest message and who is handling this application.')
   }
   const text=automatic?(booking?.reply??reviewed??p.draft):request.text
+  if (resuming && text && turns.some(x=>x.status==='sent' && x.reply===text)) return null
   if (!text || text.length>1500) throw new RecruitmentError('Check the reply length.')
   // A reply from the native app or a new sales question supersedes a draft.
   // Identical timestamps are ambiguous and require review too.
@@ -216,7 +238,7 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   }
   const visitHandoff = 'verifyVisitOrigin' in p && p.verifyVisitOrigin === true
   if (automatic && visitHandoff && pending.some(turn => turn.received <= c.mode_since)) return null
-  if (automatic && (!await sameExchange(db,a,turns,visitHandoff || !!reviewed || pair && !!booking,'checkPrior' in p ? p.checkPrior : 0) || (expected && expected!==text))) return null
+  if (automatic && (!await sameExchange(db,a,turns,visitHandoff || !!request.review || pair && !!booking,'checkPrior' in p ? p.checkPrior : 0) || (expected && expected!==text))) return null
   if (automatic && isDirectRiderPayQuestion(t.body)) {
     const target={owner:ownerOf(a),contact:a.contact,id:t.inbound_id,body:t.body,created_at:t.received}
     if (a.channel!=='whatsapp' || !(await verifiedRiderPayQuestions(db,[target],'reserve')).has(t.inbound_id)) return null
@@ -235,9 +257,10 @@ export async function previewRecovery(db:Client,id:string,inbound:string) {
 export async function reserve(db:Client,id:string,request:Manual|Automatic):Promise<Claim|null> {
   const next=await proposal(db,id,request,false)
   if (!next) {
-    if ('inbound' in request) await db.query(`update recruitment.turns set reply=null,reason='Review this conversation before replying.'
-      where applicant_id=$1 and inbound_id=$2 and reason=$3 and status is null and claimed is null and not resolved`,
-      [id,request.inbound,WAITING])
+    if ('inbound' in request) await db.query(`update recruitment.turns set reply=null,
+      reason=case when reason=$4 then $5 else 'Review this conversation before replying.' end
+      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4) and status is null and claimed is null and not resolved`,
+      [id,request.inbound,WAITING,RECHECK,CHECKED])
     return null
   }
   const {actor,applicant:a,inbound,text,booking,personalLimit}=next
