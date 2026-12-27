@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { Sparkles } from 'lucide-react'
+import { Pause, Sparkles } from 'lucide-react'
 import { MAURITIUS_TZ } from '@/lib/business-date'
 import type { Applicant, Desk, Settings } from '@/lib/recruitment/contract'
 import type { Save } from './applicants'
@@ -179,8 +179,14 @@ function ReviewProgress({ review, eligible, blocked }: {
   </div>
 }
 
+export function PauseRecruitmentAI({ desk, save }: { desk: Desk, save: Save }) {
+  if (desk.role !== 'admin' || desk.settings.mode === 'paused') return null
+  return <button type="button" onClick={() => void save({ type: 'pause' })}><Pause size={16} /> Pause recruitment AI</button>
+}
+
 export function ContinueAI({ desk, person, save, attention, onAttention }: AttentionFilter & { desk: Desk, person?: Applicant, save: Save }) {
   const description = useId()
+  const admin = desk.role === 'admin'
   const { counts, blocked, breakdown, total, ids } = reviewSummary(person ? [person] : desk.applicants, desk.settings.mode)
   const count = ids.length
   const background = person ? undefined : desk.background
@@ -202,7 +208,7 @@ export function ContinueAI({ desk, person, save, attention, onAttention }: Atten
             : blocked ? 'Review the reasons below before following up.' : 'No applications need AI review right now.'}
         </small>
       </div>
-      {!singleBlock && <button type="button" disabled={!count} className={s.primary} aria-describedby={description}
+      {admin && !singleBlock && <button type="button" disabled={!count} className={s.primary} aria-describedby={description}
         aria-label={(background ? 'Continue now with AI for ' : 'Continue with AI for ') + (person?.name || scope(count))}
         onClick={e => void askToContinue(ids, save, person?.name, hasDraft(e.currentTarget.closest('fieldset')))}>
         <Sparkles size={16} aria-hidden />{background ? 'Continue now' : 'Continue with AI'}{!person && <span className={s.actionCount}>{count}</span>}
@@ -224,7 +230,7 @@ export function ContinueAI({ desk, person, save, attention, onAttention }: Atten
         })}
       </div>
     </div>}
-    {total > count && <small>First {count} of {total} eligible chats. Refresh after this batch to continue with the rest.</small>}
+    {admin && total > count && <small>First {count} of {total} eligible chats. Refresh after this batch to continue with the rest.</small>}
     {!person && blocked > 0 && <details>
       <summary>{background ? 'Why chats are blocked' : blocked + (blocked === 1 ? ' chat needs' : ' chats need') + ' a separate check'}
       </summary>

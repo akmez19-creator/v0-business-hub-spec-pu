@@ -5,10 +5,13 @@ import useSWR from 'swr'
 import { usePathname, useRouter } from 'next/navigation'
 import type { ConsoleData, ConsoleFilters } from '@/lib/inbox-ai-agent/console-data'
 import type { ActionRow, AgentConfig, BusinessCode, ConfigPatch } from '@/lib/inbox-ai-agent/contract'
+import { filtersToQuery } from './links'
 import { StatusHeader } from './status-header'
 import { Tiles } from './tiles'
 import { Feed } from './feed'
 import { Controls } from './controls'
+import { AutopilotLauncher } from '@/components/inbox/autopilot-launcher'
+import { ReplyPromptLauncher } from '@/components/inbox/reply-prompt-launcher'
 
 const REFRESH_MS = 15_000
 
@@ -24,16 +27,6 @@ async function post(body: Record<string, unknown>): Promise<Record<string, unkno
   const json = (await res.json().catch(() => null)) as Record<string, unknown> | null
   if (!res.ok) throw new Error(typeof json?.error === 'string' ? json.error : `HTTP ${res.status}`)
   return json ?? {}
-}
-
-function filtersToQuery(filters: ConsoleFilters): string {
-  const q = new URLSearchParams()
-  if (filters.decision) q.set('decision', filters.decision)
-  if (filters.business) q.set('business', filters.business)
-  if (filters.channel) q.set('channel', filters.channel)
-  if (filters.flagged) q.set('flagged', '1')
-  const s = q.toString()
-  return s ? `?${s}` : ''
 }
 
 export function AiAgentConsole({ initial, initialFilters }: { initial: ConsoleData | null; initialFilters: ConsoleFilters }) {
@@ -60,7 +53,7 @@ export function AiAgentConsole({ initial, initialFilters }: { initial: ConsoleDa
 
   const updateFilters = useCallback((next: ConsoleFilters) => {
     setFilters(next)
-    router.replace(`${pathname}${filtersToQuery(next)}`, { scroll: false })
+    router.replace(`${pathname}${filtersToQuery(next, true)}`, { scroll: false })
   }, [pathname, router])
 
   const flash = useCallback((message: string) => {
@@ -156,6 +149,11 @@ export function AiAgentConsole({ initial, initialFilters }: { initial: ConsoleDa
         <div role="status" aria-live="polite" className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm text-foreground shadow-sm">{notice}</div>
       ) : null}
 
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border bg-card p-3">
+        <p className="mr-auto text-sm font-medium">Lead Desk settings</p>
+        <ReplyPromptLauncher />
+        <AutopilotLauncher />
+      </div>
       <Tiles tiles={data?.tiles ?? null} live={configs ? Object.values(configs).some((c) => c.mode === 'live') : false} />
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">

@@ -151,6 +151,20 @@ describe('data boundary', () => {
     expect(mock.mock.calls[0][0].headers.has('cookie')).toBe(false)
     expect((await GET(request(DATA_ROUTE + '?resource=/auth/v1/users').req)).status).toBe(403)
   })
+  it('limits the browser to delivery columns in shared settings, even in actions mode', async () => {
+    state.headers.set(INTERNAL_HEADER, sealContext(context(true), key))
+    const data = (query: string, table = 'extension_settings', method = 'GET') =>
+      request(DATA_ROUTE + '?resource=/rest/v1/' + table + '&query=' + encodeURIComponent(query), method, 'actions').req
+    for (const q of ['', 'select=*', 'select=holidays,ai_reply_prompt', 'select=purchaser_prompt',
+      'select=holidays&select=*', 'select=holidays&ai_reply_prompt=not.is.null']) {
+      expect((await GET(data(q))).status).toBe(403)
+    }
+    expect((await GET(data('select=id,settings:extension_settings(*)', 'profiles'))).status).toBe(403)
+    expect((await PATCH(data('select=id', 'extension_settings', 'PATCH'))).status).toBe(403)
+    expect(mock).not.toHaveBeenCalled()
+    expect((await GET(data('select=holidays,cutoff_time&id=eq.1'))).status).toBe(200)
+    expect(mock).toHaveBeenCalledOnce()
+  })
   it('leaves ordinary unframed service calls unchanged', async () => {
     await guardServiceFetch(db + '/rest/v1/deliveries', { method: 'PATCH' })
     expect(mock).toHaveBeenCalledWith(db + '/rest/v1/deliveries', { method: 'PATCH' })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { adminModules, adminTvDestinations, canOpenSalesTv, findAdminDestination, getAdminNavigationDestinations, salesTv2 } from './admin-navigation-model'
+import { adminModules, adminShortcutHrefs, adminTvDestinations, canOpenSalesTv, findAdminDestination, getAdminNavigationDestinations, salesTv2 } from './admin-navigation-model'
 import { getNavigationDestinations } from './navigation-model'
 
 describe('admin workspace navigation', () => {
@@ -15,8 +15,8 @@ describe('admin workspace navigation', () => {
   })
 
   it('keeps every permitted page exactly once and groups every tool', () => {
-    const original = getNavigationDestinations('admin')
-    const pages = getAdminNavigationDestinations()
+    const original = getNavigationDestinations('admin', true)
+    const pages = getAdminNavigationDestinations(false, true)
     expect(new Set(pages.map(page => page.href)).size).toBe(pages.length)
     expect(pages.map(page => page.href).sort()).toEqual([...original, ...adminTvDestinations].map(page => page.href).sort())
     for (const page of pages.filter(page => page.href !== '/dashboard')) {
@@ -26,15 +26,25 @@ describe('admin workspace navigation', () => {
 
   it('separates order work from marketing and AI, without changing other roles', () => {
     const before = getNavigationDestinations('manager')
-    const pages = getAdminNavigationDestinations()
+    const pages = getAdminNavigationDestinations(false, true)
     expect(pages.find(page => page.href === '/dashboard/order-changes')?.group).toBe('customers')
     expect(pages.find(page => page.href === '/dashboard/ads')?.group).toBe('intelligence')
-    expect(pages.find(page => page.href === '/dashboard/ai-agent')?.group).toBe('intelligence')
+    expect(pages.filter(page => ['/dashboard/ai-agent', '/dashboard/reply-audit'].includes(page.href))).toEqual([])
     expect(getNavigationDestinations('manager')).toEqual(before)
-    expect(pages.find(page=>page.href==='/dashboard/mega-ai')?.group).toBe('intelligence')
-    for (const role of ['manager','marketing_agent','storekeeper','rider','contractor','supplier'] as const)
-      expect(getNavigationDestinations(role).some(page=>page.href==='/dashboard/mega-ai')).toBe(false)
+    expect(pages.filter(page => page.href === '/dashboard/mega-ai')).toMatchObject([{ label: 'Mega AI', group: 'intelligence' }])
+    const tools = ['/dashboard/ai-agent', '/dashboard/reply-audit', '/dashboard/mega-ai']
+    expect(getAdminNavigationDestinations(true).some(page => tools.includes(page.href))).toBe(false)
+    for (const role of ['manager', 'marketing_agent', 'marketing_front_office', 'marketing_back_office', 'storekeeper', 'rider', 'contractor', 'supplier'] as const) {
+      for (const flag of [true, false]) expect(getNavigationDestinations(role, flag).filter(page => tools.includes(page.href))).toEqual([])
+    }
     expect(before.find(page => page.href === '/dashboard/ads')?.group).toBe('customers')
+  })
+
+  it('consolidates previous AI shortcuts only for a permitted workspace', () => {
+    const saved = ['/dashboard/ai-agent', '/dashboard/inbox', '/dashboard/reply-audit', '/dashboard/mega-ai', '/dashboard/ai-agent?decision=held', null]
+    expect(adminShortcutHrefs(saved, getAdminNavigationDestinations(false, true))).toEqual(['/dashboard/mega-ai', '/dashboard/inbox'])
+    expect(adminShortcutHrefs(saved, getAdminNavigationDestinations(true, false))).toEqual(['/dashboard/inbox'])
+    expect(adminShortcutHrefs(saved, getNavigationDestinations('manager'))).toEqual(['/dashboard/inbox'])
   })
 
   it('places the new wall beside the original one and preserves Ads Manager access', () => {

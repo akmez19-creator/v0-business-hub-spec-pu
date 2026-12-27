@@ -37,7 +37,7 @@ it('keeps a Mauritius interview window separate from settings edits, pauses and 
   expect(session.end).toBe(new Date(end).toISOString())
   expect(interviewTime(session)).toContain('10:00–12:00')
   await save({type:'settings',settings:{...settings,rate:84}},admin)
-  await save({type:'pause'})
+  await save({type:'pause'},admin)
   await save({type:'createSlot',start:'2099-12-28T14:00:00+04:00',capacity:2})
   const [kept,fixed]=await slots(db)
   expect(kept).toEqual(session)

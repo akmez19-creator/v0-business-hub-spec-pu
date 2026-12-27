@@ -76,7 +76,7 @@ export function ToolsCustomerReplyPrompt() {
           if (!cancelled) {
             setError(
               res.status === 403
-                ? 'Only an admin or manager can edit this instruction.'
+                ? 'Only an approved admin can edit this instruction.'
                 : 'Could not load the instruction.',
             )
           }

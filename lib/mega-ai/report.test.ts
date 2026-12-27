@@ -87,7 +87,7 @@ describe('Review decisions and timing',()=>{
     const s=snapshot(desk([applicant({aiReview:'delivery'})],[window()]))
     s.sales.reasons=['unpriced','product_unmatched','sales_offer_unverified','other'].map(reason=>
       ({reason,label:'Example hold',held:5,matched:4,edited:1,replaced:2}))
-    expect(decisions(s).map(d=>d.href)).toEqual(['/dashboard/product-master','/dashboard/ai-agent','/dashboard/ai-agent'])
+    expect(decisions(s).map(d=>d.href)).toEqual(['/dashboard/product-master','/dashboard/mega-ai?view=agent&decision=held','/dashboard/mega-ai?view=agent&decision=held'])
     expect(decisions(s).every(d=>d.detail.includes('4 possible staff replies'))).toBe(true)
     const text=brief(s)
     expect(text).toContain('3 changes to drafts')

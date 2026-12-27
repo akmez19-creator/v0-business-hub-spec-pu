@@ -53,7 +53,7 @@ it('starts paused with no direct grants and no order, payroll or stock tables',a
   expect(()=>parseCommand({type:'take',revision:0,id:admin.id,role:'admin'})).toThrow()
   expect(()=>parseCommand({type:'reply',revision:0,id:admin.id,recipient:'any',text:'Hi'})).toThrow()
 })
-it('checks approved roles and makes pause the only staff setting',async()=>{
+it('checks approved roles and restricts global automation settings and pause to admins',async()=>{
   for (const [i,role] of ['rider','contractor','marketing_agent','manager','storekeeper','admin'].entries()) {
     const id='33333333-3333-4333-a333-33333333333'+i
     await pg.query('insert into profiles values($1,$2,$3,$4)',[id,role,i<4,'Other'])
@@ -63,7 +63,9 @@ it('checks approved roles and makes pause the only staff setting',async()=>{
   const settings={...(await desk()).settings,mode:'automatic' as const}
   await expect(save({type:'settings',settings},store)).rejects.toMatchObject({status:403})
   await save({type:'settings',settings})
-  await change(db,store,{type:'pause',revision:0})
+  await expect(change(db,store,{type:'pause',revision:0})).rejects.toMatchObject({status:403})
+  expect((await desk()).settings.mode).toBe('automatic')
+  await change(db,admin,{type:'pause',revision:0})
   expect((await desk()).settings.mode).toBe('paused')
   await expect(change(db,admin,{type:'settings',settings,revision:1})).rejects.toMatchObject({status:409})
 })
@@ -448,7 +450,7 @@ it('reserves a single approved automatic answer for a new enquiry and none once 
   const automatic=await reserve(db,first.id,first)
   expect(automatic?.text).toMatch(/recruitment/)
   expect(await reserve(db,first.id,first)).toBeNull()
-  await save({type:'pause'},store)
+  await save({type:'pause'},admin)
   expect(await reserve(db,second.id,second)).toBeNull()
 })
 

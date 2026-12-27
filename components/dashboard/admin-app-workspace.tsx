@@ -9,7 +9,7 @@ import { createClient } from '@/lib/supabase/client'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { SwitchAccountMenuItem } from './switch-account'
-import { adminModules, adminTvDestinations, findAdminDestination, getAdminNavigationDestinations } from './admin-navigation-model'
+import { adminModules, adminShortcutHrefs, adminTvDestinations, findAdminDestination, getAdminNavigationDestinations } from './admin-navigation-model'
 import { AdminModuleBrowser, AdminModuleHome } from './admin-module-home'
 import styles from './admin-app-workspace.module.css'
 import { AdminHomeLink } from './admin-home-link'
@@ -17,8 +17,9 @@ import { AdminAccountPanel } from './admin-account-panel'
 
 const defaultPins = ['/dashboard/inbox', '/dashboard/deliveries', '/dashboard/deliveries/inventory', '/dashboard/deliveries/collections']
 
-export function AdminAppWorkspace({ profile, children, showMcb = false }: { profile: Profile; children: ReactNode; showMcb?: boolean }) {
-  const pages = useMemo(() => getAdminNavigationDestinations(showMcb), [showMcb])
+export function AdminAppWorkspace({ profile, children, showMcb = false, showAiManagement = false }: { profile: Profile; children: ReactNode; showMcb?: boolean; showAiManagement?: boolean }) {
+  const allowAi = showAiManagement && profile.role === 'admin' && profile.approved === true
+  const pages = useMemo(() => getAdminNavigationDestinations(showMcb, allowAi), [showMcb, allowAi])
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const router = useRouter()
@@ -47,7 +48,7 @@ export function AdminAppWorkspace({ profile, children, showMcb = false }: { prof
     let next = defaultPins
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
-      if (saved && Array.isArray(saved.pins)) next = [...new Set<string>(saved.pins.filter((href: unknown): href is string => typeof href === 'string' && href !== '/dashboard' && pages.some(page => page.href === href)))].slice(0, 8)
+      if (saved && Array.isArray(saved.pins)) next = adminShortcutHrefs(saved.pins, pages)
     } catch { /* Preferences are optional. */ }
     setPreferences({ key: storageKey, pins: next })
   }, [storageKey, pages])

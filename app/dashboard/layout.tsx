@@ -1,6 +1,7 @@
 import React from "react"
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { canManageAi } from '@/lib/mega-ai/management'
 import { canOpenMcb } from '@/lib/mcb-access'
 import { DashboardWorkspace } from '@/components/dashboard/dashboard-workspace'
 import { RoleSwitcherProvider } from '@/components/dashboard/role-switcher-context'
@@ -13,13 +14,13 @@ export default async function DashboardLayout({
 }) {
   const supabase = await createClient()
   
-  const { data: { user } } = await supabase.auth.getUser()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
   
   if (!user) {
     redirect('/auth/login')
   }
 
-  const { data: profile } = await supabase
+  const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', user.id)
@@ -85,10 +86,12 @@ export default async function DashboardLayout({
     )
   }
 
+  const showAiManagement = !authError && !profileError && await canManageAi(user, profile)
+
   // For admin, manager, marketing_agent - use full desktop layout with sidebar
   return (
     <RoleSwitcherProvider actualRole={profile.role}>
-      <DashboardWorkspace profile={profile as Profile} showMcb={await canOpenMcb(profile)}>
+      <DashboardWorkspace profile={profile as Profile} showMcb={await canOpenMcb(profile)} showAiManagement={showAiManagement}>
         {children}
       </DashboardWorkspace>
     </RoleSwitcherProvider>

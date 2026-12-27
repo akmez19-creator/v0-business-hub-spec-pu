@@ -3,7 +3,7 @@ import { navItems } from './navigation-config'
 import { LayoutDashboard, MessageSquare, Truck, Boxes, Wallet, Users, Orbit, Radar } from 'lucide-react'
 
 export const navigationGroups = [
-  { id: 'home', label: 'Overview', icon: LayoutDashboard, description: 'Your day at a glance: entries, changes and how the AI compares to the team' },
+  { id: 'home', label: 'Overview', icon: LayoutDashboard, description: 'Your day at a glance, including entries and order changes' },
   { id: 'customers', label: 'Sales', icon: MessageSquare, description: 'Leads, the AI agent that answers them, your clients and the ads that bring them' },
   { id: 'intelligence', label: 'Ad Intelligence', icon: Radar, description: 'Mauritius advertising discovery & observed signals' },
   { id: 'operations', label: 'Operations', icon: Truck, description: 'Delivery, coverage & exceptions' },
@@ -23,9 +23,7 @@ const pagePurpose: Record<string, string> = {
   '/dashboard/activity': 'Who typed which order, hour by hour.',
   '/dashboard/order-changes': 'Every edit made to an order after it was booked.',
   '/dashboard/duplicate-orders': 'Same phone, same product twice: merge or cancel.',
-  '/dashboard/reply-audit': 'Side by side: what the AI replied vs what the team would have.',
-  '/dashboard/mega-ai': 'Review recurring holds, staff corrections and the next decisions for Sales and Recruitment.',
-  '/dashboard/ai-agent': 'Switch the AI agent live, watch or off; see what it sent, held or flagged.',
+  '/dashboard/mega-ai': 'Manage AI Agent, compare replies in AI vs Agents and review Sales and Recruitment fixes.',
   '/dashboard/inbox': 'Every Messenger, comment and WhatsApp lead. The AI answers, you confirm what it holds, you call who went silent.',
   '/dashboard/clients': 'Every customer, their orders, phones and localities.',
   '/dashboard/ads': 'Facebook campaigns, budgets, purchase twins and the TV wall.',
@@ -121,9 +119,11 @@ const groupForSection: Record<string, NavigationGroup> = {
   '/dashboard/tools': 'system',
 }
 
-export function getNavigationDestinations(role: UserRole) {
+export function getNavigationDestinations(role: UserRole, showAiManagement = false) {
   return navItems.filter(item => item.roles.includes(role)).flatMap(item => {
-    const children = item.subItems?.filter(child => !child.roles || child.roles.includes(role))
+    const children = item.subItems?.filter(child =>
+      (!child.roles || child.roles.includes(role)) && (child.href !== '/dashboard/mega-ai' || showAiManagement)
+    )
     return (children ?? [item]).map(child => ({
       href: child.href, label: child.label, icon: child.icon,
       section: item.label, group: groupForSection[item.href] ?? 'system',

@@ -1,24 +1,21 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { requireAiAdmin } from '@/lib/mega-ai/management'
 import { generateAdviceReport, reviewPendingAudits } from '@/lib/inbox/reply-review-store'
 import { describeStandbySkip, standbyTiersOf } from '@/lib/ai/standby'
 
 export const maxDuration = 300
 
-const ALLOWED = ['admin', 'manager']
 const PERIODS = [1, 3, 7, 14, 30]
 
 /**
  * On-demand AI review of the AI vs Agents page. `review` explains the next
  * batch of unreviewed sends in the period; `advice` turns the period's
- * reviews into a stored action plan. Admin and manager only.
+ * reviews into a stored action plan. Approved admins only.
  */
 export async function POST(request: Request) {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
-  const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
-  if (!profile || !ALLOWED.includes(profile.role)) return NextResponse.json({ error: 'Not allowed' }, { status: 403 })
+  const auth = await requireAiAdmin()
+  if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const { user } = auth
 
   let body: { action?: string; days?: number; agent?: string | null }
   try {

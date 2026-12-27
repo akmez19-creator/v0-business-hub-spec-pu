@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite'
 import type { Client } from 'pg'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { AI_AGENT_BUSINESSES, AI_AGENT_EMAIL, type BusinessCode } from './contract'
+import { approved } from '@/lib/mega-ai/wording'
 import { staffEvidence, staffProductQuestion } from './staff-question'
 
 vi.mock('server-only',()=>({}))
@@ -56,6 +57,36 @@ async function consensus(scope:Scope={}) {
 const evidence=()=>staffEvidence(db,'MBM','whatsapp')
 const none={examples:0,agents:0,conflicts:0,ready:false}
 const ready={examples:3,agents:2,conflicts:0,ready:true}
+
+it('preserves all 250 sample positions until three-item wording is approved',async()=>{
+  const previous=approved.sales
+  try {
+    approved.sales=['can i buy one']
+    await consensus()
+    await sample(4,2,{request:'I need three'})
+    await pg.exec(`insert into inbox_reply_audits(thread_key,business,channel,customer_text,user_id,sent_text)
+      select thread_key,business,channel,customer_text,user_id,sent_text
+      from inbox_reply_audits cross join generate_series(1,249) where id=4`)
+    expect(await evidence()).toEqual(ready)
+  } finally {approved.sales=previous}
+})
+
+it.each(['i need three','can i have 3'])('only widens the SQL sample after approval of %s',async wording=>{
+  const previous=approved.sales
+  try {
+    for (const id of [1,2,3]) await sample(id,id===2?2:1,{request:wording+'?'})
+    await sample(4,3,{request:'I want three fans',answer:'Confirmed'})
+    await sample(5,1,{request:wording==='i need three'?'Can I have 3?':'I need three',answer:'Confirmed'})
+    approved.sales=['can i buy one']
+    expect(await evidence()).toEqual(none)
+    expect(await staffProductQuestion('MBM','whatsapp',wording)).toBe(false)
+    approved.sales=[...approved.sales,wording]
+    expect(await evidence()).toEqual(ready)
+    expect(await staffProductQuestion('MBM','whatsapp',wording)).toBe(true)
+    await pg.exec("update inbox_reply_audits set sent_text='Confirmed' where id=1")
+    expect(await evidence()).toEqual({...ready,conflicts:1,ready:false})
+  } finally {approved.sales=previous}
+})
 
 it('needs three different conversations and two approved people, not three sends by one person',async()=>{
   await sample(1,1)

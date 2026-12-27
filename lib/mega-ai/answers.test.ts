@@ -45,7 +45,7 @@ it('answers deterministically from a single snapshot without exposing source rec
     const result=answer(data,topic)
     expect(result).toEqual(answer(before,topic))
     expect(Object.keys(result).sort()).toEqual(['href','label','text'])
-    expect([...Object.values(links),'#review-brief']).toContain(result.href)
+    expect(Object.values(links)).toContain(result.href)
     expect(result.text).not.toContain('private-label')
   }
   expect(data).toEqual(before)
@@ -54,7 +54,7 @@ it('answers deterministically from a single snapshot without exposing source rec
   expect(answer(data,'sales').text).toContain('Missing price (33)')
   expect(answer(data,'staff').text).toContain('2 of four inboxes')
   expect(answer(data,'staff').text).toContain('edited 8 drafts and replaced 3')
-  expect(answer(data,'repair').href).toBe('#review-brief')
+  expect(answer(data,'repair').href).toBe(links.fixes)
 })
 
 it('keeps queued, reviewed and booked applications separate from receipt evidence',()=>{

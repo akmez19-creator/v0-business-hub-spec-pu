@@ -1,6 +1,7 @@
 import { headers } from 'next/headers'
 import { canReviewMessenger } from '@/lib/messenger/review-access'
 import { createClient } from '@/lib/supabase/server'
+import { canManageAi } from '@/lib/mega-ai/management'
 import { loadDeliveryConversation } from '@/lib/inbox/delivery-conversation'
 import { InboxWorkspace } from '@/components/inbox/inbox-workspace'
 import { AutopilotLauncher } from '@/components/inbox/autopilot-launcher'
@@ -16,8 +17,9 @@ export const metadata = {
 
 export default async function InboxPage({ searchParams }: { searchParams: Promise<{ delivery?: string | string[] }> }) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  const { data: profile } = user ? await supabase.from('profiles').select('name, email, role, approved').eq('id', user.id).maybeSingle() : { data: null }
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  const { data: profile, error: profileError } = user ? await supabase.from('profiles').select('name, email, role, approved').eq('id', user.id).maybeSingle() : { data: null, error: null }
+  const showAiManagement = !authError && !profileError && await canManageAi(user, profile)
   const viewer = user ? { id: user.id, name: profile?.name || profile?.email || user.email || 'Someone', canReviewMessenger: canReviewMessenger(profile, user.email) } : null
   const { delivery } = await searchParams
   const deliveryConversation = typeof delivery === 'string'
@@ -44,12 +46,11 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
           <Link href="/dashboard/inbox/confirmations" className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-500 hover:bg-emerald-500/15">
             <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />Confirmation calls
           </Link>
-          <ReplyPromptLauncher />
-          <AutopilotLauncher />
+          {showAiManagement && <><ReplyPromptLauncher /><AutopilotLauncher /></>}
         </div>
       </header>
-      <AiPulseStrip />
-      <InboxWorkspace origin={origin} viewer={viewer} deliveryConversation={deliveryConversation} />
+      {showAiManagement && <AiPulseStrip />}
+      <InboxWorkspace showAiManagement={showAiManagement} origin={origin} viewer={viewer} deliveryConversation={deliveryConversation} />
     </main>
   )
 }

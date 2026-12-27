@@ -25,7 +25,7 @@ const FAR_PIN_DAYS = 4
 const fetcher = async (url: string) => {
   const res = await fetch(url)
   const json = (await res.json().catch(() => ({}))) as DeliveryDayInfo
-  if (!res.ok) throw new Error(res.status === 403 ? 'Only an admin or manager can change the delivery day.' : json.error || 'Could not load.')
+  if (!res.ok) throw new Error(res.status === 403 ? 'Only an approved admin can change the delivery day.' : json.error || 'Could not load.')
   return json
 }
 

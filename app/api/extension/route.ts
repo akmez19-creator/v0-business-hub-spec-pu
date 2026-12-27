@@ -1,6 +1,7 @@
 import { customerReplyUrl } from '@/lib/customer-brand'
 import { productFieldsFor, productFieldsForRows } from '@/lib/orders/product-identity'
 import { creationSetQuantity } from '@/lib/orders/creation-set-quantity'
+import { canManageAi } from '@/lib/mega-ai/management'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
@@ -176,12 +177,13 @@ export async function GET(request: NextRequest) {
       .limit(7)
     
     // Get the user's role (controls whether they can edit shared settings)
-    const { data: profile } = await supabase
+    const { data: profile, error: roleError } = await supabase
       .from('profiles')
-      .select('role')
+      .select('role, approved')
       .eq('id', user.id)
       .single()
     const role = profile?.role || null
+    const editor = !roleError && await canManageAi(user, profile)
 
     // Get shared, admin-configured extension settings (single row, id=1)
     const { data: settingsRow } = await supabase
@@ -205,7 +207,7 @@ export async function GET(request: NextRequest) {
       // the business context prompt used for AI-drafted replies
       messageSelectors: settingsRow?.message_selectors || [],
       sendboxSelectors: settingsRow?.sendbox_selectors || [],
-      aiReplyPrompt: typeof settingsRow?.ai_reply_prompt === 'string' ? settingsRow.ai_reply_prompt : '',
+      aiReplyPrompt: editor && typeof settingsRow?.ai_reply_prompt === 'string' ? settingsRow.ai_reply_prompt : '',
     }
 
     const isClockedIn = todayShift?.status === 'in_progress' && todayShift?.actual_clock_in
@@ -795,13 +797,13 @@ export async function PUT(request: NextRequest) {
     }
     
     // Only admins may change the shared configuration
-    const { data: profile } = await supabase
+    const { data: profile, error: roleError } = await supabase
       .from('profiles')
-      .select('role')
+      .select('role, approved')
       .eq('id', user.id)
       .single()
     
-    if (profile?.role !== 'admin') {
+    if (roleError || !(await canManageAi(user, profile))) {
       return NextResponse.json({ success: false, error: 'Only admins can change extension settings' }, { status: 403, headers: corsHeaders })
     }
     

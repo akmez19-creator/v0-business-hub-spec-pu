@@ -133,14 +133,6 @@ export async function POST(request: NextRequest) {
       lastOrder: dates.length ? dates[dates.length - 1].slice(0, 10) : null,
     }
 
-    // ---- the editable instruction ------------------------------------------
-    const { data: settings } = await supabase
-      .from('extension_settings')
-      .select('purchaser_prompt')
-      .eq('id', 1)
-      .maybeSingle()
-    const instruction = String(settings?.purchaser_prompt || '').trim()
-
     // ---- optional draft -----------------------------------------------------
     let draft = ''
     let draftError = ''
@@ -180,6 +172,15 @@ export async function POST(request: NextRequest) {
           : ''
 
       try {
+        // Only the admin editor returns the saved instruction. The extension
+        // needs the draft alone and never needs settings for a history lookup.
+        const { data: settings, error } = await supabase
+          .from('extension_settings')
+          .select('purchaser_prompt')
+          .eq('id', 1)
+          .maybeSingle()
+        if (error) throw error
+        const instruction = String(settings?.purchaser_prompt || '').trim()
         const { text } = await generateText({
           model: openai('gpt-4.1'),
           system:
@@ -197,15 +198,17 @@ export async function POST(request: NextRequest) {
             .filter(Boolean)
             .join('\n'),
         })
-        draft = String(text || '').trim()
-      } catch (e) {
-        // A failed draft must not blank out the history the purchaser can see.
-        draftError = e instanceof Error ? e.message : 'Draft failed'
+        const message = String(text || '').trim()
+        if (instruction && message.includes(instruction)) throw new Error('Unexpected instruction in draft')
+        draft = message
+      } catch {
+        // Keep history available and provider details private.
+        draftError = 'Could not create a draft. Please try again.'
       }
     }
 
     return NextResponse.json(
-      { success: true, summary, orders, instruction, draft, draftError },
+      { success: true, summary, orders, draft, draftError },
       { headers: corsHeaders },
     )
   } catch (error) {

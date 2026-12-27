@@ -1,7 +1,6 @@
 import 'server-only'
-import { generateText, Output } from 'ai'
 import { z } from 'zod'
-import { isStandbyWorthy, withStandbyModel } from '@/lib/ai/standby'
+import { structuredResponse } from './openai-response'
 
 const topic=z.enum(['sales','recruitment','staff','health','decisions','repair','outcomes','overview','unknown'])
 export type ChatTopic=z.infer<typeof topic>
@@ -37,23 +36,11 @@ export async function chatTopic(question:string,previous?:ChatTopic|null):Promis
   if (prior) candidates.add(prior)
   if (!candidates.size) return 'unknown'
   const prompt=JSON.stringify({candidates:[...candidates],signals:matches.map(([,label])=>label),prior})
-  const controller=new AbortController()
-  let timer:ReturnType<typeof setTimeout>|undefined
-  const deadline=new Promise<null>(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(null)},5000)})
   try {
-    const task=withStandbyModel(async model=>{
-      if (controller.signal.aborted) throw new Error('Topic check expired')
-      try {
-        const result=await generateText({model,system,prompt,output:Output.object({schema:choice}),
-          maxRetries:0,maxOutputTokens:64,abortSignal:controller.signal})
-        return choice.parse(result.output).topic
-      } catch (error) {
-        if (isStandbyWorthy(error)) throw Object.assign(new Error('Topic check unavailable'),{statusCode:503})
-        throw new Error('Topic unavailable')
-      }
-    })
-    const answer=await Promise.race([task,deadline])
-    return answer && candidates.has(answer.value) ? answer.value : 'unknown'
+    const output=await structuredResponse({kind:'topic',instructions:system,input:prompt,
+      schema:{type:'object',required:['topic'],additionalProperties:false,
+        properties:{topic:{type:'string',enum:[...candidates,'unknown']}}}})
+    const answer=choice.parse(output).topic
+    return candidates.has(answer) ? answer : 'unknown'
   } catch {return 'unknown'}
-  finally {clearTimeout(timer)}
 }

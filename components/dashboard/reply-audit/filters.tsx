@@ -10,12 +10,12 @@ export type ReplyAuditQuery = { days: number; agent: string | null; origin: Repl
 export function auditHref(base: ReplyAuditQuery, patch: Partial<ReplyAuditQuery>): string {
   const q = { ...base, ...patch }
   const params = new URLSearchParams()
+  params.set('view', 'audit')
   if (q.days !== 3) params.set('days', String(q.days))
   if (q.agent) params.set('agent', q.agent)
   if (q.origin) params.set('origin', q.origin)
   if (q.state) params.set('state', q.state)
-  const s = params.toString()
-  return '/dashboard/reply-audit' + (s ? `?${s}` : '')
+  return '/dashboard/mega-ai?' + params.toString()
 }
 
 function Chip({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
