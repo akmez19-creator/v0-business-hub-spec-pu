@@ -322,10 +322,10 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
       (worker ? t.reason!==PRIVATE_REVIEW : t.reason!==null && !oldReasons.has(t.reason))) return null
   if (t.routineQuestion) {
     const {count}=t.routineQuestion
-    if (booked || a.channel!=='whatsapp' || !settings.faq || t.status || t.team ||
+    if (!!booked!==(t.routineQuestion.kind==='bookedContents') || a.channel!=='whatsapp' || !settings.faq || t.status || t.team ||
         turns.some((x,i)=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
           (i<count && (x.received<=c.mode_since || x.status || x.sent_at || x.claimed || x.team || x.reply || x.outbound_id)))) return null
-    const draft=routineQuestionReply(turns,settings,diary)
+    const draft=routineQuestionReply(turns,settings,diary,booked)
     return draft && draft.length<=1500 && !turns.some(x=>x.reply===draft) ? {draft,count,history:turns} : null
   }
   if (t.overlap) return overlapAnswer(a,turns,c,worker)

@@ -295,7 +295,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     const later=replyState==='review' && wantsLaterTime(history,diary,c.settings)
     const aiReview=replyState!=='review' ? undefined : later
       ? privateAnswer(a,history,c,diary) ? 'eligible' : 'channel'
-      : contextualAction(a,history,c,diary) || privateAnswer(a,history,c,diary) || originalAnswer(a,history,c) || channelAction(a,history,c,diary)
+      : contextualAction(a,history,c,diary) || privateAnswer(a,history,c,diary) || originalAnswer(a,history,c,diary) || channelAction(a,history,c,diary)
         ? 'eligible' : reviewStatus(a,history,c)
     if (later && last.privateProof && aiReview==='channel' && !a.owner_id && !last.team && a.stage==='new')
       reason='Later interview time requested. Check the calendar for a suitable open window.'
@@ -343,7 +343,7 @@ async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
     const later=wantsLaterTime(turns,diary,c.settings)
     const followup=!later && !!contextualAction(a,turns,c,diary)
     // The additional response path cannot book a visit or replace consent.
-    const direct=!followup && !!(privateAnswer(a,turns,c,diary) || originalAnswer(a,turns,c))
+    const direct=!followup && !!(privateAnswer(a,turns,c,diary) || originalAnswer(a,turns,c,diary))
     if (later && !direct) return []
     const regular=!followup && !direct && reviewStatus(a,turns,c)==='eligible'
     const channel_review=!followup && !direct && !regular && !!channelAction(a,turns,c,diary)

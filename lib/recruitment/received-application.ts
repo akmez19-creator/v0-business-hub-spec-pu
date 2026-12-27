@@ -1,4 +1,6 @@
 import type {Client} from 'pg'
+import type {Slot} from './contract'
+import {invitation} from './invitations'
 import type {Control, RecordRow, Turn} from './store'
 import type {PrivateEvent} from './private-history'
 import {isStaffForm, staffFormReply} from './staff-form'
@@ -6,10 +8,12 @@ import {attachmentHold, CHANNEL_HELD, CHECKED, FOLLOWUP_HELD, maxWait, PRIVATE_R
 import {possiblePurchase} from './customer-request'
 import {priorStop} from './protected-input'
 import {receiptForm} from './staff-receipts'
+import {verifiedRoutineQuestion} from './routine-question'
+import {payAnswer} from './questions'
 
 type Event=PrivateEvent & {available:boolean, deliveryReceipt:boolean, editTarget:string|null,
-  editedBody:string|null, verifiedDocument:boolean, positiveTarget:string|null,receiptOpening:boolean}
-export type Evidence={events:Pick<Event,"id"|"direction"|"body"|"created_at"|"originalType">[],count:number,kind:'form'|'vehicle'|'hours'|'preference'|'office'|'work'|'area'|'file'|'licence'|'interest'|'photo'|'flexible',receipts:number}
+  editedBody:string|null, verifiedDocument:boolean, positiveTarget:string|null,receiptOpening:boolean,outsideReceipt?:string|null}
+export type Evidence={events:Pick<Event,"id"|"direction"|"body"|"created_at"|"originalType">[],count:number,kind:'form'|'vehicle'|'hours'|'preference'|'office'|'work'|'area'|'file'|'licence'|'interest'|'photo'|'flexible'|'offer'|'partTime'|'vehicleLicence'|'rateInterest',receipts:number}
 const known=new Set([attachmentHold,CHECKED,CHANNEL_HELD,FOLLOWUP_HELD])
 const normal=(s:string)=>s.trim().replace(/\s+/gu,' ')
 const risk=(s:string)=>possiblePurchase(s) || priorStop(s.replace(/[^\p{L}\d]+/gu,' ')) ||
@@ -30,11 +34,23 @@ function staff(e:Event) {
   return e.direction==='out' && e.deliveryReceipt && e.delivered && e.externalProof &&
     e.nativeText && e.plainExchange && !e.quote && !e.quoteSender
 }
+// A quoted staff acknowledgement is valid only when the original webhook
+// identifies this exact applicant answer as the reply target. The provider
+// proof includes the recipient, text, message ID, sender and delivery state.
+function staffReceipt(e:Event,target:string) {
+  return staff(e) || !!target && e.direction==='out' && e.channel==='whatsapp' &&
+    e.externalProof && e.deliveryReceipt && e.delivered && e.intact && !e.failed &&
+    e.outsideReceipt===target && !e.quote
+}
 function formKind(lines:string[]):Evidence['kind']|undefined {
   const input=lines.join('\n')
-  if (input.length>1400 || /[?@#<>]|https?:|\b(?:salary|fuel|rate|pay|call|book|interview|offer|learner|passport|id card|no licence|no license|cannot|invalid|refuse|dont|don't|not|except|unless|maybe|ignore|price)\b/i.test(input)) return
+  // An employment-status field is not a refusal. Exempt only the whole
+  // line, then check the rest of the message, including all later lines.
+  const screened=input.replace(/^(?:currently working but not employed|not employed at the moment)[.!]?[ \t]*\r?$/gim,'')
+  if (input.length>1400 || /[?@#<>]|https?:|\b(?:salary|fuel|rate|pay|call|book|interview|offer|learner|passport|id card|no licence|no license|cannot|invalid|refuse|dont|don't|not|except|unless|maybe|ignore|price)\b/i.test(screened)) return
   const fields=input.split(/\r?\n/).map(normal).filter(Boolean)
-  if (fields.length<6 || fields.length>16 || fields.some(f=>f.length>125)) return
+  if (fields.length<6 || fields.length>16 || fields.some(f=>f.length>125 &&
+      !(f.length<=180 && /^[-• ]*previous delivery experience\s*:/i.test(f)))) return
   const text=normal(input)
   if (!/\b(?:licen[cs]e|car|motorcycle|motorbike|scooter|vehicle)\b/i.test(text) ||
       !/\b(?:part|full)[- ]?time\b|\b(?:availability|available)\b/i.test(text)) return
@@ -86,6 +102,8 @@ function continuation(prompt:string,events:Event[],turns:Turn[]):Evidence['kind'
   if (events.length===2 && latest.originalType==='text' && latest.quote && /^yes+[.!]?$/i.test(texts[1]) &&
       prompt==='Thanks for the details. Do you have a valid driving licence?' &&
       /^i am free (?:almost )?every ?day (?:as )?from (?:[01]?\d|2[0-3])[ :]\d\d[.!]?$/i.test(texts[0])) return 'interest'
+  if (events.length===5 && /^can it be part[ -]?time[?.!]*$/i.test(texts[0]) &&
+      continuation(prompt,events.slice(1),turns.slice(0,-1))==='work') return 'partTime'
   if (events.length===4 && events[2].originalType==='edit' && events[2].editTarget===events[1].id &&
       /Which town or village do you live in\? Do you have a valid driving licence\?$/.test(prompt) &&
       /^i (?:do )?have a valid licen[cs]e[.!]?$/i.test(texts[0]) &&
@@ -101,6 +119,10 @@ export function receivedApplication(turns:Turn[],rows:Event[],sender?:string):Ev
   if (!t || receipts<0 || t.staffReceipts || t.acknowledged ||
       turns.some(x=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
         x.status && x.status!=='sent' || risk(x.body))) return
+  if (!receipts && turns.length>2 && (turns[1].reply===questions.licence ||
+      turns[1].reply===questions.vehicle || turns[1].reply?.endsWith(rateQuestion) ||
+      turns[1].reply===questions.area || turns[1].reply===questions.interest))
+    return clarificationReply(turns,rows,sender)
   // A registered ad followed by a captionless image may only prompt for
   // text. The image is never downloaded, read as a form or used as consent.
   if (turns.length===2 && rows.length===2 && !receipts) {
@@ -120,7 +142,7 @@ export function receivedApplication(turns:Turn[],rows:Event[],sender?:string):Ev
   let p=end-1
   while (p>=0 && rows[p].direction==='in') p--
   const prompt=rows[p], count=end-p-1, prior=turns[count], request=rows[p-1]
-  if (count<1 || count>4 || !prior || !request || !prompt?.body || !staff(prompt) ||
+  if (count<1 || count>5 || !prior || !request || !prompt?.body || !staff(prompt) ||
       !matches(prior,request) || request.body!==prior.body || !request.reviewable ||
       !(request.nativeText || request.receiptOpening) || request.quote || request.quoteSender ||
       !request.original && !request.registered && !request.receiptOpening) return
@@ -151,7 +173,7 @@ export function receivedApplication(turns:Turn[],rows:Event[],sender?:string):Ev
       (!x.sent_at || !x.outbound_id || !x.claimed || x.sent_at>=prior.received))) return
   if (receipts) {
     const last=rows.at(-1)!
-    if (!rows.slice(end).every(staff) || t.team?.id!==last.id || !t.team.delivered ||
+    if (!rows.slice(end).every(e=>staffReceipt(e,t.inbound_id)) || t.team?.id!==last.id || !t.team.delivered ||
         +t.team.at!==+last.created_at || now-+last.created_at<120000) return
   }
   for (const [i,e] of pending.entries()) {
@@ -177,7 +199,51 @@ export function receivedApplication(turns:Turn[],rows:Event[],sender?:string):Ev
   return {events,count,kind,receipts}
 }
 
+const rateQuestion=' I can’t agree to a different rate here. Would you like to continue your application?'
+// A previous clarification was sent on a verified turn. Require the same
+// original proof again. The applicant's next yes can answer that question
+// only, never the booking question on an offer that hasn't yet been sent.
+function clarificationReply(turns:Turn[],rows:Event[],sender?:string):Evidence|undefined {
+  const [t,previous]=turns, reply=rows.at(-2), answer=rows.at(-1)
+  if (!reply || !answer || !staff(reply) || !answer.available || !reply.available ||
+      answer.app!==reply.app || answer.app!==rows[0].app || answer.failed || !answer.intact ||
+      !reply.intact || reply.failed || !plain(t,answer,reply,sender) || !answer.id ||
+      answer.id.startsWith('local-') || t.team || t.claimed || t.status || t.sent_at || t.outbound_id ||
+      t.reply || t.reason && !known.has(t.reason) && t.reason!==PRIVATE_REVIEW ||
+      !/^yes+(?:[ ,]+(?:please|i(?:[’']ve| have| do| would)))? *[.!]*$/i.test(normal(t.body)) ||
+      previous.status!=='sent' || previous.team || !previous.sent_at || !previous.claimed ||
+      previous.reason || previous.outbound_id!==reply.id || previous.reply!==reply.body ||
+      previous.received>=previous.claimed || previous.claimed>reply.created_at || reply.created_at>previous.sent_at ||
+      previous.sent_at>=answer.created_at || +answer.created_at>Date.now() ||
+      +answer.created_at-+previous.sent_at>=86400_000) return
+  // Only the preceding, already claimed turn is reconstructed for proof.
+  // Its actual claim is never cleared or submitted for another send.
+  const checked:Turn={...previous,claimed:null,status:null,sent_at:null,outbound_id:null,reply:null}
+  const before=[checked,...turns.slice(2)]
+  if (reply.body?.endsWith(rateQuestion)) {
+    if (!/^yes+(?:[ ,]+please)? *[.!]*$/i.test(normal(t.body)) ||
+        verifiedRoutineQuestion(before,rows.slice(0,-2),sender)?.kind!=='negotiation' ||
+        new Set(rows.map(e=>e.id)).size!==rows.length) return
+    const events=rows.map(({id,direction,body,created_at,originalType})=>({id,direction,body,created_at,originalType}))
+    return {events,count:1,receipts:0,kind:'rateInterest'}
+  }
+  const proof=receivedApplication(before,rows.slice(0,-2),sender)
+  if (!proof || proof.events.some(e=>e.id===answer.id || e.id===reply.id) ||
+      (proof.kind!=='licence' && proof.kind!=='interest' && proof.kind!=='area' && proof.kind!=='vehicle') ||
+      questions[proof.kind]!==reply.body) return
+  const photo=proof.kind==='licence'
+  if (photo && !/^part[ -]?time(?: to start)?$/i.test(turns[2].body.trim())) return
+  if (proof.kind==='vehicle' && !/^yes+(?:[ ,]+i (?:do|would))?[.!]*$/i.test(normal(t.body))) return
+  if (!photo && proof.kind!=='vehicle' && !/^yes+(?:[ ,]+(?:i would|please))? *[.!]*$/i.test(normal(t.body))) return
+  const events=[...proof.events,...[reply,answer].map(({id,direction,body,created_at,originalType})=>
+    ({id,direction,body,created_at,originalType}))]
+  return {kind:photo?'hours':proof.kind==='vehicle'?'vehicleLicence':'offer',count:1,receipts:0,events}
+}
+
+const preferredAreas='Thanks for your application. We accept full-time applications. Which areas would you prefer for deliveries? You can choose North, Centre, West, South or East. We can’t guarantee a route.'
 const questions={
+  vehicleLicence:'Thanks for confirming your vehicle. Do you have a valid driving licence?',
+  partTime:'Yes, you can apply for part-time delivery work. Which days and times suit you? You can include weekends. We can’t guarantee a particular shift.',
   photo:'Thanks for your message. Could you type your question about rider recruitment here? Please keep ID documents out of chat.',
   flexible:'Thanks for explaining which areas would suit you. You can discuss the fuel arrangements and number of deliveries at the interview. Neither a route nor a shift is guaranteed. Which days could you work?',
   vehicle:'Just to make sure I understood, would you use your own vehicle for deliveries?',
@@ -190,7 +256,7 @@ const questions={
   interest:'Thanks for confirming your licence and availability. Would you like to attend an interview for the delivery role?',
   form:'Thanks for your application. Is your driving licence currently valid?',
 }
-export function originalAnswer(a:RecordRow,turns:Turn[],c:Control,worker=false) {
+export function originalAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
   const t=turns[0], proof=t?.receivedApplication, s=c.settings
   if (!proof || a.stage!=='new' || a.slot_id || !a.contact || a.channel!=='whatsapp' ||
       a.owner_id || a.owner_name || a.details || s.mode!=='automatic' || !s.collect || !s.faq ||
@@ -199,13 +265,27 @@ export function originalAnswer(a:RecordRow,turns:Turn[],c:Control,worker=false) 
       Date.now()-+t.received>=maxWait || turns.slice(0,proof.count).some(x=>x.received<=c.mode_since ||
         x.resolved || x.restricted || x.unsafeHistory || x.status || x.reply || x.sent_at || x.claimed || x.outbound_id)) return null
   let draft:string
-  if (proof.kind==='office') {
+  if (proof.kind==='offer' || proof.kind==='rateInterest') {
+    if (proof.kind==='rateInterest') {
+      const rate=payAnswer(s.rate,'own','en')
+      if (!rate || turns[1].reply!==rate+rateQuestion) return null
+    }
+    const next=diary.filter(w=>w.autoInvite && w.end && !w.paused && Date.parse(w.end)>Date.parse(w.start) &&
+      Date.parse(w.start)>Date.now()+3600000).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0]
+    if (!next || !s.location.trim() || turns[1].received<=c.mode_since ||
+        turns.some(x=>x.reply?.includes('You’re invited to a rider interview on '))) return null
+    draft=invitation(next,s.location,'en')
+  } else if (proof.kind==='office') {
     if (!s.location.trim()) return null
     draft='Our interview location is '+s.location.trim()+'. Which days and times are you available for part-time work?'
   } else if (proof.kind==='form') {
     const input=turns.slice(0,proof.count).reverse().map(x=>x.body)
     const question=staffFormReply({text:input,settings:s})
-    if (!proof.receipts && question?.endsWith('?') && !question.includes('interview')) draft=question
+    const confirmedBefore=turns.slice(proof.count).some(x=>
+      /^yes[,. ]+(?:i )?(?:do )?have a valid driving licen[cs]e[,. ]+full[ -]?time[.!]?$/i.test(normal(x.body)))
+    if (confirmedBefore && proof.receipts && !/\bpart[ -]?time\b/i.test(input.join(' '))) {
+      draft=preferredAreas
+    } else if (!proof.receipts && question?.endsWith('?') && !question.includes('interview')) draft=question
     else if (/\bvalid\b/i.test(input.join(' '))) return null
     else draft=questions.form
   } else draft=questions[proof.kind]
@@ -231,7 +311,7 @@ export async function currentEvidence(db:Pick<Client,'query'>,owner:string,conta
 // A verified, later answer from our own sender supersedes only the exact
 // receipt pair. A different outside answer must remain visible.
 export function answeredReceipt(t:Turn,rows:Event[],i:number) {
-  if (t.status!=='sent' || !t.claimed || !t.sent_at || !t.reply || t.reply!==questions.form) return false
+  if (t.status!=='sent' || !t.claimed || !t.sent_at || !t.reply || (t.reply!==questions.form && t.reply!==preferredAreas)) return false
   const start=rows[i]?.body==='Will get back to you' ? i-1 : i
   const first=rows[start], last=rows[start+1]?.body==='Will get back to you'?start+1:start
   if (!first || first.app!==rows[i].app || start<0) return false
@@ -240,5 +320,5 @@ export function answeredReceipt(t:Turn,rows:Event[],i:number) {
     answer.delivered && !answer.failed && answer.externalProof && answer.plainExchange && answer.body===t.reply &&
     t.claimed<=answer.created_at && t.sent_at>=answer.created_at && t.claimed>rows[last].created_at &&
     receiptCount(rows.slice(start,last+1))===last-start+1 && rows.slice(start,last+1).every(e=>
-      e.app===first.app && staff(e) && e.created_at>t.received)
+      e.app===first.app && staffReceipt(e,t.inbound_id) && e.created_at>t.received)
 }

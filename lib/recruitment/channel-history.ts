@@ -840,10 +840,10 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       const why=verifyStaffReceipts(turns,events.rows.slice(start,i+1),senders.get(app))
       if (why && turns.length===2 && turns[0].team && events.rows[start+4]===m) turns[0].staffCheck=why
     }
-    if (m.direction==='in' && m.channel==='whatsapp' && m.available && events.rows[i+1]?.app!==app) {
+    if (m.direction==='in' && m.channel==='whatsapp' && m.unowned && events.rows[i+1]?.app!==app) {
       const turns=histories.get(app)!
       if (turns[0] && !turns[0].status && !turns[0].team && !turns[0].correctedAnswer) {
-        const proof=verifiedRoutineQuestion(turns,events.rows.slice(start,i+1),senders.get(app))
+        const proof=verifiedRoutineQuestion(turns,events.rows.slice(start,i+1),senders.get(app),!m.available)
         if (proof) turns[0].routineQuestion=proof
       }
     }

@@ -235,10 +235,11 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   if (automatic && t?.reason===PRIVATE_REVIEW) {
     if (t.inbound_id!==request.inbound || request.channel || request.background || request.interpretation ||
         request.followup || request.review) return null
-    const action=privateAnswer(a,turns,c,await slots(db),true)
+    const windows=await slots(db)
+    const action=privateAnswer(a,turns,c,windows,true)
     const proof=t.privateProof==='file' && t.body==='[Attachment]'?'attachment':'plain'
     if (!action) {
-      const alternative=originalAnswer(a,turns,c,true)
+      const alternative=originalAnswer(a,turns,c,windows,true)
       if (!alternative || !await currentEvidence(db,ownerOf(a),a.contact!,alternative.proof)) return null
       const superseded=turns.slice(1,alternative.proof.count).filter(x=>x.reason===attachmentHold).map(x=>x.inbound_id)
       return {actor:null,applicant:a,inbound:t.inbound_id,text:alternative.draft,booking:null,personalLimit:PERSONAL_BASE,superseded}
