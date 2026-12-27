@@ -153,11 +153,37 @@ export function staffFormReply({text:input,settings,window,diary}:{text:string|s
       facts:{vehicle:null,home:null,licence:null,availability:null}})
   }
   const facts = staffFormFacts(text)
-  if (!facts) return null
+  if (!facts) return parts.length===1 && settings.mode==='automatic' ? clarifyReturnedForm(text) : null
   const language = interviewLanguage(text,'')
   const next = intakeQuestions(facts,language)[0]
   if (next) return ({en:'Thanks for the details.',fr:'Merci pour ces précisions.',mfe:'Mersi pou sa bann detay-la.'})[language]+' '+next
   return applicationReceipt(facts.availability === 'part',language,window,settings.location)
+}
+
+// A copied questionnaire can mention part-time work twice, once in
+// previous experience and once in availability. Only ask a clarification.
+// No details from this path are stored or used as evidence of consent.
+function clarifyReturnedForm(text:string) {
+  const rows=text.trim().split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+  if (!/^please find my details:$/i.test(rows.shift()??'')) return null
+  if (/^thank you[!.]?$/i.test(rows.at(-1)??'')) rows.pop()
+  if (rows.length!==11 || text.length>1100 || /[?@#]/.test(text) || needsReview.test(words(rows.join(' ')))) return null
+  const expected=['full name','age','residential area','contact number','driving licence','own vehicle',
+    'type of vehicle','previous delivery experience','currently employed','availability','earliest starting date']
+  const values=rows.map((row,i)=>{
+    const match=labelledField.exec(row)
+    if (!match || match.index!==0 || words(match[1])!==expected[i]) return ''
+    return row.slice(match[0].length).trim()
+  })
+  if (!/^[\p{L} .’'-]{2,60}$/u.test(values[0]) || !/^\d{1,2}$/.test(values[1]) ||
+      !/^[\p{L} .’'-]+(?:, *[\p{L} .’'-]+){1,2}$/u.test(values[2]) ||
+      /\b(?:or|ou|and|work)\b/i.test(values[2]) || !/^(?:\+?230)?5\d{7}$/.test(values[3].replace(/ /g,'')) ||
+      !/^(?:car|motorcycle|both)$/i.test(values[4]) || !/^yes$/i.test(values[5]) ||
+      !values[6].split(/\s*\/\s*/).every(v=>/^(?:car|van|vanette|motorcycle|motorbike)$/i.test(v)) ||
+      !/^(?:about )?\d{1,2} years? (?:part|full)[ -]time del[ui]very(?: with an online company)?$/i.test(values[7]) ||
+      !/^(?:yes|no)$/i.test(values[8]) || !/^(?:full|part)[ -]time$/i.test(values[9]) ||
+      !/^\d{1,2} [a-z]{3,9} \d{4}(?:\s*\(as soon as possible\))?$/i.test(values[10])) return null
+  return 'Thanks for completing the form. Which town or village do you live in, and is your driving licence currently valid? No need to resend your full address or documents.'
 }
 
 // Only after the application-list guard and only to continue an intake.

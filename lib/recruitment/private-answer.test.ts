@@ -500,3 +500,24 @@ it('continues a verified split application without asking again for the same wor
   expect(answer(history.map((x,i)=>i===3 ? {...x,body:'No licence'}:x))).not.toEqual(answer(history))
   expect(answer(history.map((x,i)=>i===5 ? {...x,body:'stop'}:x))).toBeUndefined()
 })
+
+it('only uses a separately rechecked invitation after a request for a contact number',()=>{
+  const contact='You can reach our recruitment team right here in this chat. I don’t have a verified phone number to share. I’ve noted your request for the team.'
+  const h=exchange(contact,'Can I come earlier like 8am')
+  h[1].body='Give me a contact number'
+  h.push(sent(840,'Yes I have a driving licence',offer))
+  expect(answer(h)).toBeUndefined()
+  h[0].contactAfterOffer=true
+  expect(answer(h)).toContain('10:00–12:00')
+  h[2].reply='A different question'
+  expect(answer(h)).toBeUndefined()
+})
+it('quotes the calendar on a relative-day request without interpreting it as acceptance',()=>{
+  const previous='The interview calendar shows Tuesday, 29 December 2026, 10:00–12:00 (Mauritius time). I can’t arrange a different time here.'
+  const h=exchange(previous,'Ok for tomorrow around 10r30')
+  expect(answer(h)).toMatch(/No visit has been booked.*2099/)
+  expect(answer(h)).not.toMatch(/2026|Reply YES/)
+  for(const body of ['Ok for tomorrow around 10r30 but cancel','My order tomorrow around 10r30','Tomorrow','OK for tomorrow around 25:30']) {
+    expect(answer(exchange(previous,body))).toBeUndefined()
+  }
+})

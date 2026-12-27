@@ -16,8 +16,27 @@ export const captureSql=`coalesce(m.direction='out' and m.body='Lead information
   and coalesce(to_jsonb(m)->'attachments','null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb)
   and coalesce(m.raw#>'{message,attachments}','null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb),false)`
 
+// Native ad referrals are deliberately excluded from plainExchange. Accept only
+// the first inbound text, scoped to this one non-booking response. The channel
+// query checks the registered ad independently. Both run again at reservation.
+const referral="coalesce(m.raw->'referral',m.raw#>'{message,referral}')"
+export const captureReferralSql=`case when m.direction='in' and jsonb_typeof(m.raw)='object'
+  and jsonb_typeof(m.raw->'message')='object' and jsonb_typeof(${referral})='object'
+  then coalesce(to_jsonb(m)->'is_echo'='false'::jsonb and to_jsonb(m)->>'app_id' is null
+  and m.raw->'sender'=jsonb_build_object('id',m.psid) and m.raw->'recipient'=jsonb_build_object('id',m.page_id)
+  and m.raw->'timestamp'=to_jsonb(extract(epoch from m.created_at)*1000)
+  and m.created_at=date_trunc('milliseconds',m.created_at)
+  and (m.raw-array['sender','recipient','timestamp','message','referral'])='{}'::jsonb
+  and ((m.raw->'message')-'referral'::text)=jsonb_build_object('mid',m.mid,'text',m.body)
+  and (not (m.raw ? 'referral') or not ((m.raw->'message') ? 'referral')
+    or m.raw->'referral'=m.raw#>'{message,referral}')
+  and jsonb_typeof(${referral}->'ad_id')='string' and ${referral}->>'ad_id' ~ '^[0-9]+$'
+  and (not (${referral} ? 'source') or ${referral}->>'source'='ADS')
+  and (not (${referral} ? 'type') or ${referral}->>'type'='OPEN_THREAD')
+  and (${referral}-array['ad_id','source','type'])='{}'::jsonb,false) else false end`
+
 type Event={id:string,app:string,channel:string,available:boolean,created_at:Date,direction:string,
-  capture:boolean,body:string|null,intact:boolean,failed:boolean,plainExchange:boolean,
+  capture:boolean,captureReferral:boolean,body:string|null,intact:boolean,failed:boolean,plainExchange:boolean,
   original:boolean,registered:boolean,reviewable:boolean,quote:string|null,adId:string|null}
 export type NoticeOpening={draft:string,notices:string[]}
 
@@ -35,8 +54,10 @@ export async function verifyNoticeOpening(db:Pick<Client,'query'>,turns:Turn[],e
       (i>=n && !e.capture))) return
   for (const [i,t] of turns.entries()) {
     const e=events[n-1-i]
-    if (e.direction!=='in' || !e.intact || !e.reviewable || !e.plainExchange || e.quote ||
-        (!e.registered && (!e.original || e.adId)) || e.id!==t.inbound_id || e.body!==t.body ||
+    const native=e===first && e.captureReferral && e.registered && !!e.adId
+    const plain=e.plainExchange && e.original && !e.adId
+    if (e.direction!=='in' || !e.intact || !e.reviewable || (!native && !plain) || e.quote ||
+        e.id!==t.inbound_id || e.body!==t.body ||
         +e.created_at!==+t.received || t.status || t.reply || t.sent_at || t.outbound_id || t.claimed ||
         t.restricted || t.resolved || t.unsafeHistory || t.acknowledged ||
         (i>0 && t.team) || (t.reason && (i!==0 || t.reason!==PRIVATE_REVIEW)) ||
@@ -51,7 +72,7 @@ export async function verifyNoticeOpening(db:Pick<Client,'query'>,turns:Turn[],e
     from recruitment.applicants a cross join recruitment.control c join public.inbox_ad_clicks k on k.channel='messenger'
     where a.id=$1 and c.singleton and a.channel='messenger' and k.page_id=$2 and k.customer_id=a.contact
       and k.clicked_at between $3::timestamptz-interval '10 minutes' and $4::timestamptz+interval '1 minute' limit 2`,
-    [first.app,page,first.created_at,turns[0].received])
+    [first.app,page,first.created_at,events[events.length-1].created_at])
   const ads=new Set([...events.slice(0,n).map(e=>e.adId).filter(Boolean),...rows.map(r=>r.ad)])
   if (ads.size!==1 || rows.some(r=>!r.job) || (!first.registered && !rows.length)) return
   return {notices:events.slice(n).map(e=>e.id),draft:company

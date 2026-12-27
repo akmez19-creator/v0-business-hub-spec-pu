@@ -254,3 +254,30 @@ it('recognises a combined attendance courtesy but never an extra question',()=>{
   expect(verifiedClosing(a,thread(hours,'Yes . Thanks anyway'),[slot],settings)).toBe(true)
   expect(verifiedClosing(a,thread(hours,'Yes . Thanks anyway. Can I come?'),[slot],settings)).toBe(false)
 })
+
+it('can finish a courtesy after a verified area reply with an earlier delivered questionnaire',()=>{
+  const turns=afterRegion('Yes')
+  turns[0].privateProof='text'
+  turns.push({...turns[0],inbound_id:'form-source',body:'I have a car',received:ago(230),recentExchange:false,
+    team:{id:'known-form',at:ago(200),delivered:true,form:true}})
+  const check=()=>verifiedClosing(booked,turns,[slot],settings)
+  expect(check()).toBe(true)
+  turns[0].privateProof=undefined
+  expect(check()).toBe(false)
+  turns[0].privateProof='text'
+  turns[3].team!.form=false
+  expect(check()).toBe(false)
+  turns[3].team!.form=true
+  turns[3].team!.at=ago(3)
+  expect(check()).toBe(false)
+})
+it('respects an explicit decision to recontact after getting the certificate',()=>{
+  const text='Let me get my morality and i will recontact you'
+  const turns=thread('Thanks for letting us know. The interview invitation asks you to bring your Certificate of Character. Our recruitment team needs to confirm what to do if it’s still pending. Please don’t send documents here.',text)
+  const check=()=>verifiedClosing(a,turns,[slot],settings)
+  expect(check()).toBe(false)
+  turns[0].privateProof='text'
+  expect(check()).toBe(true)
+  turns[0].body=text+' can I come first?'
+  expect(check()).toBe(false)
+})

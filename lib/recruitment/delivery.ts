@@ -9,7 +9,7 @@ import { privateAnswer } from './private-answer'
 import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, attachmentHold, CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
 import { channelAction } from './channel-action'
 import { channelCheck, channelReply, type ChannelVerdict } from './channel-reader'
-import { contextualAction } from './context-reply'
+import { contextualAction, weekdayAcceptance } from './context-reply'
 import { followupCheck, followupReply, type FollowupVerdict } from './followup-reader'
 import { backgroundCheck, backgroundReply, type BackgroundVerdict } from './background-reader'
 import { withWorkRegionPrompt } from './work-regions'
@@ -299,15 +299,18 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     ? await firstAdGreeting(db,a,turns,c.settings.adIds) : null
   if (automatic && !greeting && turns.length===1 && isRecruitmentApplyPrompt(t.body)) return null
   const p=plan(a,turns,c.settings,diary,greeting ?? interpretation?.reading,c)
-  const {pending,previous}=conversation(turns)
+  const weekdayPair=action?.kind==='accept' && action.weekday && t.weekdayPair
+  const {pending,previous}=weekdayPair ? {pending:[turns[1],t],previous:turns[2]} : conversation(turns)
   if (automatic && pending.some(x=>possiblePurchase(x.body))) return null
   const pair=automatic && yesAfterOk(pending,previous,c.mode_since)
+  const dated=action?.kind==='accept' && action.weekday && (weekdayPair || pending.length===1)
+    ? weekdayAcceptance(turns,diary,c.settings.location) : null
   const booking=automatic && p.open && !t.reason && !t.verifiedIntakeQuote && !a.slot_id && a.stage==='new' &&
     c.settings.intake==='open' && c.settings.collect && previous?.reply && !previous.team &&
     pending.length<=3 && (pending.length===1 || !pending.some(x=>isCertificateAcceptance(x.body))) &&
-    (pair || pending.every(x=>acceptedWindow(x.body,previous.reply,diary,c.settings.location))) &&
+    (dated || pair || pending.every(x=>acceptedWindow(x.body,previous.reply,diary,c.settings.location))) &&
     !previous.resolved && !turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))
-      ? acceptedWindow(t.body,previous.reply,diary,c.settings.location) : null
+      ? dated ?? acceptedWindow(t.body,previous.reply,diary,c.settings.location) : null
   let reviewed:string|null=null
   if (automatic && (action || request.followup)) {
     // The model cannot return or override an appointment. The original
@@ -355,7 +358,8 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   }
   const visitHandoff = 'verifyVisitOrigin' in p && p.verifyVisitOrigin === true
   if (automatic && visitHandoff && pending.some(turn => turn.received <= c.mode_since)) return null
-  if (automatic && (!await sameExchange(db,a,turns,visitHandoff || !!request.review || pair && !!booking,'checkPrior' in p ? p.checkPrior : 0) || (expected && expected!==text))) return null
+  if (automatic && (!await sameExchange(db,a,turns,visitHandoff || !!request.review || pair && !!booking,
+      dated ? 1 : 'checkPrior' in p ? p.checkPrior : 0,undefined,weekdayPair ? 2 : 0) || (expected && expected!==text))) return null
   if (automatic && isDirectRiderPayQuestion(t.body)) {
     const target={owner:ownerOf(a),contact:a.contact,id:t.inbound_id,body:t.body,created_at:t.received}
     if (a.channel!=='whatsapp' || !(await verifiedRiderPayQuestions(db,[target],'reserve')).has(t.inbound_id)) return null

@@ -92,6 +92,32 @@ function answerQuestion(a:RecordRow,turns:Turn[],c:Control,diary:Slot[]) {
   return null
 }
 
+// A weekday can disambiguate the reply to our second invitation, but it
+// must never pick a new slot. Check both tracked sends, the applicant's
+// full answer and the current diary again under the sender lock.
+export function weekdayAcceptance(history:Turn[],diary:Slot[],place:string) {
+  const latest=history[0]
+  const [last,repeat,first]=latest.weekdayPair ? history.slice(1) : history
+  const match=/^(yes,? i can attend) on (monday|tuesday|wednesday|thursday|friday|saturday|sunday)[.!]?$/i.exec(last?.body.trim())
+  if (!match || !(latest.weekdayPair || latest.recentExchange) || !['registered','direct'].includes(latest.reviewProof??'') ||
+      (latest.weekdayPair && !/^yes$/i.test(latest.body.trim())) ||
+      !repeat?.reply || !first?.reply || !/^yes i can[.!]?$/i.test(repeat.body.trim()) ||
+      [first,repeat].some(t=>t.team || t.status!=='sent' || !t.outbound_id || !t.sent_at || !t.claimed ||
+        t.reason || t.claimed<=t.received || t.sent_at<t.claimed) ||
+      !first.sent_at || !repeat.sent_at || first.sent_at>=repeat.received || repeat.sent_at>=last.received ||
+      +last.received-+first.sent_at>=7*86400000) return null
+  const weekday=new Intl.DateTimeFormat('en-GB',{timeZone:'Indian/Mauritius',weekday:'long'})
+  const candidates=diary.filter(s=>s.autoInvite && !s.paused && s.end && Date.parse(s.end)>Date.now() &&
+    Date.parse(s.start)<Date.parse(s.end) && weekday.format(new Date(s.start)).toLowerCase()===match[2].toLowerCase())
+  if (candidates.length!==1 || Date.parse(candidates[0].start)<=Date.now()) return null
+  const suffix='\n\n'+invitation(candidates[0],place,'en')
+  if (first.reply!=='Thanks for completing the rider application.'+suffix ||
+      repeat.reply!=='Just to make sure I have the right date, please reply YES on its own to the invitation below. Nothing has been booked yet.'+suffix) return null
+  // Only after proving the day do we pass the explicit assent to the
+  // original consent checker. Never manufacture a yes or call a model.
+  return acceptedWindow(latest.weekdayPair ? latest.body : match[1],repeat.reply,candidates,place)
+}
+
 // Re-enter only when a *new supported action* exists. A previous check is
 // not proof of an unchanged channel. Rebuild that proof at every stage.
 export function contextualAction(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
@@ -100,6 +126,9 @@ export function contextualAction(a:RecordRow,turns:Turn[],c:Control,diary:Slot[]
       (t.storedReason && t.storedReason!==t.reason) || t.verifiedIntakeQuote || t.verifiedLicenceQuote ||
       verifiedClosing(a,turns,diary,c.settings)) return null
   const history=[{...t,reason:null},...turns.slice(1)]
+  if (t.weekdayPair && a.stage==='new' && !a.slot_id && reviewStatus(a,history,c,false,'weekday')==='eligible' &&
+      weekdayAcceptance(history,diary,c.settings.location))
+    return {kind:'accept' as const,history,weekday:true as const}
   const intake=reviewStatus(a,history,c)==='eligible'
   const exchange=t.recentExchange && reviewStatus(a,history,c,false,'exchange')==='eligible'
   if (!intake && !exchange) return null
@@ -116,6 +145,9 @@ export function contextualAction(a:RecordRow,turns:Turn[],c:Control,diary:Slot[]
       /^(?:working hours|hours working|what are the working hours)(?: please| pls| plz)?[?.!]*$/i.test(t.body.trim()))
     return {kind:'answer' as const,history,draft:'I don’t have confirmed working hours for riders yet. Are you looking for full-time or part-time work?'}
   if (previous?.reply && !previous.team) {
+    if (intake && exchange && pending.length===1 && a.stage==='new' && !a.slot_id &&
+        weekdayAcceptance(history,diary,c.settings.location))
+      return {kind:'accept' as const,history,weekday:true as const}
     const answer=t.body.trim()
     const certificate=isCertificateAcceptance(answer) && (intake || exchange) &&
       !t.team && !t.verifiedIntakeQuote && !t.verifiedLicenceQuote && !t.restricted && !previous.reason &&
