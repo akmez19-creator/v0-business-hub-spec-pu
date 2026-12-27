@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { withRecruitmentOwnership } from '@/lib/recruitment/lead-ownership'
 import { createClient } from '@/lib/supabase/server'
 import { getInboxPages } from '@/lib/facebook/messages'
 import { isRateLimit, rateLimitResponse } from '@/lib/facebook/rate-limit-response'
@@ -61,12 +62,14 @@ export async function GET(request: Request) {
       doneSyncError = 'Business Suite Done status could not be refreshed.'
     }
 
-    const conversations = await listCachedConversations({
+    const listed = await listCachedConversations({
       pageId: requested === 'all' ? undefined : requested,
       limit: 200,
     })
 
-    const stats = await cachedPageStats()
+    const [stats, conversations] = await Promise.all([
+      cachedPageStats(), withRecruitmentOwnership('messenger', listed),
+    ])
 
     // Page list for the rail, taken from the cache. Calling Graph here would
     // reintroduce a live request on every single load.

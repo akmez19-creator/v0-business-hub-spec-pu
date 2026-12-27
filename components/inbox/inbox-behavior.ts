@@ -23,7 +23,12 @@ export function needsCall(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' |
   return age >= CALL_AFTER_MS && age <= CALL_WINDOW_MS && callStillOpen(row.call, now)
 }
 
-type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark'>
+type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment'>
+
+/** Keep full history and deliberate team flags accessible outside the sales queues. */
+export function includesRecruitment(view: QueueView): boolean {
+  return view === 'all' || view === 'starred'
+}
 
 /**
  * The exchange is over for now: Done in Business Suite, an agent marked it
@@ -41,7 +46,7 @@ export const NEEDS_REPLY_WINDOW_MS = 24 * 60 * 60 * 1000
  * not marked Done in Business Suite, not answered from the phone.
  */
 export function isWaitingOnUs(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
-  return (row.stage === 'awaiting' || row.stage === 'new') && !isClosed(row) && !row.answeredByPhone
+  return !row.recruitment && (row.stage === 'awaiting' || row.stage === 'new') && !isClosed(row) && !row.answeredByPhone
 }
 
 /**
@@ -50,7 +55,7 @@ export function isWaitingOnUs(row: Pick<UnifiedThread, 'stage' | 'answeredByPhon
  * on purpose and dormant ones are too old to chase.
  */
 export function isAwaitingCustomer(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Partial<Pick<UnifiedThread, 'channel'>> & Outcome): boolean {
-  if (isClosed(row) || row.stage === 'dormant') return false
+  if (row.recruitment || isClosed(row) || row.stage === 'dormant') return false
   // A comment we answered is finished, not a chat waiting on a reply. The public
   // thread ends at our answer and anything further happens in Messenger, as its
   // own thread - so chasing the commenter here would chase nobody.
@@ -119,6 +124,7 @@ export function newestConversations<T extends Pick<UnifiedThread, 'key' | 'updat
   }
   const keep = (row: T) => {
     if (view === 'all') return true
+    if (row.recruitment) return false
     // Unread follows the same 24h window as needs-reply. History recovery back-fills months of
     // messages nobody ever read, and an unread pile that deep is not a list an agent can work.
     // "Needs reply - any age" stays unwindowed as the way back to the older ones.

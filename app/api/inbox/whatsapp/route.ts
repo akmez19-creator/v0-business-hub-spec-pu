@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { withRecruitmentOwnership } from '@/lib/recruitment/lead-ownership'
 import { requireWhatsAppInboxUser, validateWhatsAppScope, WhatsAppScopeError } from '@/lib/whatsapp/number-scope'
 import { getCapabilities } from '@/lib/facebook/capabilities'
 import { listContacts, listContactsForScopes, listMessages, listSilentContacts, listWaitingContacts, markRead, sendMedia, sendText, whatsappToken, type OutboundWaMedia } from '@/lib/whatsapp/store'
@@ -118,11 +119,12 @@ export async function GET(request: Request) {
     // Contacts live in Postgres, so the 30s poll costs no Graph quota.
     // Search runs in the database so it can reach past the newest page.
     const q = params.get('q') ?? undefined
-    const contacts = await withMissedContacts(
+    const listed = await withMissedContacts(
       await listContacts(100, q, phoneNumberId ?? undefined),
       q,
       phoneNumberId,
     )
+    const contacts = await withRecruitmentOwnership('whatsapp', listed)
 
     // Number/scope discovery costs ~6 Graph calls (businesses, owned + client
     // WABAs, phone_numbers and subscribed_apps per WABA, debug_token) and the

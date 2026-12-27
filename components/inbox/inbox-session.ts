@@ -66,6 +66,19 @@ export function newLeadSession(): LeadSession {
   }
 }
 
+/** A queue refresh can route an open thread to Recruitment during a sales
+ * draft. Invalidate that request and any untouched suggestion. Keep staff
+ * edits, attachments, and order work intact if they reopen it through All. */
+export function stopSalesAssist(state: LeadSession): LeadSession {
+  if (!state.assistRequest && state.draftOrigin !== 'ai') return state
+  return {
+    ...state,
+    ...(state.draftOrigin === 'ai' ? { draft: '', draftOrigin: 'manual' as const } : {}),
+    assistRequest: 0, assisted: false, assisting: false, assistError: null,
+    assistNotice: null, assistSpecGap: null, aiDraft: null, unmatched: null,
+  }
+}
+
 /** Graph may later replace a synthetic conversation ID; the customer remains the same. */
 export function stableThreadKey(thread: Pick<UnifiedThread, 'key' | 'channel' | 'pageId' | 'recipientId' | 'phoneNumberId'>): string {
   if (thread.channel === 'whatsapp') return whatsappConversationKey({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId })

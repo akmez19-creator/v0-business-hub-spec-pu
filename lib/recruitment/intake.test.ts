@@ -29,6 +29,16 @@ describe('rider application intake', () => {
       .toEqual({ vehicle: 'own', home: 'Le Hochet', licence: 'valid', availability: 'part' })
   })
   it.each([
+    ['Bon accueil, flacq', { home: 'Bon Accueil' }],
+    ['Trou deau douce flacq', { home: "Trou D'Eau Douce" }],
+    ['Trou d’Eau Douce, Flacq', { home: "Trou D'Eau Douce" }],
+    ['Souillac, south.', { home: 'Souillac' }],
+    ["Yes i do I'm from l'escalier", { vehicle: 'own', home: "L'Escalier" }],
+    ['Yes. Private car', { vehicle: 'own' }],
+    ['Yes own car, vacoas', { vehicle: 'own', home: 'Vacoas' }],
+    ['No vehicle. Chemin Grenier.', { vehicle: 'none', home: 'Chemin Grenier' }],
+    ['Yes i have my own motocycle', { vehicle: 'own' }],
+    ['Port louis.. Yes.', { vehicle: 'own', home: 'Port Louis' }],
     ['Yes own private car Lives at st julien dhotman', { vehicle: 'own', home: "Saint Julien d'Hotman" }],
     ['yes ihave a valid license.. im from chemin grenier', { licence: 'valid', home: 'Chemin Grenier' }],
     ['Have my own car', { vehicle: 'own' }],
@@ -44,6 +54,22 @@ describe('rider application intake', () => {
     ['I do not have my own car', { vehicle: 'none' }],
   ] as const)('extracts only stated answers from %s', (text, expected) => {
     expect(facts(text)).toEqual({ ...noFacts, ...expected })
+  })
+  it('limits short paired answers to the matching prompt and rejects uncertain places', () => {
+    for (const text of ['Port Louis yes', 'Yes. Private car', 'Yes own car, Vacoas']) {
+      expect(intakeFacts([next, applicant(text)])).toEqual(noFacts)
+      expect(intakeFacts([team('Can you attend?'), applicant(text)])).toEqual(noFacts)
+    }
+    for (const text of ['Port Louis or Vacoas yes', 'Bon Accueil, south', 'Yes private car insurance', 'Yes own car rental', 'Curepipe flacq', 'South'])
+      expect(facts(text)).toEqual(noFacts)
+  })
+  it('accepts validity only in answer to a driving licence question', () => {
+    expect(intakeFacts([next, applicant('Yes, it is valid'), applicant('Part time')]))
+      .toEqual({ ...noFacts, licence: 'valid', availability: 'part' })
+    expect(intakeFacts([team('Do you have a valid driving licence?'), applicant('Yes, it’s valid.')]).licence).toBe('valid')
+    expect(facts('Yes, it is valid')).toEqual(noFacts)
+    expect(intakeFacts([next, applicant('Yes, it is valid?')])).toEqual(noFacts)
+    expect(intakeFacts([next, applicant('Yes, it is valid but expires soon')])).toEqual(noFacts)
   })
   it.each([
     'Hi Are you looking for drivers? I’ve my own vehicle',

@@ -19,7 +19,7 @@ export function isRecruitmentAdName(text?: string | null) {
  * the source of this specific message before using it for recruitment. */
 export function recruitmentGreetingLanguage(text: string): 'en' | 'fr' | null {
   const message = words(text)
-  if (/^(?:(?:hello|hi) )?(?:can i get more info(?:rmation)? on this|i (?:m|am) interested)$/.test(message)) return 'en'
+  if (/^(?:(?:hello|hi) )?(?:can i get more info(?:rmation)? (?:on )?this|i (?:m|am) interested)$/.test(message)) return 'en'
   if (/^(?:bonjour )?puis je en savoir plus a ce sujet$/.test(message)) return 'fr'
   return null
 }
@@ -60,7 +60,8 @@ function deliveryApplication(s: string) {
 function employment(s: string) {
   // Product instructions and service requests often include “emploi” or “entretien”.
   const topic = s.replace(/\b(?:mode d emploi|pret a l emploi|(?:l|un) entretien (?:de|du|des|pour))\b/g, ' ')
-  return EMPLOYMENT.test(topic) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplication(s) ||
+  return /^(?:(?:full|part) ?time (?:delivery )?(?:driver|rider|livreur)|(?:is it )?(?:full ?time or part ?time|part ?time or full ?time)(?: please| plz| pls)?)$/.test(s) ||
+    EMPLOYMENT.test(topic) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplication(s) ||
     /\bjobs?\b/.test(s.replace(/\b(?:good|nice|great|excellent|my|your|does the|do the|did the) job\b/g, '')) ||
     /^(?:travay|travail|entretien|how (?:can|do) i apply|can i apply|i want to apply)$/.test(s)
 }
@@ -187,8 +188,11 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
     ...(input.lastReply?[{role:'team' as const,text:input.lastReply}]:[]),
     ...text.split('\n').map(text=>({role:'applicant' as const,text})),
   ])
+  const noVehicleAnswer = !!input.lastReply && /own vehicle|propre véhicule|prop veyikil/i.test(input.lastReply) &&
+    (/^(?:no|no (?:vehicle|car|bike))$/.test(s) || !!latest.home) && latest.vehicle==='none' &&
+    !/\b(?:not|but|cancel|order|interested|work|withdraw)\b/.test(s)
   const detailed = !!input.lastReply && !askedFullTime(input.lastReply) && !text.includes('?') &&
-    !PAY.test(s) && !INTERVIEW.test(s) && !UNCLEAR.test(s) &&
+    !PAY.test(s) && !INTERVIEW.test(s) && (!UNCLEAR.test(s) || noVehicleAnswer) &&
     !!(latest.vehicle || latest.home || latest.licence==='valid' || latest.availability)
   const intakeAnswer = collecting && !PAY.test(s) && !INTERVIEW.test(s) && !text.includes('?') &&
     (history.some(h=>employment(words(h))) || !!input.lastReply) && (detailed ||
@@ -204,7 +208,7 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   const local = (en: string, fr: string, kr: string) => language === 'French' ? fr : language === 'Mauritian Kreol' ? kr : en
   const lang:Lang = language==='French'?'fr':language==='Mauritian Kreol'?'mfe':'en'
   const reply = (draft: string): Reply => ({ draft, reason: null, automatic: settings.mode === 'automatic' })
-  const initial = ENQUIRY.test(s) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplicant || reading?.intent==='interest' ||
+  const initial = ENQUIRY.test(s) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplicant || /^(?:part|full) ?time (?:delivery )?(?:driver|rider|livreur)$/.test(s) || reading?.intent==='interest' ||
     /^(?:(?:hi|hello|bonjour|bonzur) )?(?:i am |i m |mo |je suis )?(?:interested|interess?e?e?)(?: in (?:this|the post))?$/.test(s)
   if (INTERVIEW.test(s)) {
     // An offered time is never proof of acceptance or a reservation.

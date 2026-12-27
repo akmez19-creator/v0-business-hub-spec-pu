@@ -3,6 +3,9 @@ import type { Client } from 'pg'
 import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
 import { ownerOf } from './ingest'
+import { WAITING, maxWait, waitForCapacity } from './pending'
+import { isStaffForm } from './staff-form'
+import { verifiedAdTextSql } from './ad-text'
 import { recruitmentGreetingLanguage } from './routing'
 import { applicantFacts, conversation, dialogueMessages } from './conversation'
 import { jobQuestion } from './questions'
@@ -18,14 +21,16 @@ type Claim = { actor:Actor|null, applicant:RecordRow, inbound:string, text:strin
 // The template alone says nothing about the job. Require a first, plain
 // message from a source the admin registered, scoped to this business and sender.
 async function firstAdGreeting(db: Client, a: RecordRow, turns: Turn[], adIds: string[]): Promise<Reading | null> {
-  const t = turns[0]
-  if (!adIds.length || turns.length !== 1 || !t || t.reason || t.resolved || t.restricted || t.status ||
+  const t = turns.at(-1)
+  if (!adIds.length || !t || turns.length>3 || turns.some(x=>x.reason || x.resolved || x.restricted || x.status || x.team) ||
+      turns[0].received.getTime()-t.received.getTime()>60000 ||
       a.stage !== 'new' || a.owner_id || a.slot_id || !a.contact || a.channel === 'manual') return null
   const language = recruitmentGreetingLanguage(t.body)
-  if (!language) return null
+  if (!language || turns.slice(0,-1).some(x=>!recruitmentGreetingLanguage(x.body) &&
+      !/^(?:more info|am interested|i(?: am|'m) interested (?:for|in) (?:drivers?|riders?)(?: and riders?)?(?: please| plz)?|bonjour ou ena plus details)[?! .]*$/i.test(x.body.trim()))) return null
   const result = await db.query(a.channel === 'whatsapp'
-    ? `select 1 from public.whatsapp_messages where phone_number_id=$1 and wa_id=$2 and id=$3
-         and direction='in' and ad_id=any($4::text[]) and ad_id=raw#>>'{referral,source_id}'
+    ? `select 1 from public.whatsapp_messages m where phone_number_id=$1 and wa_id=$2 and id=$3
+         and direction='in' and (type='text' or (${verifiedAdTextSql})) and ad_id=any($4::text[]) and ad_id=raw#>>'{referral,source_id}'
          and raw#>>'{referral,source_type}' in ('ad','post')`
     : `select 1 from public.messenger_messages where page_id=$1 and psid=$2 and mid=$3
          and direction='in' and coalesce(raw#>>'{referral,ad_id}', raw#>>'{message,referral,ad_id}')=any($4::text[])`,
@@ -39,7 +44,10 @@ async function sameExchange(db:Client,a:RecordRow,turns:Turn[]) {
   const {pending,previous}=conversation(turns)
   if (pending.length>8) return false
   const expected=pending.slice().reverse().map(t=>({id:t.inbound_id,direction:'in',body:t.body}))
-  if (previous) expected.push({id:previous.outbound_id!,direction:'out',body:previous.reply!})
+  if (previous?.team) {
+    if (!previous.team.form) return false
+    expected.push({id:previous.team.id,direction:'out',body:''})
+  } else if (previous) expected.push({id:previous.outbound_id!,direction:'out',body:previous.reply!})
   const rows=(await db.query(a.channel==='messenger'
     ? `select mid as id, direction,body,created_at from public.messenger_messages
        where page_id=$1 and psid=$2 order by created_at desc limit $3`
@@ -47,7 +55,7 @@ async function sameExchange(db:Client,a:RecordRow,turns:Turn[]) {
        where phone_number_id=$1 and wa_id=$2 order by created_at desc limit $3`,
     [ownerOf(a),a.contact,expected.length+1])).rows
   return expected.every((m,i)=>rows[i]?.id===m.id && rows[i].direction===m.direction &&
-    rows[i].body===m.body && rows[i].created_at.getTime()!==rows[i+1]?.created_at.getTime())
+    (m.direction==='out' && previous?.team ? isStaffForm(rows[i].body??'') : rows[i].body===m.body) && rows[i].created_at.getTime()!==rows[i+1]?.created_at.getTime())
 }
 
 // Generate outside the database transaction. Re-read the application, the
@@ -63,7 +71,7 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
       turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))) return null
   const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
   // These exchanges have a bounded clarification or a calendar-backed answer.
-  if (followUp || homeDraft || alternateDate) return null
+  if (previous?.team || followUp || homeDraft || alternateDate) return null
   if (c.settings.collect && await firstAdGreeting(db,a,turns,c.settings.adIds)) return null
   // A direct acceptance is a deterministic transaction. Never delegate it to AI.
   const diary=await slots(db)
@@ -74,15 +82,21 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
   return dialogueMessages(turns)
 }
 
-export async function reserve(db:Client,id:string, request:Manual|Automatic):Promise<Claim|null> {
+// The read-only preview and the live claim share channel, ownership, consent
+// and interview checks. Only the latter can claim a turn and book a visit.
+async function proposal(db:Client,id:string, request:Manual|Automatic, preview:boolean) {
   const actor='user' in request?await actorFor(db,request.user,true):null
-  const c=await control(db,true)
+  const c=await control(db,!preview)
   if ('revision' in request && request.revision!==c.revision) return conflict()
   const a=await byId(db,id)
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   const automatic='inbound' in request
+  const queued=t?.reason===WAITING && !t.claimed && !t.status && !t.outbound_id && !t.sent_at && !t.restricted && !t.resolved
+  const expected=queued?t.reply:null
+  if (queued) {t.reason=null; t.reply=null}
+  if (automatic && (t?.status || t?.claimed || t?.sent_at || t?.outbound_id || t?.team || t?.restricted || t?.resolved)) return null
   if (automatic && (!t || t.inbound_id!==request.inbound || c.settings.mode!=='automatic' ||
-    t.received<=c.mode_since || Date.now()-t.received.getTime()>10*60000 || a.owner_id)) return null
+    t.received<=c.mode_since || Date.now()-t.received.getTime()>(queued||preview?maxWait:10*60000) || a.owner_id)) return null
   const interpretation=automatic?request.interpretation:undefined
   if (interpretation && interpretation.source!==JSON.stringify(dialogueMessages(turns))) return null
   const diary=await slots(db)
@@ -93,7 +107,8 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
   const p=plan(a,turns,c.settings,diary,greeting ?? interpretation?.reading)
   const {pending,previous}=conversation(turns)
   const booking=automatic && p.open && !t.reason && !a.slot_id && a.stage==='new' &&
-    c.settings.intake==='open' && c.settings.collect && pending.length===1 && previous?.reply &&
+    c.settings.intake==='open' && c.settings.collect && previous?.reply && !previous.team &&
+    pending.length<=3 && pending.every(x=>acceptedWindow(x.body,previous.reply,diary,c.settings.location)) &&
     !previous.resolved && !turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))
       ? acceptedWindow(t.body,previous.reply,diary,c.settings.location) : null
   if (automatic && !booking && (!p.automatic || !p.draft)) return null
@@ -112,19 +127,39 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
     if (automatic) return null
     return conflict('The original conversation has changed. Review it before following up.')
   }
-  if (automatic) {
-    if (!await sameExchange(db,a,turns)) return null
+  if (automatic && (!await sameExchange(db,a,turns) || (expected && expected!==text))) return null
+  const offerText=booking ? previous?.reply ?? '' : text
+  const followUpOffer = isFollowUpInvitation(offerText) || !!offeredInterview(offerText,diary,c.settings.location)
+  const personalLimit = 5 + Number(followUpOffer) + Number(!!booking)
+  return {actor,applicant:a,inbound:t.inbound_id,text,booking,personalLimit}
+}
+
+export async function previewRecovery(db:Client,id:string,inbound:string) {
+  const next=await proposal(db,id,{inbound},true)
+  return next ? {text:next.text,appointment:next.booking?.slot.id??null} : null
+}
+
+export async function reserve(db:Client,id:string,request:Manual|Automatic):Promise<Claim|null> {
+  const next=await proposal(db,id,request,false)
+  if (!next) {
+    if ('inbound' in request) await db.query(`update recruitment.turns set reply=null,reason='Review this conversation before replying.'
+      where applicant_id=$1 and inbound_id=$2 and reason=$3 and status is null and claimed is null and not resolved`,
+      [id,request.inbound,WAITING])
+    return null
+  }
+  const {actor,applicant:a,inbound,text,booking,personalLimit}=next
+  if ('inbound' in request) {
     const counts=(await db.query(`select count(*)::int as hourly,count(*) filter(where applicant_id=$1)::int as personal
       from recruitment.turns where claimed>now()-interval '1 hour'`,[id])).rows[0]
     // Five regular replies. A window opened after intake can still get one
     // invitation and its explicit acceptance, both within the shared cap.
-    const offerText=booking ? previous?.reply ?? '' : text
-    const followUpOffer = isFollowUpInvitation(offerText) || !!offeredInterview(offerText,diary,c.settings.location)
-    const personalLimit = 5 + Number(followUpOffer) + Number(!!booking)
-    if (counts.hourly>=60 || counts.personal>=personalLimit) return null
+    if (counts.hourly>=60 || counts.personal>=personalLimit) {
+      await waitForCapacity(db,id,inbound,text)
+      return null
+    }
   }
   const updated=await db.query(`update recruitment.turns set claimed=clock_timestamp(),status='sending',reply=$3,reason=null
-    where channel=$1 and inbound_id=$2 and status is null and resolved=false returning inbound_id`,[a.channel,t.inbound_id,text])
+    where channel=$1 and inbound_id=$2 and status is null and resolved=false returning inbound_id`,[a.channel,inbound,text])
   if (!updated.rows.length) return conflict()
   if (booking) {
     const saved=await db.query(`update recruitment.applicants set stage='scheduled',slot_id=$2,updated_at=now()
@@ -133,7 +168,7 @@ export async function reserve(db:Client,id:string, request:Manual|Automatic):Pro
     await audit(db,null,a.name+' · Interview booked by explicit reply for '+new Date(booking.slot.start).toLocaleString('en-GB',{timeZone:'Indian/Mauritius'}),id)
   }
   await audit(db,actor,a.name+' · Reply queued',id)
-  return {actor,applicant:a,inbound:t.inbound_id,text}
+  return {actor,applicant:a,inbound,text}
 }
 
 // No order composer, sales prompts, pauseForHumanReply or cross-channel fallback.
