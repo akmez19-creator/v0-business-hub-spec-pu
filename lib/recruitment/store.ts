@@ -11,6 +11,7 @@ import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHA
 import { verifiedClosing } from './verified-closings'
 import { licenceContinuation } from './licence-continuation'
 import { privateAnswer, isTentativeVisit, isLaterInterviewRequest } from './private-answer'
+import { originalAnswer } from './received-application'
 import { channelAction } from './channel-action'
 import { contextualAction } from './context-reply'
 import { reviewStatus } from './review-status'
@@ -36,10 +37,13 @@ export type RecordRow = {
 export type Turn = {
   contactAfterOffer?:boolean
   shiftExchange?:boolean
+  receivedApplication?:import('./received-application').Evidence
+  overlap?:boolean
   noticeOpening?:import('./capture-notice').NoticeOpening
   workPair?:boolean
   staffCheck?:string
   staffReceipts?:import('./staff-receipts').Receipts
+  routineQuestion?:import('./routine-question').RoutineQuestion
   repeatGreeting?:boolean
   repeatedOffer?:boolean
   privateProof?:'text'|'file'
@@ -143,7 +147,7 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const t=turns[0]
   const empty = {draft:null, reason:null, automatic:false, open:false}
   if (!t || t.resolved || closed(a.stage)) return empty
-  if ((t.staffReceipts || t.noticeOpening) && t.reason===PRIVATE_REVIEW && !t.status) return {...empty,reason:PRIVATE_REVIEW}
+  if ((t.receivedApplication || t.staffReceipts || t.noticeOpening || t.overlap) && t.reason===PRIVATE_REVIEW && !t.status) return {...empty,reason:PRIVATE_REVIEW}
   if (t.team && (!t.status || t.status==='sent')) {
     if (t.team.form) return empty
     return {...empty,reason:t.staffCheck??'A reply outside Recruitment needs checking in the original conversation.'}
@@ -273,7 +277,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       for (const ack of t.staffReceipts??[]) messages.push({direction:'out',at:ack.at.toISOString(),text:ack.body})
       if (t.reply && t.sent_at) messages.push({direction:'out',text:t.reply,at:t.sent_at.toISOString()})
       if (t.team?.form) messages.push({direction:'out',at:t.team.at.toISOString(),text:'The team sent the rider application form outside Recruitment.'})
-      if (staffAnswered && t===last && t.team && !history.some(x=>x.outbound_id===t.team?.id)) messages.push({direction:'out',at:t.team.at.toISOString(),text:'A recruitment reply was verified in the original conversation.'})
+      if (staffAnswered && t===last && t.team?.delivered && !history.some(x=>x.outbound_id===t.team?.id)) messages.push({direction:'out',at:t.team.at.toISOString(),text:'A recruitment reply was verified in the original conversation.'})
     }
     const mine=a.owner_id===actor.id
     // A team form can be a real reply even when the AI did not send it.
@@ -291,11 +295,11 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     const later=replyState==='review' && wantsLaterTime(history,diary,c.settings)
     const aiReview=replyState!=='review' ? undefined : later
       ? privateAnswer(a,history,c,diary) ? 'eligible' : 'channel'
-      : contextualAction(a,history,c,diary) || privateAnswer(a,history,c,diary) || channelAction(a,history,c,diary)
+      : contextualAction(a,history,c,diary) || privateAnswer(a,history,c,diary) || originalAnswer(a,history,c) || channelAction(a,history,c,diary)
         ? 'eligible' : reviewStatus(a,history,c)
     if (later && last.privateProof && aiReview==='channel' && !a.owner_id && !last.team && a.stage==='new')
       reason='Later interview time requested. Check the calendar for a suitable open window.'
-    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.noticeOpening || last.shiftExchange || last.staffReceipts)) reason='Ready for a follow-up check.'
+    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.overlap || last.noticeOpening || last.shiftExchange || last.staffReceipts || last.receivedApplication)) reason='Ready for a follow-up check.'
     if (replyState==='queued' && reviewing(reason)) background.queued++
     if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD)) background.checked++
     return {replyState,aiReview,...(replyState==='review' && last?.sourceCheck ? {sourceCheck:last.sourceCheck} : {}),id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
@@ -339,7 +343,7 @@ async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
     const later=wantsLaterTime(turns,diary,c.settings)
     const followup=!later && !!contextualAction(a,turns,c,diary)
     // The additional response path cannot book a visit or replace consent.
-    const direct=!followup && !!privateAnswer(a,turns,c,diary)
+    const direct=!followup && !!(privateAnswer(a,turns,c,diary) || originalAnswer(a,turns,c))
     if (later && !direct) return []
     const regular=!followup && !direct && reviewStatus(a,turns,c)==='eligible'
     const channel_review=!followup && !direct && !regular && !!channelAction(a,turns,c,diary)

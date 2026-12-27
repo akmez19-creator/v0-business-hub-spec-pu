@@ -5,15 +5,20 @@ import { verifiedAdTextSql } from './ad-text'
 import { isWorkApplicationQuestion } from './work-pattern'
 import { verifiedShiftExchange, verifiedShiftQuestionSql } from './shift-exchange'
 import { verifyNoticeOpening, captureSql, captureReferralSql } from './capture-notice'
+import { receivedApplication, answeredReceipt } from './received-application'
 import { privateHistory } from './private-history'
+import { deferredRegionQuestions, verifiedRoutineQuestion } from './routine-question'
 import { verifiedRepeatGreeting } from './repeat-greeting'
 import { verifyStaffReceipts } from './staff-receipts'
 import { privateMedia } from './private-media'
+import { answeredExchange } from './answered-exchange'
 import { finishedReactions } from './reaction-evidence'
 import { verifiedCertificateEdit } from './certificate-edit'
 import { verifiedEdit, splitEditHistory } from './channel-edit'
 import { readerPrompt } from './channel-reader'
 import { channelReviewProof } from './channel-review-proof'
+import { overlappingEnquiry, answeredOverlap } from './overlapping-enquiry'
+import { outsideReceiptSql } from './outside-confirmation'
 import { outsideActivity, verifiedOutsideReply } from './outside-reply'
 import { formLicencePrompt } from './licence-answer'
 import { CHANNEL_REVIEW, WAITING, RECHECK, RECHECK_QUOTE, CHECKED, FOLLOWUP, attachmentHold, maxWait } from './pending'
@@ -55,12 +60,13 @@ export type ReplyEvidence = 'answered' | 'finished' | 'failed' | 'staffAnswered'
 
 type Event = {
   adId:string|null
-  page:string,capture:boolean,captureReferral:boolean,shiftQuestion:boolean
+  page:string,capture:boolean,captureReferral:boolean,shiftQuestion:boolean,deliveryReceipt:boolean
+  outsideReceipt:string|null
   rawUnavailable:boolean
   receiptOpening:boolean
   recoveredText:boolean
   verifiedDocument:boolean
-  editTarget:string|null, editedBody:string|null
+  editTarget:string|null, editedBody:string|null, positiveTarget:string|null
   verifiedMedia:boolean, originalType:string, verifiedMessengerQuote:boolean
   registered:boolean
   unowned:boolean, externalProof:boolean, plainExchange:boolean
@@ -464,11 +470,14 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
   if (!histories.size) return
   for (const [latest] of histories.values()) {
     if (!latest) continue
+    delete latest.overlap
     delete latest.noticeOpening
     delete latest.shiftExchange
     delete latest.workPair
     delete latest.staffReceipts
     delete latest.staffCheck
+    delete latest.receivedApplication
+    delete latest.routineQuestion
     delete latest.repeatGreeting
     delete latest.repeatedOffer
     delete latest.contactAfterOffer
@@ -576,6 +585,16 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
             else m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id and m.raw->>'type'='text' and
               m.raw#>>'{text,body}'=m.body and m.raw#>>'{_inbox,contentSource}'='webhook' end as "plainExchange",
         m.type as "originalType",
+        case when m.direction='in' and m.type='reaction' and m.status is null and nullif(m.body,'') is null
+          and m.ad_id is null and m.created_at=date_trunc('second',m.created_at)
+          and to_jsonb(m)->>'media_id' is null and to_jsonb(m)->>'error' is null
+          and m.raw->'_inbox'='{"contentSource":"webhook","provisionalTimestamp":false,"receiptOnly":false}'::jsonb
+          and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id')='string')
+          and m.raw#>>'{reaction,emoji}' in ('👍','👍🏻','👍🏼','👍🏽','👍🏾','👍🏿')
+          and (m.raw-array['_inbox','from_user_id'])=jsonb_build_object('id',m.id,'from',m.wa_id,'type','reaction',
+            'timestamp',extract(epoch from m.created_at)::bigint::text,
+            'reaction',jsonb_build_object('message_id',m.raw#>>'{reaction,message_id}','emoji',m.raw#>>'{reaction,emoji}'))
+          then m.raw#>>'{reaction,message_id}' end as "positiveTarget",
         -- Confirm only the existence of a captionless, original photo or
         -- voice note. Neither its contents nor its ID leave this query.
         coalesce(m.direction='in' and m.type in ('image','audio') and m.raw->>'type'=m.type
@@ -659,7 +678,8 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id')='string')
           and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','referral','errors','unsupported'])='{}'::jsonb)),
           false) as "receiptOpening", m.raw->>'type'='unsupported' as "rawUnavailable",
-        (${verifiedShiftQuestionSql}) as "shiftQuestion",false as capture, null::text as page, false as "captureReferral"
+        (${verifiedShiftQuestionSql}) as "shiftQuestion",false as capture, null::text as page, false as "captureReferral",
+        coalesce(m.status in ('delivered','read'),false) as "deliveryReceipt", (${outsideReceiptSql}) as "outsideReceipt"
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -693,7 +713,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
               and raw#>>'{message,mid}'=mid and raw#>>'{message,text}'=body and raw#>>'{sender,id}'=page_id and raw#>>'{recipient,id}'=psid)
             else raw#>>'{message,mid}'=mid and raw#>>'{message,text}'=body
               and raw#>>'{sender,id}'=psid and raw#>>'{recipient,id}'=page_id end
-        , 'messenger'::text, false,
+        , 'messenger'::text, null::text, false,
         coalesce(direction='in' and raw#>>'{sender,id}'=psid and raw#>>'{recipient,id}'=page_id
           and raw#>>'{message,mid}'=mid and raw#>>'{message,text}'=body
           and nullif(raw#>>'{message,reply_to,mid}','') is not null
@@ -701,7 +721,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and raw->'message'=jsonb_build_object('mid',mid,'text',body,'reply_to',jsonb_build_object('mid',raw#>>'{message,reply_to,mid}'))
           and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false, false,
         coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}'), false, false, false,
-        (${captureSql}),m.page_id,(${captureReferralSql})
+        (${captureSql}),m.page_id,(${captureReferralSql}),false as "deliveryReceipt",null::text as "outsideReceipt"
         from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)
@@ -740,9 +760,18 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         lastTime=when
         continue
       }
+      if (m.channel==='whatsapp' && inbound.status==='sent' && answeredReceipt(inbound,events.rows,i)) {
+        lastTime=when
+        continue
+      }
+      if (inbound.status==='sent' && answeredOverlap(histories.get(app)!,events.rows,i)) {
+        lastTime=when
+        continue
+      }
       const safe=m.delivered && when>lastTime && when-inbound.received.getTime()<86400000 &&
         !inbound.team && (!inbound.status || inbound.status==='sent')
       inbound.team={id:m.id,at:m.created_at,form:!!safe && isStaffForm(m.body??''),delivered:!!m.delivered}
+      if (safe && events.rows[i+1]?.app!==app && overlappingEnquiry(histories.get(app)!,events.rows,i)) inbound.overlap=true
     }
     if (m.direction==='in' && events.rows[i+1]?.app!==m.app) {
       const turns=histories.get(app)!
@@ -773,7 +802,8 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         if (verifiedShiftExchange(turns,events.rows,i)) latest.shiftExchange=true
         if (verifiedRepeatGreeting(turns,events.rows,i,senders.get(app))) latest.repeatGreeting=true
         if (verifiedOfferRepeat(turns,events.rows,i)) latest.repeatedOffer=true
-        if (latest.repeatGreeting || latest.repeatedOffer || privateHistory(turns,events.rows,i,senders.get(app))) {
+        if (latest.repeatGreeting || latest.repeatedOffer || privateHistory(turns,events.rows,i,senders.get(app),
+          deferredRegionQuestions(turns) ? turns.length-1 : 0)) {
           latest.privateProof='text'
           if (turns[1]?.body==='Give me a contact number' && turns[2]?.status==='sent' &&
               /^can i come earlier like 8am\??$/i.test(latest.body.trim()) &&
@@ -810,6 +840,20 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       const why=verifyStaffReceipts(turns,events.rows.slice(start,i+1),senders.get(app))
       if (why && turns.length===2 && turns[0].team && events.rows[start+4]===m) turns[0].staffCheck=why
     }
+    if (m.direction==='in' && m.channel==='whatsapp' && m.available && events.rows[i+1]?.app!==app) {
+      const turns=histories.get(app)!
+      if (turns[0] && !turns[0].status && !turns[0].team && !turns[0].correctedAnswer) {
+        const proof=verifiedRoutineQuestion(turns,events.rows.slice(start,i+1),senders.get(app))
+        if (proof) turns[0].routineQuestion=proof
+      }
+    }
+    if (m.channel==='whatsapp' && m.available && events.rows[i+1]?.app!==app) {
+      const turns=histories.get(app)!
+      if (turns[0] && !turns[0].status) {
+        const application=receivedApplication(turns,events.rows.slice(start,i+1),senders.get(app))
+        if (application) turns[0].receivedApplication=application
+      }
+    }
     lastTime=when
   }
   for (const turns of histories.values()) for (const t of turns) {
@@ -824,7 +868,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       const turns=histories.get(id)??[]
       const tail=events.rows.slice(Math.max(i-2,0),i+1).reverse().filter(e=>e.app===id)
       const state=latestEvidence(turns,tail) ?? (outsideAnswer(turns,events.rows,i) ||
-        verifiedOutsideReply(turns,events.rows,i) ?'staffAnswered':reacted.has(id)?'finished':undefined)
+        verifiedOutsideReply(turns,events.rows,i) ?'staffAnswered':(reacted.has(id)||answeredExchange(turns,events.rows,i))?'finished':undefined)
       const last=turns[0]
       if (last && !state) {
         const activity=outsideActivity(turns,events.rows,i)

@@ -11,7 +11,7 @@ import { isWorkRegionAcknowledgement, withWorkRegionPrompt, workRegionLanguage, 
 // turn, grant interview consent or prevent a later reply to the same offer.
 const thankYou = (text:string) => isRecruitmentThanks(text) || /^(?:thnks|thanks a lot|noted,? (?:thanks|thank you)|ok alr|dacor|daccord)[.!]*$/iu.test(text)
 const attendance = /^(?:i(?:['’]ll| will) be there|je serai l[àa]|mo pou vini)[.! ]*(?:🙏[🏻-🏿]?\uFE0F?)?$/iu
-const later = /^(?:i(?:['’]ll| will) |will )let you know[.!]*$/iu
+const later = /^(?:ok(?:ay)?[,.!]? )?(?:i(?:['’]ll| will) |will )let you know[.!]*$/iu
 
 // Only recognize finished replies. Ordinary intake requests, questions
 // about another date and qualified promises must still be followed up.
