@@ -72,9 +72,10 @@ export function acceptedWindow(text:string, sent:string|null, slots:Slot[], plac
     // An explicit yes can end with one thumbs-up. The emoji alone never counts.
     .replace(/\s*👍[🏻-🏿]?\uFE0F?$/u,'')
     .replace(/^(yes|oui|wi), ?(?=\p{L})/iu,'$1 ')
-  if (!sent || !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présente?)?|wi(?: mo pou vini)?|(?:ou|w)i{2,6})[.!\s]*$/iu.test(answer)) return null
+  const explicitFrench=isExplicitFrenchAcceptance(answer)
+  if (!sent || (!explicitFrench && !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présente?)?|wi(?: mo pou vini)?|(?:ou|w)i{2,6})[.!\s]*$/iu.test(answer))) return null
   const offered=offeredInterview(sent,slots,place)
-  if (!offered) return null
+  if (!offered || (explicitFrench && offered.lang!=='fr')) return null
   const {slot,lang}=offered
   const when=windowText(slot,lang)
   const reply={
@@ -83,6 +84,10 @@ export function acceptedWindow(text:string, sent:string|null, slots:Slot[], plac
     mfe:'Mersi, ou interview pou travay livreur konfirme pou le '+when+'.\n'+place.trim(),
   }[lang]
   return {slot,reply}
+}
+
+export function isExplicitFrenchAcceptance(text:string) {
+  return /^oui[,]? je confirme (?:pouvoir venir|ma présence|que je (?:peux venir|serai présente?))[.!]*$/iu.test(text.trim())
 }
 
 export function alternateDateReply(sent:string, slots:Slot[], place:string) {

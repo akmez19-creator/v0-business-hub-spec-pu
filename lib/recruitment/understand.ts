@@ -66,7 +66,8 @@ export async function understandRecruitment(messages: Message[]): Promise<Readin
         return reading.parse(result.output)
       } catch (error) {
         // The shared standby helper logs error messages. Keep provider bodies private.
-        throw new Error(isStandbyWorthy(error) ? 'Recruitment provider unavailable' : 'Invalid recruitment response')
+        if (isStandbyWorthy(error)) throw Object.assign(new Error('Recruitment provider unavailable'), { statusCode: 503 })
+        throw new Error('Invalid recruitment response')
       }
     }, { allow: ['openai', 'gateway'] })
     const result = await Promise.race([task, deadline])

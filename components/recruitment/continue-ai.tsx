@@ -6,6 +6,11 @@ import type { Save } from './applicants'
 import s from './panel.module.css'
 
 const reasons = {
+  attachment: ['Original message needed', 'Recruitment could not verify this text or attachment. Check the original before replying.'],
+  earlier: ['Earlier message unresolved', 'An earlier message or attachment still needs verification.'],
+  outside: ['Outside activity', 'A reply outside Recruitment could not be verified as an answer.'],
+  scheduled: ['Booked follow-up', 'A message needs review after booking. The existing appointment stays in place.'],
+  held: ['No verified reply', 'The review ended without a reply. The applicant is still visible.'],
   delivery: ['Check delivery', 'A send failed or delivery is uncertain. Check the original chat before retrying.'],
   channel: ['Check original chat', 'An attachment or activity outside Recruitment needs checking in Messenger or WhatsApp.'],
   paused: ['AI paused', 'Automatic recruitment replies are off.'],
@@ -22,6 +27,13 @@ const limit = 500
 function status(a: Applicant, mode: Settings['mode']): Blocked | 'eligible' | null {
   if (a.replyState !== 'review') return null
   if (!a.aiReview) return 'unavailable'
+  if (a.aiReview==='closed' && a.stage==='scheduled' && a.slotId && !a.reason?.startsWith('Reply window closed')) return 'scheduled'
+  if (a.aiReview==='channel' || a.aiReview==='unclear') {
+    if (a.reason?.startsWith('Automatic review ended') || a.reason?.startsWith('No reply sent.')) return 'held'
+    if (a.reason?.startsWith('A reply outside Recruitment')) return 'outside'
+    if (a.reason?.startsWith('Review earlier recruitment')) return 'earlier'
+    if (a.reason?.startsWith('Check the original message and any attachments')) return 'attachment'
+  }
   if (a.aiReview !== 'eligible') return a.aiReview
   if (mode !== 'automatic') return 'paused'
   if (a.owner || a.mine || a.channel === 'manual') return 'protected'
@@ -97,7 +109,7 @@ function ReviewProgress({ review, eligible, blocked }: {
       {' · All filters · Refresh to update counts.'}
     </small>
     {review.checked > 0 && <small>
-      AI found no safe reply to the latest message in {review.checked} {review.checked === 1 ? 'blocked chat' : 'blocked chats'}.
+      Automatic review ended without a reply in {review.checked} {review.checked === 1 ? 'chat' : 'chats'}. These remain visible.
     </small>}
   </div>
 }

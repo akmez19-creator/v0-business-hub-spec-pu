@@ -187,7 +187,9 @@ export async function backgroundCheck(turns:Turn[],settings:Settings,diary:Slot[
           maxRetries:0,maxOutputTokens:96,abortSignal:controller.signal})
         return choice.parse(answer.output)
       } catch (error) {
-        throw new Error(isStandbyWorthy(error)?'Recruitment review unavailable':'Invalid recruitment review')
+        // Keep a retryable class after removing provider and applicant details.
+        if (isStandbyWorthy(error)) throw Object.assign(new Error('Recruitment review unavailable'),{statusCode:503})
+        throw new Error('Invalid recruitment review')
       }
     },{allow:['openai','gateway']})
     const response=await Promise.race([task,deadline])

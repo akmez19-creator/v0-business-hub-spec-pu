@@ -4,7 +4,9 @@ import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, tra
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
-import { CHECKED, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
+import { CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
+import { contextualAction } from './context-reply'
+import { followupCheck, followupReply, type FollowupVerdict } from './followup-reader'
 import { backgroundCheck, backgroundReply, type BackgroundVerdict } from './background-reader'
 import { withWorkRegionPrompt } from './work-regions'
 import { reviewStatus } from './review-status'
@@ -28,6 +30,7 @@ type Automatic = {
   interpretation?:{source:string,reading:Reading|null}
   review?:{source:string,result:SecondReview}
   background?:{source:string,result:BackgroundVerdict}
+  followup?:{source:string,result:FollowupVerdict}
 }
 type Claim = { actor:Actor|null, applicant:RecordRow, inbound:string, text:string }
 
@@ -151,6 +154,14 @@ async function readingWork(db:Client,id:string,inbound:string) {
   const a=await byId(db,id)
   if (a.stage!=='new'||a.owner_id||!a.contact||a.channel==='manual') return null
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
+  if (t?.reason===FOLLOWUP) {
+    if (t.inbound_id!==inbound) return null
+    const diary=await slots(db)
+    const action=contextualAction(a,turns,c,diary,true)
+    if (action?.kind!=='reader' || !await sameExchange(db,a,action.history)) return null
+    return {messages:null,check:null,background:null,
+      followup:{turns:action.history,settings:c.settings,diary,source:backgroundSource(a,c)}}
+  }
   const resuming=reviewing(t?.reason)
   if (resuming) {
     if (reviewStatus(a,turns,c,true)!=='eligible') return null
@@ -194,7 +205,13 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   const automatic='inbound' in request
   const resuming=automatic && reviewing(t?.reason)
-  if (resuming) {
+  const contextual=automatic && t?.reason===FOLLOWUP
+  const contextualDiary=contextual ? await slots(db) : null
+  const action=contextualDiary ? contextualAction(a,turns,c,contextualDiary,true) : null
+  if (contextual) {
+    if (!action || request.background || request.interpretation || request.review) return null
+    t.reason=null
+  } else if (resuming) {
     if (reviewStatus(a,turns,c,true)!=='eligible') return null
     t.reason=null
   }
@@ -209,10 +226,10 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     t.received<=c.mode_since || Date.now()-t.received.getTime()>(queued||resuming||preview?maxWait:10*60000) || a.owner_id)) return null
   const interpretation=automatic?request.interpretation:undefined
   if (interpretation && interpretation.source!==JSON.stringify(dialogueMessages(turns))) return null
-  const diary=await slots(db)
+  const diary=contextualDiary??await slots(db)
   // Recheck the registered source at reservation time. All normal controls
   // still apply, including staff ownership, newer messages and send limits.
-  const greeting = automatic && !interpretation && c.settings.intake === 'open' && c.settings.collect
+  const greeting = automatic && !action && !interpretation && c.settings.intake === 'open' && c.settings.collect
     ? await firstAdGreeting(db,a,turns,c.settings.adIds) : null
   if (automatic && !greeting && turns.length===1 && isRecruitmentApplyPrompt(t.body)) return null
   const p=plan(a,turns,c.settings,diary,greeting ?? interpretation?.reading)
@@ -225,6 +242,18 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     !previous.resolved && !turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))
       ? acceptedWindow(t.body,previous.reply,diary,c.settings.location) : null
   let reviewed:string|null=null
+  if (automatic && (action || request.followup)) {
+    // The model cannot return or override an appointment. The original
+    // consent path above must independently accept the exact live offer.
+    if (!action || (action.kind==='accept')!==!!booking ||
+        (action.kind==='reader')!==!!request.followup) return null
+    if (action.kind==='answer') reviewed=action.draft
+    if (action.kind==='reader') {
+      if (!request.followup || request.followup.source!==backgroundSource(a,c)) return null
+      reviewed=followupReply(action.history,c.settings,diary,request.followup.result)
+      if (!reviewed) return null
+    }
+  }
   if (automatic && request.background) {
     if (!resuming || booking || greeting || interpretation || request.review || !unresolved(p) ||
         request.background.source!==backgroundSource(a,c)) return null
@@ -279,9 +308,9 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
   const next=await proposal(db,id,request,false)
   if (!next) {
     if ('inbound' in request) await db.query(`update recruitment.turns set reply=null,
-      reason=case when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
-      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6) and status is null and claimed is null and not resolved`,
-      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE])
+      reason=case when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
+      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7) and status is null and claimed is null and not resolved`,
+      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD])
     return null
   }
   const {actor,applicant:a,inbound,text,booking,personalLimit}=next
@@ -340,11 +369,14 @@ export async function deliver(id:string,request:Manual|Automatic) {
   if ('inbound' in request) {
     const {inbound}=request
     const work=await transaction(db=>readingWork(db,id,inbound),true)
+    const followup=work?.followup
+    const decision=followup && await followupCheck(followup.turns,followup.settings,followup.diary)
     const background=work?.background
     const verdict=background && await backgroundCheck(background.turns,background.settings,background.diary)
     const messages=!verdict && work?.messages
     const interpretation=messages ? {source:JSON.stringify(messages),reading:await understandRecruitment(messages)} : undefined
-    request=verdict ? {inbound,background:{source:background.source,result:verdict}} : {inbound,interpretation}
+    request=decision ? {inbound,followup:{source:followup.source,result:decision}}
+      : verdict ? {inbound,background:{source:background.source,result:verdict}} : {inbound,interpretation}
     const check=work?.check
     if (!verdict && check && (!interpretation?.reading || unresolved(plan(check.a,check.turns,check.settings,check.diary,interpretation.reading)))) {
       const result=await secondReview(check.input)

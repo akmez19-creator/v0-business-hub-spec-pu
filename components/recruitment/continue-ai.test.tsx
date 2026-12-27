@@ -58,7 +58,7 @@ describe('Continue with AI', () => {
       expect(copy).toContain('Every minute, AI checks eligible chats after two minutes without a new message.')
       expect(copy).toContain('Eligible 1 Queued for review 1 Blocked 2')
       expect(copy).toMatch(/Last scan 23 Dec,? 00:10:07 · Mauritius/)
-      expect(copy).toContain('AI found no safe reply to the latest message in 1 blocked chat.')
+      expect(copy).toContain('Automatic review ended without a reply in 1 chat. These remain visible.')
       expect(copy).toContain('Why chats are blocked')
       expect(copy).toContain('Refresh to update counts')
       expect(html).toContain('aria-label="Continue now with AI for 1 eligible chat across all filters"')

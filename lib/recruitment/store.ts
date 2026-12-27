@@ -7,7 +7,9 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
-import { attachmentHold, CHECKED, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
+import { attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
+import { verifiedClosing } from './verified-closings'
+import { contextualAction } from './context-reply'
 import { reviewStatus } from './review-status'
 import { channelHistory, isFollowUpTurn, type ReplyEvidence } from './channel-history'
 import { LEGACY_STAFF_FORM, staffFormReply } from './staff-form'
@@ -29,6 +31,7 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  recentExchange?: boolean
   verifiedIntakeQuote?: boolean
   storedReason?: string|null
   reviewProof?: 'direct' | 'registered' | 'failed'
@@ -107,7 +110,7 @@ export async function recentTurns(db:Client, id?:string|string[], evidence?:Map<
   // A newer message supersedes a reply which never went out. It must not
   // become a permanent staff hold or part of the applicant's history.
   for (const history of result.values()) for (const prior of history.slice(1)) {
-    if ((prior.reason===WAITING || reviewing(prior.reason) || prior.reason===CHECKED) &&
+    if ((prior.reason===WAITING || reviewing(prior.reason) || prior.reason===CHECKED || prior.reason===FOLLOWUP_HELD) &&
         !prior.status && !prior.claimed && history[0].received>prior.received) {prior.reason=null;prior.reply=null}
   }
   // A delivered answer on the old form/terms path must not block a new
@@ -216,13 +219,19 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
   const applicants=rows.map((a):Applicant=>{
     const history=turns.get(a.id)??[], last=history[0], p=plan(a,history,c.settings,diary)
     const verified=evidence.get(a.id)
-    const finished=verified==='finished' && !a.owner_id && !p.draft && !last.team
-    let reason=finished ? null : verified==='failed' ? 'WhatsApp reported a failed send. Check the original conversation.' : p.reason
+    const finished=(verified==='finished' || verifiedClosing(a,history,diary,c.settings)) &&
+      !a.owner_id && !p.draft && !last?.team
+    const staffAnswered=verified==='staffAnswered' && !a.owner_id && !a.owner_name && !a.details &&
+      !last?.resolved && !last?.restricted && !last?.unsafeHistory && a.stage==='new' && !a.slot_id && !p.draft
+    let reason=finished || staffAnswered ? null : verified==='failed'
+      ? 'WhatsApp reported a failed send. Check the original conversation.'
+      : p.reason===CHECKED ? 'Automatic review ended without a verified reply.' : p.reason
     if (reason===WAITING || reviewing(reason)) {
       const age=Date.now()-last.received.getTime()
       if (c.settings.mode==='automatic' && !a.owner_id && !last.status && !last.restricted && !last.claimed &&
           !last.sent_at && !last.outbound_id && last.received>c.mode_since && age>=0 && age<maxWait &&
-          (!reviewing(reason) || (background.enabled && a.stage==='new' && !a.slot_id)) &&
+          (!reviewing(reason) || (background.enabled && ((a.stage==='new' && !a.slot_id) ||
+            (reason===FOLLOWUP && a.stage==='scheduled' && !!a.slot_id)))) &&
           (!history[1] || history[1].received<last.received)) capacity.queued++
       else reason='No longer queued. Check the latest conversation before replying.'
     }
@@ -231,6 +240,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       if (!isFollowUpTurn(t)) messages.push({direction:'in',text:t.body,at:t.received.toISOString()})
       if (t.reply && t.sent_at) messages.push({direction:'out',text:t.reply,at:t.sent_at.toISOString()})
       if (t.team?.form) messages.push({direction:'out',at:t.team.at.toISOString(),text:'The team sent the rider application form outside Recruitment.'})
+      if (staffAnswered && t===last && t.team) messages.push({direction:'out',at:t.team.at.toISOString(),text:'A recruitment reply was verified in the original conversation.'})
     }
     const mine=a.owner_id===actor.id
     // A team form can be a real reply even when the AI did not send it.
@@ -238,15 +248,18 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     const replyState:Applicant['replyState']=!last ? 'other'
       : verified==='failed' ? 'review'
       : finished ? 'finished'
+      : staffAnswered ? 'answered'
       : verified==='answered' && !a.owner_id && !last.team ? 'answered'
       : reason===WAITING || reviewing(reason) ? 'queued'
       : last.status==='sending' && !reason ? 'sending'
       : !last.resolved && (reason || p.draft || p.open || last.status==='failed' || last.status==='unknown') ? 'review'
       : (last.status==='sent' && last.sent_at && last.outbound_id) || (last.team?.delivered && last.team.form) ? 'answered'
       : 'other'
-    const aiReview=replyState==='review' ? reviewStatus(a,history,c) : undefined
+    const aiReview=replyState==='review' ? contextualAction(a,history,c,diary) ? 'eligible'
+      : reviewStatus(a,history,c) : undefined
+    if (aiReview==='eligible' && last.reason===CHECKED) reason='Ready for a follow-up check.'
     if (replyState==='queued' && reviewing(reason)) background.queued++
-    if (replyState==='review' && last.reason===CHECKED) background.checked++
+    if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD)) background.checked++
     return {replyState,aiReview,id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
       workRegions:a.slot_id && a.channel!=='manual' ? workRegions(history) : undefined,
       details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:verified==='failed'?'failed':last?.status??null,
@@ -272,34 +285,38 @@ export async function continueAI(db:Client,actor:Actor,cmd:Extract<Command,{type
   return {queued,skipped}
 }
 
-// Both the button and the worker hold the same control lock. No retries of
-// attempted, uncertain or previously checked messages, even on overlapping scans.
+// The button and worker share the same lock. The earlier no-send marker
+// can enter the new pass once, only for an independently supported action.
 async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
   if (!ids.length || !limit) return []
   const histories=await recentTurns(db,ids)
+  const diary=await slots(db)
   const rows=await db.query<RecordRow>('select * from recruitment.applicants where id=any($1::uuid[])',[ids])
   const byId=new Map(rows.rows.map(a=>[a.id,a]))
   const targets=ids.flatMap(id=>{
     const a=byId.get(id.toLowerCase())
     if (!a) return []
     const turns=histories.get(a.id)??[]
-    if (reviewStatus(a,turns,c)!=='eligible') return []
+    if (verifiedClosing(a,turns,diary,c.settings)) return []
+    const followup=!!contextualAction(a,turns,c,diary)
+    if (!followup && reviewStatus(a,turns,c)!=='eligible') return []
     const t=turns[0]
-    return [{id:a.id,inbound:t.inbound_id,body:t.body,quoted:!!t.verifiedIntakeQuote,reason:t.storedReason}]
+    return [{id:a.id,inbound:t.inbound_id,body:t.body,quoted:!!t.verifiedIntakeQuote,reason:t.storedReason,followup}]
   }).slice(0,limit)
   if (!targets.length) return []
-  const updated=await db.query<{id:string,inbound:string}>(`update recruitment.turns t set reason=case when x.quoted then $3 else $2 end
-    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text,quoted boolean,reason text), recruitment.applicants a
+  const updated=await db.query<{id:string,inbound:string}>(`update recruitment.turns t set reason=case when x.followup then $5 when x.quoted then $3 else $2 end
+    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text,quoted boolean,reason text,followup boolean), recruitment.applicants a
     where t.applicant_id=x.id and t.inbound_id=x.inbound and t.body=x.body
-      and a.id=x.id and a.stage='new' and a.channel=t.channel and a.channel in ('whatsapp','messenger')
-      and a.owner_id is null and a.details='' and a.slot_id is null
-      and t.reason is not distinct from x.reason and (t.reason is null or (x.quoted and t.reason=$4))
+      and a.id=x.id and a.channel=t.channel and a.channel in ('whatsapp','messenger')
+      and a.owner_id is null and a.owner_name is null and a.details=''
+      and ((a.stage='new' and a.slot_id is null) or (x.followup and a.stage='scheduled' and a.slot_id is not null))
+      and t.reason is not distinct from x.reason and (t.reason is null or (x.quoted and t.reason=$4) or (x.followup and t.reason=$6))
       and t.reply is null and t.status is null and t.claimed is null
       and t.sent_at is null and t.outbound_id is null and not t.resolved and not t.restricted
       and t.received>now()-interval '23 hours 50 minutes' and t.received<now()
       and not exists(select from recruitment.turns n where n.applicant_id=a.id
         and n.inbound_id<>t.inbound_id and n.received>=t.received)
-    returning t.applicant_id as id,t.inbound_id as inbound`,[JSON.stringify(targets),RECHECK,RECHECK_QUOTE,attachmentHold])
+    returning t.applicant_id as id,t.inbound_id as inbound`,[JSON.stringify(targets),RECHECK,RECHECK_QUOTE,attachmentHold,FOLLOWUP,CHECKED])
   return updated.rows
 }
 
@@ -315,18 +332,19 @@ export async function backgroundQueue(db:Client,active:string[]) {
   if (limit<=0) return []
   const candidates=await db.query<{id:string}>(`select a.id from recruitment.applicants a
     join recruitment.turns t on a.id=t.applicant_id and a.channel=t.channel
-    where a.stage='new' and a.channel in ('messenger','whatsapp') and a.contact is not null
-      and a.owner_id is null and a.owner_name is null and a.slot_id is null and a.details=''
+    where ((a.stage='new' and a.slot_id is null) or (a.stage='scheduled' and a.slot_id is not null))
+      and a.channel in ('messenger','whatsapp') and a.contact is not null
+      and a.owner_id is null and a.owner_name is null and a.details=''
       and not (a.id=any($1::uuid[])) and t.received>$2 and t.received<now()-interval '2 minutes'
       and t.received>now()-interval '23 hours 50 minutes'
-      and (t.reason is null or (t.channel='whatsapp' and t.reason=$3)) and t.status is null
+      and (t.reason is null or t.reason=$5 or (t.channel='whatsapp' and t.reason=$3)) and t.status is null
       and t.sent_at is null and t.outbound_id is null and t.claimed is null and t.reply is null
       and not t.restricted and not t.resolved
       and not exists(select from recruitment.turns n where n.applicant_id=a.id and
         ((n.inbound_id<>t.inbound_id and n.received>=t.received)
         or (not n.resolved and (n.restricted or n.status in ('unknown','failed','sending')))))
       and (select count(*) from recruitment.turns p where p.applicant_id=a.id and p.claimed>now()-interval '1 hour')<$4
-    order by t.received,a.id`,[active,c.mode_since,attachmentHold,PERSONAL_BASE])
+    order by t.received,a.id`,[active,c.mode_since,attachmentHold,PERSONAL_BASE,CHECKED])
   const rows=candidates.rows
   const width=120
   const offset=rows.length>width ? (Math.floor(Date.now()/60000)*width)%rows.length : 0
