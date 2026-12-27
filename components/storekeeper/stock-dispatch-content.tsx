@@ -69,7 +69,8 @@ interface StockDispatchContentProps {
   deliveries: Delivery[]
   contractors: Contractor[]
   sessions: DispatchSession[]
-  /** Per contractor: entries of his previous round still without a result (0 = ready to prepare). */
+  /** Earlier rider results and possible stock issues that require a check. */
+  earlierChecks?: React.ReactNode
   openPreviousByContractor?: Record<string, number>
 }
 
@@ -103,6 +104,7 @@ export function StockDispatchContent({
   contractors,
   sessions,
   openPreviousByContractor = {},
+  earlierChecks,
 }: StockDispatchContentProps) {
   const router = useRouter()
   const patchRows = (ids: string[], patch: Partial<Delivery>) => setDeliveries((prev) => prev.map((d) => (ids.includes(d.id) ? { ...d, ...patch } : d)))
@@ -810,12 +812,13 @@ export function StockDispatchContent({
               return (
                 <button key={cid} type="button" aria-pressed={on} onClick={() => setBatch((prev) => { const n = new Set(prev ?? activeBatch); if (n.has(cid)) n.delete(cid); else n.add(cid); return n })}
                   className={cn('rounded-full border px-2.5 py-1 text-[11px] font-medium', on ? 'border-primary bg-primary/15 text-primary' : 'border-border text-muted-foreground', open > 0 && 'border-dashed')}>
-                  {name}{open > 0 ? ` · ${open} open` : ''}
+                  {name}{open > 0 ? ` · ${open} to check` : ''}
                 </button>
               )
             })}
         </div>
-        <p className="mt-1 text-[10px] text-muted-foreground">Solid = results of his last round complete (ready). Dashed = still open, figures may change. Totals and ticks below cover the selected vans only.</p>
+        <p className="mt-1 text-[10px] text-muted-foreground">Dashed vans have earlier results or stock to check. Totals and ticks cover selected vans only.</p>
+        {earlierChecks}
         <div className="mt-2 flex items-center justify-between gap-2">
           <div className="inline-flex rounded-lg border border-border p-0.5" role="group" aria-label="View">
             {([['rider', 'By rider'], ['product', 'By product']] as const).map(([k, l]) => (
@@ -1105,7 +1108,7 @@ export function StockDispatchContent({
                     {/* Name + expand to see products + validation progress */}
                     <button onClick={toggleExpand} className="flex-1 min-w-0 text-left">
                       <p className="text-sm font-medium leading-tight">{data.name}{(openPreviousByContractor[cid] ?? 0) > 0
-                        ? <span className="ml-2 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500 align-middle">{openPreviousByContractor[cid]} result{openPreviousByContractor[cid] > 1 ? 's' : ''} open - not final</span>
+                        ? <span className="ml-2 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500 align-middle">{openPreviousByContractor[cid]} to check</span>
                         : <span className="ml-2 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500 align-middle">ready</span>}</p>
                       <div className="flex items-center gap-1 mt-0.5">
                         <ChevronDown className={cn("w-3 h-3 transition-transform text-muted-foreground", isExpanded && "rotate-180")} />
