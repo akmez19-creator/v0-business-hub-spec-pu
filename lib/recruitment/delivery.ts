@@ -4,7 +4,8 @@ import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, tra
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
-import { CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
+import { privateAnswer } from './private-answer'
+import { PRIVATE_REVIEW, PRIVATE_HELD, attachmentHold, CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
 import { channelAction } from './channel-action'
 import { channelCheck, channelReply, type ChannelVerdict } from './channel-reader'
 import { contextualAction } from './context-reply'
@@ -74,8 +75,9 @@ function yesAfterOk(pending:Turn[], previous:Turn|null, modeSince:Date) {
 
 // The channel is authoritative. No reply can attach an earlier "yes" to a
 // different staff question, an unrelated sale, or an ambiguous timestamp.
-async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=false,checkPrior=0,channel?:Turn['channelProof']) {
-  const {pending,previous}=channel && turns[0]?.correctedAnswer
+async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=false,checkPrior=0,channel?:Turn['channelProof'],privateCount=0) {
+  const {pending,previous}=privateCount
+    ? {pending:turns.slice(0,privateCount).reverse(),previous:turns[privateCount]} : channel && turns[0]?.correctedAnswer
     ? {pending:[turns[1],turns[0]],previous:turns[2]} : conversation(turns)
   if (pending.length>8) return false
   const expected=pending.slice().reverse().map(t=>({id:t.inbound_id,direction:'in',body:t.body}))
@@ -162,6 +164,7 @@ async function readingWork(db:Client,id:string,inbound:string) {
   const a=await byId(db,id)
   if (a.stage!=='new'||a.owner_id||!a.contact||a.channel==='manual') return null
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
+  if (t?.reason===PRIVATE_REVIEW) return null
   if (t?.reason===CHANNEL_REVIEW) {
     if (t.inbound_id!==inbound) return null
     const diary=await slots(db)
@@ -220,6 +223,16 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const a=await byId(db,id)
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   const automatic='inbound' in request
+  if (automatic && t?.reason===PRIVATE_REVIEW) {
+    if (t.inbound_id!==request.inbound || request.channel || request.background || request.interpretation ||
+        request.followup || request.review) return null
+    const action=privateAnswer(a,turns,c,await slots(db),true)
+    const proof=t.privateProof==='file' && t.body==='[Attachment]'?'attachment':'plain'
+    if (!action || !await sameExchange(db,a,action.history,false,0,proof,action.count)) return null
+    const superseded=turns.slice(1,action.count).filter(x=>x.reason===attachmentHold || x.reason===PRIVATE_REVIEW)
+      .map(x=>x.inbound_id)
+    return {actor:null,applicant:a,inbound:t.inbound_id,text:action.draft,booking:null,personalLimit:PERSONAL_BASE,superseded}
+  }
   if (automatic && (t?.reason===CHANNEL_REVIEW || request.channel)) {
     if (!t || t.inbound_id!==request.inbound || request.background || request.interpretation ||
         request.review || request.followup) return null
@@ -336,10 +349,12 @@ export async function previewRecovery(db:Client,id:string,inbound:string) {
 export async function reserve(db:Client,id:string,request:Manual|Automatic):Promise<Claim|null> {
   const next=await proposal(db,id,request,false)
   if (!next) {
-    if ('inbound' in request) await db.query(`update recruitment.turns set reply=null,
-      reason=case when reason=$9 then $10 when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
-      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9) and status is null and claimed is null and not resolved`,
-      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD])
+    if ('inbound' in request) await db.query(`update recruitment.turns t set reply=null,
+      reason=case when reason=$11 then $12 when reason=$9 then $10 when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
+      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9,$11) and status is null and claimed is null and not resolved
+        and (reason<>$11 or not exists(select from recruitment.turns n where n.applicant_id=t.applicant_id
+          and n.inbound_id<>t.inbound_id and n.received>=t.received))`,
+      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD,PRIVATE_REVIEW,PRIVATE_HELD])
     return null
   }
   const {actor,applicant:a,inbound,text,booking,personalLimit}=next
@@ -356,6 +371,14 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
   const updated=await db.query(`update recruitment.turns set claimed=clock_timestamp(),status='sending',reply=$3,reason=null
     where channel=$1 and inbound_id=$2 and status is null and resolved=false returning inbound_id`,[a.channel,inbound,text])
   if (!updated.rows.length) return conflict()
+  // These lines belong to this one verified answer. A superseded queue
+  // marker must not block the next message. Never clear an attempted send.
+  if ('superseded' in next && next.superseded?.length) {
+    const cleared=await db.query(`update recruitment.turns set reason=null where applicant_id=$1 and inbound_id=any($2::text[])
+      and reason in ($3,$4) and claimed is null and status is null and sent_at is null and outbound_id is null
+      and reply is null and not resolved and not restricted returning inbound_id`,[id,next.superseded,attachmentHold,PRIVATE_REVIEW])
+    if (cleared.rows.length!==next.superseded.length) return conflict()
+  }
   if (booking) {
     const saved=await db.query(`update recruitment.applicants set stage='scheduled',slot_id=$2,updated_at=now()
       where id=$1 and stage='new' and slot_id is null and owner_id is null returning id`,[id,booking.slot.id])

@@ -51,10 +51,16 @@ const areas=new Map<string,WorkRegion>([
 ])
 function parse(body:string):WorkRegion[]|null {
   if (body.length>180 || !/^[\p{Script=Latin} \r\n,.'’!&+/]+$/u.test(body)) return null
-  const text=body.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/\s+/g,' ').trim()
-    .replace(/[.!]+$/,'').replace(/,? (?:please|pls|thank you|thanks|merci|mersi|svp)$/,'')
-    .replace(/^(?:thanks|thank you|merci|mersi)[.,!]? /,'')
-    .replace(/^(?:i (?:would )?prefer(?: to work in)?|i['’]d prefer(?: to work in)?|my preferred work areas? (?:is|are)|je prefere(?: travailler dans)?|mo prefer(?: travay)?(?: dan)?) /,'')
+  const answer=body.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/\s+/g,' ').trim()
+    .replace(/[.!]+$/,'').replace(/,? (?:please|pls|plz|thank you|thanks|merci|mersi|svp)$/,'')
+    .replace(/^(?:thanks|thank you|merci(?: beaucoup)?|mersi)[.,!]? /,'')
+  // Only a complete request to work in the named regions can use the
+  // courtesy ending. A bare location or a conditional offer stays unclear.
+  const request=/^je (?:souhaiterais|voudrais|aimerais|prefere) travailler dans /
+  const text=request.test(answer)
+    ? answer.replace(request,'').replace(/,? si (?:c['’]est|ce (?:serait|serais)|cela est) possible$/,'')
+      .replace(/ et dans /g,' et ')
+    : answer.replace(/^(?:i (?:would )?prefer(?: to work in)?|i['’]d prefer(?: to work in)?|my preferred work areas? (?:is|are)|je prefere(?: travailler dans)?|mo prefer(?: travay)?(?: dan)?) /,'')
   if (/^(?:all (?:five )?(?:regions|areas)|toutes les regions|tou bann rezion)$/.test(text)) return [...names.en]
   // North West could be a single location. Require a separator, never
   // choose between alternatives or use a statement about residence.
