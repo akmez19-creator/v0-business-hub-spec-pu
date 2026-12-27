@@ -12,6 +12,8 @@ const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').
 
 // Only exact localities and established spellings. Never use a partial GPS search.
 function town(name: string) {
+  if (/^mare d ?albert$/.test(name)) return "Mare d'Albert"
+  if (name === 'mon desir vacoas') return 'Mon Desir Vacoas'
   if (name === 'rosehill') return 'Rose Hill'
   if (name === 'quatre borne') return 'Quatre Bornes'
   if (name === 'bbassin' || name === 'b bassin') return 'Beau Bassin'
@@ -75,6 +77,9 @@ export function needsHomeClarification(text: string, previous: string) {
   if (!questions(previous).includes('home')) return false
   const s = words(text)
   if (/^(?:north|south|east|west|nord|sud|est|ouest|grand port|plaines wilhems|savanne)$/.test(s)) return true
+  // Being in a town now does not establish residence.
+  const current = /^(?:i am|i m|im) in (.+)$/.exec(s)
+  if (current && town(current[1])) return true
   const places = s.replace(/^i (?:live|stay|reside) (?:in|at) /, '').split(/ (?:or|ou|ouswa|and|et|ek) /)
   return places.length === 2 && places.every(name => !!town(name))
 }
@@ -83,6 +88,12 @@ export function needsHomeClarification(text: string, previous: string) {
 // the entire answer, including an exact place when the applicant supplies one.
 function shortVehicleAnswer(s: string, pending: Question[]) {
   if (!pending.includes('vehicle')) return null
+  if (pending.includes('home')) {
+    // Keep informal spelling and vehicle lists local to this paired prompt.
+    const explicit = /^yes (?:i|l) (?:do have|have|ve) my own (?:transport|vehicles? car and moto|vehicle|car|van|motorcycle|bike|scooter)(?: (?:i am from|[il] live (?:at|in)))? (.+)$/.exec(s)
+    const place = explicit && town(explicit[1])
+    if (place) return {vehicle:'own' as const,home:place}
+  }
   const combined = /^yes (?:a |an )?(?:car|van|scooter|motorbike|motorcycle) am from (.+)$/.exec(s)
   if (combined && pending.includes('home')) {
     const place=town(combined[1])
@@ -154,9 +165,11 @@ export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): I
     }
     const corrected = CORRECTION.test(s)
     const answer = corrected ? s.replace(CORRECTION, '').trim() : s
+    const confirmsVehicle = pending.length===1 && pending[0]==='vehicle' &&
+      /^yes i (?:do )?have$/.test(words(text)) && !text.includes('?')
     const compact = shortVehicleAnswer(answer, pending)
     const home = compact?.home ?? homeAnswer(answer, pending.includes('home'), allowTown || corrected)
-    const vehicle = compact?.vehicle ?? vehicleAnswer(s, pending.includes('vehicle'))
+    const vehicle = confirmsVehicle ? 'own' : compact?.vehicle ?? vehicleAnswer(s, pending.includes('vehicle'))
     const licence = LICENCE.exec(s)
     const full = /\b(?:full ?time|temps plein|plein temps)\b/.test(s)
     const part = /\b(?:part ?time|temps partiel|mi temps)\b/.test(s)
@@ -169,7 +182,12 @@ export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): I
       facts.vehicle = facts.vehicle === 'none' && vehicle === 'own' && !corrected ? null : vehicle
       given.add('vehicle')
     }
-    if (pending.includes('licence') && ((pending.length===1 && s==='yes private car') || /^yes (?:it (?:is|s) valid|licen[cs]e for (?:motorcycle|car|bus)(?: (?:private car|and bus|and motorcycle)){0,2})$/.test(s))) {
+    // “Yes I have” answers the licence question when the only other
+    // prompt asks for a work preference. A plain “yes” remains ambiguous.
+    const licenceAnswer = /^yes i (?:do since ((?:19|20)\d\d)|(?:do )?have)$/.exec(words(text))
+    const hasLicence = licenceAnswer && !text.includes('?') && (!licenceAnswer[1] || Number(licenceAnswer[1]) <= new Date().getFullYear()) &&
+      pending.every(q => q==='licence'||q==='availability')
+    if (pending.includes('licence') && (hasLicence || (pending.length===1 && s==='yes private car') || /^yes (?:it (?:is|s) valid|licen[cs]e for (?:motorcycle|car|bus)(?: (?:private car|and bus|and motorcycle)){0,2})$/.test(s))) {
       facts.licence = facts.licence === 'invalid' ? null : 'valid'
       given.add('licence')
     } else if (licence) {

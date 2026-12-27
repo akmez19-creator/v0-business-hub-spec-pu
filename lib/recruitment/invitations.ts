@@ -68,7 +68,10 @@ export function offeredInterview(sent:string, slots:Slot[], place:string): {slot
 export function acceptedWindow(text:string, sent:string|null, slots:Slot[], place:string) {
   // Allow a comma in an existing phrase and a stretched standalone "oui"/"wi".
   // Preserve question marks, conditions and any other words for staff review.
-  const answer=text.trim().replace(/^(yes|oui|wi), ?(?=\p{L})/iu,'$1 ')
+  const answer=text.trim()
+    // An explicit yes can end with one thumbs-up. The emoji alone never counts.
+    .replace(/\s*👍[🏻-🏿]?\uFE0F?$/u,'')
+    .replace(/^(yes|oui|wi), ?(?=\p{L})/iu,'$1 ')
   if (!sent || !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présente?)?|wi(?: mo pou vini)?|(?:ou|w)i{2,6})[.!\s]*$/iu.test(answer)) return null
   const offered=offeredInterview(sent,slots,place)
   if (!offered) return null

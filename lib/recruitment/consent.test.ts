@@ -20,13 +20,13 @@ const session:Slot={
 const offer=applicationReceipt(false,'en',session,place)
 
 it('only extends explicit answers to a precise, still-open interview offer',()=>{
-  for(const text of ['Wiiii','Ouiii!','YES, please','Yes, I can attend','Yes,I confirm','Oui, je confirme','Wi, mo pou vini']) {
+  for(const text of ['Yes 👍🏻','YES👍','Oui 👍🏿','Wiiii','Ouiii!','YES, please','Yes, I can attend','Yes,I confirm','Oui, je confirme','Wi, mo pou vini']) {
     expect(acceptedWindow(text,offer,[session],place)?.slot,text).toBe(session)
     expect(acceptedWindow(text,applicationReceipt(false,'en'),[session],place)).toBeNull()
     expect(acceptedWindow(text,offer,[{...session,paused:true}],place)).toBeNull()
   }
   for(const text of ['Wiiii?', 'Ouiii mais pas lundi','No','Yes, I cannot attend','Yes, another day',
-    'yes, I confirm my order','Yes, cancel','Wi, mo pa pou vini','Yes, I can attend?','Oui, je confirme pas','Maybe','👍']) {
+    'yes, I confirm my order','Yes, cancel','Wi, mo pa pou vini','Yes, I can attend?','Oui, je confirme pas','Maybe','👍','👍🏻','No 👍','Yes? 👍','Yes if possible 👍','Yes 👍 tomorrow','Yes 👍👎']) {
     expect(acceptedWindow(text,offer,[session],place),text).toBeNull()
   }
   expect(offeredInterview(offer,[session],place)).toEqual({slot:session,lang:'en'})
@@ -77,6 +77,15 @@ async function reply(change:Record<string,unknown>={},body='Wiiii'){
 it('books the quoted open invitation once without asking a model',async()=>{
   await reply({from_user_id:'opaque-metadata'})
   expect(await contextForReading(db,applicant,'rsvp')).toBeNull()
+  const claim=await reserve(db,applicant,{inbound:'rsvp'})
+  expect(claim?.text).toContain('interview is confirmed')
+  expect(await reserve(db,applicant,{inbound:'rsvp'})).toBeNull()
+  expect((await pg.query('select slot_id,stage from recruitment.applicants')).rows)
+    .toEqual([{slot_id:session.id,stage:'scheduled'}])
+})
+
+it('accepts an explicit yes with a thumbs up only once for the actual open invitation',async()=>{
+  await reply({},'Yes 👍🏻')
   const claim=await reserve(db,applicant,{inbound:'rsvp'})
   expect(claim?.text).toContain('interview is confirmed')
   expect(await reserve(db,applicant,{inbound:'rsvp'})).toBeNull()
