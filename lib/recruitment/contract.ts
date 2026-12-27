@@ -23,6 +23,7 @@ export function bookable(slot: Slot, now = Date.now()) {
   return !slot.paused && (slot.end ? Date.parse(slot.end) > now : Date.parse(slot.start) > now && slot.booked < slot.capacity)
 }
 export type Applicant = {
+  replyState?: 'queued' | 'sending' | 'answered' | 'review' | 'other'
   id: string
   name: string
   channel: 'messenger' | 'whatsapp' | 'manual'
@@ -40,7 +41,9 @@ export type Applicant = {
   canReply: boolean
   sendStatus: 'sending' | 'sent' | 'failed' | 'unknown' | null
 }
+export type JobCommentSummary = {id:string, business:string, at:string, text:string, answered:boolean, hidden:boolean}
 export type Desk = {
+  jobComments?: JobCommentSummary[]
   capacity?: { used: number, limit: number, queued: number }
   role: Role
   revision: number

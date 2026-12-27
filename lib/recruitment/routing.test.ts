@@ -262,8 +262,8 @@ describe('approved recruitment wording', () => {
   })
   it.each(['What is the salary if I have no vehicle?', 'I don’t own a bike. What is the pay?', 'Quel salaire sans véhicule ?', 'Mo pena loto. Eski ena enn saler fix?'])('leaves the monthly amount for staff: %s', text => {
     const result = plan(text)
-    expect(result.draft).toMatch(/monthly|mensuel|par mwa/)
-    expect(result.draft).not.toMatch(/Rs|\d/)
+    expect(result.draft).toMatch(/team|équipe|lekip/)
+    expect(result.draft).not.toMatch(/Rs|\d|monthly|mensuel|par mwa|fixed|fixe/)
   })
   it.each(['Can I get Rs 100 instead?', 'Is Rs 75 the same in the south?', 'I had attend', 'Please cancel', 'Can I change my interview?',
     'I will be present', 'When is my confirmed interview?', 'Did I get the job?', 'Tell me the manager’s job details',

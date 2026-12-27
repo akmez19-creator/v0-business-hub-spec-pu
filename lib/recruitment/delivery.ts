@@ -8,6 +8,7 @@ import { isStaffForm } from './staff-form'
 import { verifiedAdTextSql } from './ad-text'
 import { recruitmentGreetingLanguage } from './routing'
 import { applicantFacts, conversation, dialogueMessages } from './conversation'
+import { reviewAfterReply } from './follow-up-replies'
 import { jobQuestion } from './questions'
 import { acceptedWindow, offeredInterview } from './invitations'
 import { isFollowUpInvitation } from './application'
@@ -78,6 +79,8 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
   if (previous?.reply && acceptedWindow(t.body,previous.reply,diary,c.settings.location)) return null
   const text=pending.map(x=>x.body).join('\n')
   if (jobQuestion({text,previous:previous?.reply??'',settings:c.settings,facts:applicantFacts(turns),diary,acknowledged:t.acknowledged})) return null
+  const proposed=plan(a,turns,c.settings,diary)
+  if ('routine' in proposed && proposed.routine) return null
   if (!await sameExchange(db,a,turns)) return null
   return dialogueMessages(turns)
 }
@@ -194,7 +197,7 @@ export async function settle(db:Client,claim:Claim,outbound:string|null) {
   const updated=await db.query(`update recruitment.turns set status=$3,outbound_id=$4,reason=$5,
     sent_at=case when $4::text is not null then clock_timestamp() end where channel=$1 and inbound_id=$2
     and status='sending' returning inbound_id`,[a.channel,inbound,outbound?'sent':'unknown',outbound,
-      outbound?null:'Send not confirmed. Check the original conversation before following up.'])
+      outbound?reviewAfterReply(claim.text):'Send not confirmed. Check the original conversation before following up.'])
   if (!updated.rows.length) return conflict()
   await audit(db,actor,a.name+(outbound?' · Reply accepted by provider':' · Check reply status'),a.id)
 }

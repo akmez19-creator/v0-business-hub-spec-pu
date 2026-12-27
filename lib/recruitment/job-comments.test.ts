@@ -66,3 +66,15 @@ it('never loses comments when recruitment is unavailable', async () => {
   connect.mockRejectedValueOnce(new Error('offline'))
   expect(await withJobComments([row])).toEqual([row])
 })
+
+it('uses the same job comment snapshot for both roles without sharing personal details',async()=>{
+  const {jobCommentOverview}=await import('./job-comments')
+  const item={...row,id:'comment-id',hidden:false,message:'Interested in a driver job 5000 9999'}
+  const list=[item,{...item,id:'order',message:'Cancel my order'}]
+  expect(jobCommentOverview(list,['101'],'admin')).toEqual([{
+    id:'comment-id',at:row.createdTime,text:'Interested in a driver job [hidden]',business:'MBM',answered:false,hidden:false,
+  }])
+  expect(jobCommentOverview(list,['101'],'storekeeper')).toEqual([{
+    id:'0',at:'',text:'',business:'',answered:false,hidden:false,
+  }])
+})

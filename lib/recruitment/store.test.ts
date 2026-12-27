@@ -931,6 +931,19 @@ it('shows a stopped queue entry for staff instead of promising a delayed reply',
   expect(current.applicants[0].reason).toMatch(/no longer queued/i)
 })
 
+it('keeps queued, answered, and failed states distinct',async()=>{
+  const {waitForCapacity}=await import('./pending')
+  const [opening]=await openingFromWhatsApp(infoText,'ad')
+  await waitForCapacity(db,opening.id,opening.inbound,null)
+  expect((await desk()).applicants[0].replyState).toBe('queued')
+  const claim=await reserve(db,opening.id,opening)
+  expect((await desk()).applicants[0].replyState).toBe('sending')
+  await settle(db,claim!,'wa-sent')
+  expect((await desk()).applicants[0].replyState).toBe('answered')
+  await pg.exec("update recruitment.turns set status='failed',reason='Check the original chat'")
+  expect((await desk()).applicants[0].replyState).toBe('review')
+})
+
 it('reserves slot 240 once across channels and businesses, then releases the queue as the hour rolls',async()=>{
   const {pendingReplies}=await import('./pending')
   const [opening]=await openingFromWhatsApp(infoText,'ad')
@@ -996,4 +1009,113 @@ it('keeps the five ordinary reply limit even with shared capacity available',asy
   expect((await previewRecovery(db,applicantId,latest.inbound))?.text).toBeTruthy()
   expect(await reserve(db,applicantId,latest)).toBeNull()
   expect((await desk()).capacity).toEqual({used:5,limit:240,queued:1})
+})
+
+async function deliveredApplicationForm() {
+  const {LEGACY_STAFF_FORM}=await import('./staff-form')
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open","location":"La Marie","rate":91}'::jsonb`)
+  await save({type:'createWindow',start:'2088-02-02T06:00:00Z',end:'2088-02-02T08:00:00Z',autoInvite:true})
+  await message('applying','I want to apply for a job',145)
+  const [opening]=await ingest(db)
+  await message('team-form',LEGACY_STAFF_FORM,120,'out')
+  return opening.id
+}
+
+it('joins ordered labelled answers after a delivered team form, keeping private fields local and requiring acceptance',async()=>{
+  const id=await deliveredApplicationForm()
+  await message('part-a','Full name: Example Applicant\nContact number: 50000000\nResidential area: Curepipe',55)
+  await message('part-b','Driving licence: Car\nOwn vehicle: Yes',40)
+  await message('part-c','Availability: Part time',30)
+  expect(await ingest(db)).toEqual([{id,inbound:'part-c'}])
+  expect(await contextForReading(db,id,'part-c')).toBeNull()
+  expect(await reserve(db,id,{inbound:'part-b'})).toBeNull()
+  const offer=await reserve(db,id,{inbound:'part-c'})
+  expect(offer?.text).toMatch(/part-time work.*\n\nYou’re invited/)
+  expect(offer?.text).not.toMatch(/50000000|Example Applicant|Rs 75|confirmed/i)
+  expect(await reserve(db,id,{inbound:'part-c'})).toBeNull()
+  expect((await desk()).slots[0].booked).toBe(0)
+  await settle(db,offer!,'offer')
+  await message('offer',offer!.text,20,'out')
+  await message('accept','YES',10)
+  await ingest(db)
+  expect((await reserve(db,id,{inbound:'accept'}))?.text).toMatch(/interview is confirmed/i)
+  expect((await desk()).slots[0].booked).toBe(1)
+})
+
+it.each([
+  ['What should I bring?',/photocopy[\s\S]*BRN/i],
+  ['Where is the interview?',/10:00–12:00\nLa Marie/],
+  ['How much do you pay?',/Rs 91 per successful customer delivery/],
+] as const)('answers a verified FAQ after the team form using current settings only · %s',async(text,expected)=>{
+  const id=await deliveredApplicationForm()
+  await message('question',text,20)
+  await ingest(db)
+  expect(await contextForReading(db,id,'question')).toBeNull()
+  const answer=await reserve(db,id,{inbound:'question'})
+  expect(answer?.text).toMatch(expected)
+  expect(answer?.text).not.toMatch(/Rs 75|reply YES|confirmed|scheduled|booked/i)
+  expect((await desk()).slots[0].booked).toBe(0)
+})
+
+it.each(['bare yes','fuel','duplicate','unlabelled','mixed','gap','tie','interrupted','taken','faq off'])(
+  'stops unsafe replies after team form · %s',async scenario=>{
+    const id=await deliveredApplicationForm()
+    let last='Driving licence: Car\nAvailability: Part time'
+    if (scenario==='bare yes') last='YES'
+    else if (scenario==='fuel') last='Can you pay for fuel?'
+    else if (scenario==='faq off' || scenario==='taken') {
+      last='What documents should I bring?'
+      if (scenario==='faq off') await pg.exec(`update recruitment.control set settings=settings||'{"faq":false}'::jsonb`)
+      else await save({type:'take',id},store)
+    } else {
+      await message('first','Residential area: Curepipe\nOwn vehicle: Yes',scenario==='gap'?100:40)
+      if (scenario==='duplicate') last+='\nOwn vehicle: No'
+      if (scenario==='mixed') last+='\nI want to apply for a job and cancel my order'
+      if (scenario==='unlabelled') last='YES\n'+last
+      if (scenario==='interrupted') await message('sales','What is the price of the fan?',30)
+    }
+    await message('last',last,15)
+    if (scenario==='tie') await pg.exec("update messenger_messages set created_at=(select created_at from messenger_messages where mid='first') where mid='last'")
+    await ingest(db)
+    expect(await reserve(db,id,{inbound:'last'})).toBeNull()
+    expect((await desk()).slots[0].booked).toBe(0)
+  })
+
+it('acknowledges a verified terms question once and leaves the actual question for staff',async()=>{
+  const [opening]=await openingFromWhatsApp(infoText,'ad')
+  const first=await reserve(db,opening.id,opening)
+  await settle(db,first!,'intro')
+  await pg.query("insert into whatsapp_messages values($1,$2,'intro','out',$3,now()-interval '12 seconds','{}',null,null,'text','delivered')",[number,person,first!.text])
+  const body='Who pays for fuel?'
+  const raw={id:'fuel',from:person,type:'text',text:{body},_inbox:{contentSource:'webhook'}}
+  await pg.query("insert into whatsapp_messages values($1,$2,'fuel','in',$3,now()-interval '6 seconds',$4::jsonb,null,null,'text',null)",[number,person,body,JSON.stringify(raw)])
+  const [turn]=await ingest(db)
+  expect(await contextForReading(db,turn.id,turn.inbound)).toBeNull()
+  const answer=await reserve(db,turn.id,turn)
+  expect(answer?.text).toMatch(/fuel.*recruitment team/)
+  expect(answer?.text).not.toMatch(/Rs|interview|booked/)
+  await settle(db,answer!,'ack')
+  expect((await desk()).applicants[0]).toMatchObject({replyState:'review',sendStatus:'sent',reason:expect.stringMatching(/working terms/)})
+  expect(await reserve(db,turn.id,turn)).toBeNull()
+})
+
+it('acknowledges a private unlabelled application after the actual form without pretending to read the fields',async()=>{
+  const id=await deliveredApplicationForm()
+  await message('details','Applicant\nRoyal Road\n50000000\nOwn vehicle\nPart time\nAvailable',30)
+  await ingest(db)
+  expect(await contextForReading(db,id,'details')).toBeNull()
+  const reply=await reserve(db,id,{inbound:'details'})
+  expect(reply?.text).toMatch(/team will review/)
+  expect(reply?.text).not.toMatch(/50000000|Royal|invited|booked|full.time/)
+  await settle(db,reply!,'receipt')
+  expect((await desk()).applicants[0].replyState).toBe('review')
+  expect((await desk()).slots[0].booked).toBe(0)
+})
+
+it('answers a first role question and asks only for missing information',async()=>{
+  await pg.exec("update recruitment.control set settings=settings||'{\"mode\":\"automatic\"}'::jsonb")
+  await message('role','Hello\nI saw that you are hiring for riders?\nCan I ask you how it really works?\nThank you')
+  const [turn]=await ingest(db)
+  const answer=await reserve(db,turn.id,turn)
+  expect(answer?.text).toMatch(/deliver parcels.*apply.*own vehicle/)
 })

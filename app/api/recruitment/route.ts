@@ -1,3 +1,5 @@
+import { listCachedComments } from '@/lib/facebook/comment-cache'
+import { jobCommentOverview } from '@/lib/recruitment/job-comments'
 import { phoneContext } from '@/lib/admin-account-panel/server'
 import { createClient } from '@/lib/supabase/server'
 import { actorFor, change, readDesk, transaction } from '@/lib/recruitment/store'
@@ -24,6 +26,11 @@ async function handle(request:Request) {
       else await transaction(async db=>change(db,await actorFor(db,user.id,true),cmd))
     }
     const desk=await transaction(async db=>readDesk(db,await actorFor(db,user.id)),true)
+    // Reuse the same local list as Lead Desk. No Meta sync or public send
+    // occurs when opening the overview. Keep this optional source isolated.
+    try {
+      desk.jobComments=jobCommentOverview(await listCachedComments(),desk.settings.adIds,desk.role)
+    } catch { /* Show unavailable instead of reporting zero when the cache is down. */ }
     return Response.json(desk,{headers})
   } catch (e) {
     if (e instanceof RecruitmentError) return Response.json({error:e.message},{status:e.status,headers})

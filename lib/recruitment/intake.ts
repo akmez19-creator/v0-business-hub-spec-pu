@@ -83,6 +83,11 @@ export function needsHomeClarification(text: string, previous: string) {
 // the entire answer, including an exact place when the applicant supplies one.
 function shortVehicleAnswer(s: string, pending: Question[]) {
   if (!pending.includes('vehicle')) return null
+  const combined = /^yes (?:a |an )?(?:car|van|scooter|motorbike|motorcycle) am from (.+)$/.exec(s)
+  if (combined && pending.includes('home')) {
+    const place=town(combined[1])
+    if (place) return {vehicle:'own' as const,home:place}
+  }
   const compact = /^(no vehicle|yes (?:own |private )?(?:car|van|vehicle|scooter|motorcycle|motorbike|bike))(?: (.+))?$/.exec(s)
   const vehicle: 'own' | 'none' = compact?.[1] === 'no vehicle' ? 'none' : 'own'
   if (compact && !compact[2]) return { vehicle, home: null }

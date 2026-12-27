@@ -70,3 +70,16 @@ export function identifyJobComments<T extends Comment>(rows: T[], ids: unknown[]
     return { ...c, jobAdComment: true, ...(answeredAfterLastComment(c) ? {jobCommentAnswered: true} : {}) }
   })
 }
+
+// Match Lead Desk's current cache. Never attach public names or phone numbers
+// to an application. Storekeepers only receive anonymous counter entries.
+export function jobCommentOverview(rows: (Comment & {id:string, hidden:boolean})[], ids:string[], role:'admin'|'storekeeper') {
+  const result=identifyJobComments(rows,ids).filter(c=>c.jobAdComment)
+  return result.map((c,i)=>({
+    id:role==='admin' ? c.id : String(i),
+    at:role==='admin' ? c.createdTime : '',
+    business:role==='admin' ? Object.values(AUTOPILOT_BUSINESSES).find(b=>b.pageId===c.pageId)?.code??'' : '',
+    text:role==='admin' ? c.message.replace(/\S+@\S+|https?:\/\/\S+|(?:\+?\p{Nd}[^\p{L}\p{Nd}]*){6,}\p{Nd}/gu,'[hidden]').slice(0,180) : '',
+    answered:c.jobCommentAnswered===true, hidden:c.hidden,
+  }))
+}

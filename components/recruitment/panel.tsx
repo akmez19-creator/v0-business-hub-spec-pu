@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { CalendarDays, History, Inbox, Pause, RefreshCw, Settings2, Users } from 'lucide-react'
 import { muToday } from '../../lib/business-date'
 import type { Action, Desk, Settings, Slot } from '@/lib/recruitment/contract'
-import { ApplicantDetail, Applicants, interviewTime, needsAttention, when, windowReminder, type Save } from './applicants'
+import { ApplicantDetail, Applicants, RecruitmentOverview, interviewTime, needsStaff, when, windowReminder, type ReplyFilter, type Save } from './applicants'
 import s from './panel.module.css'
 
 const tabs = [
@@ -18,6 +18,7 @@ const intake = { open: 'Open', waitlist: 'Waitlist', closed: 'Closed' }
 export function RecruitmentPanel() {
   const [desk, setDesk] = useState<Desk>()
   const [tab, setTab] = useState<Tab>('Applicants')
+  const [replyFilter, setReplyFilter] = useState<ReplyFilter>('all')
   const [selected, select] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -67,7 +68,7 @@ export function RecruitmentPanel() {
   const save: Save = action => load(action, desk?.revision)
   const current = desk?.applicants.find(a => a.id === selected)
   const admin = desk?.role === 'admin'
-  const waiting = desk?.applicants.filter(needsAttention).length
+  const waiting = desk?.applicants.filter(needsStaff).length
   function navigate(next: Tab, id?: string) {
     setTab(next)
     select(id)
@@ -89,7 +90,7 @@ export function RecruitmentPanel() {
         </div>
         <div className={s.row}>
           {desk && desk.settings.mode !== 'paused' && <button onClick={() => save({ type: 'pause' })}><Pause size={16} /> Pause recruitment AI</button>}
-          <button onClick={() => load()} aria-label="Refresh recruitment"><RefreshCw size={17} className={busy ? 'animate-spin' : ''} />Refresh</button>
+          <button type="button" onClick={() => load()} aria-label="Refresh recruitment"><RefreshCw size={17} className={busy ? 'animate-spin' : ''} />Refresh</button>
         </div>
       </div>
       {desk?.settings.mode === 'paused' && <small>Automatic replies are paused. Staff can still send permitted manual replies and manage interviews.</small>}
@@ -112,7 +113,10 @@ export function RecruitmentPanel() {
             <div className={s.grow}>{action}</div>
           </div>)}
         </div>
-        : <Applicants key={tab} desk={desk} followUp={tab === 'Follow-up'} save={save} open={id => navigate(tab, id)} />)}
+        : <>
+          {tab === 'Applicants' && <RecruitmentOverview desk={desk} filter={replyFilter} onFilter={setReplyFilter} />}
+          <Applicants key={tab} desk={desk} followUp={tab === 'Follow-up'} filter={tab === 'Applicants' ? replyFilter : 'all'} save={save} open={id => navigate(tab, id)} />
+        </>)}
     </fieldset>
   </section>
 }
@@ -156,7 +160,7 @@ function Controls({ settings, save }: { settings: Settings, save: Save }) {
       <div className={s.card + ' ' + s.stack}>
         <h2>Job details</h2>
         <label>Own vehicle · Rs per successful customer delivery<input name="rate" type="number" min={1} max={9999} required defaultValue={settings.rate} /></label>
-        <small>This rate is for recruitment replies only. Payroll stays unchanged. Staff confirm the monthly salary for applicants without a vehicle.</small>
+        <small>This rate is for recruitment replies only. Payroll stays unchanged. Staff confirm pay terms for applicants without a vehicle.</small>
         <label>Interview location<input name="location" maxLength={180} defaultValue={settings.location} /></label>
         <label>Meta recruitment ad IDs<textarea name="ads" rows={4} defaultValue={settings.adIds.join('\n')} /></label>
         <small>Use up to 50 numeric ad IDs, one per line. Include only ads for rider vacancies.</small>

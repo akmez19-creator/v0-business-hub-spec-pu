@@ -18,12 +18,12 @@ export function intakeQuestions(facts:IntakeFacts,lang:Lang) {
 
 export function payAnswer(rate:number, vehicle:IntakeFacts['vehicle'],lang:Lang) {
   if (!Number.isInteger(rate)||rate<1||rate>9999) return null
-  const monthly=local(lang,'For rider recruitment without a vehicle, the team can confirm the fixed monthly salary.', 'Pour le recrutement sans véhicule, notre équipe peut vous préciser le salaire mensuel fixe.', 'Pou travay livreur san veyikil, nou lekip kapav konfirm saler fix par mwa.')
-  if (vehicle==='none') return monthly
+  const withoutVehicle=local(lang,'If you don’t have your own vehicle, our recruitment team can confirm the pay terms.', 'Sans véhicule, notre équipe de recrutement pourra vous préciser les conditions de rémunération.', 'Si ou pena ou prop veyikil, nou lekip rekritman kapav konfirm kouma pou pey ou.')
+  if (vehicle==='none') return withoutVehicle
   const own=local(lang,'For rider recruitment with your own vehicle, the rate is Rs '+rate+' per successful customer delivery.',
     'Pour le recrutement avec votre propre véhicule, le tarif est de Rs '+rate+' par livraison réussie par client.',
     'Pou travay livreur avek ou prop veyikil, tarif-la Rs '+rate+' par livrezon reisi par kliyan.')
-  return vehicle==='own'?own:own+' '+monthly
+  return vehicle==='own'?own:own+' '+withoutVehicle
 }
 
 type Topic = 'documents'|'venue'|'time'|'role'|'pay'|'requirements'
@@ -97,15 +97,19 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
     const next=!facts.home && !facts.vehicle ? questions[1] : questions[0]
     if (next) return local(language,'Thanks for getting back to us.','Merci pour votre réponse.','Mersi pou ou repons.')+' '+next
   }
+  // Remove only a complete introductory message, never a clause containing
+  // another request. Salary and work-pattern questions may follow the ad.
+  const linesIn=text.split('\n')
+  while (linesIn.length>1 && /^(?:hello[!,. ]*)?can i get more info(?:rmation)? on this[?!. ]*$/i.test(linesIn[0].trim())) linesIn.shift()
   // A request about work patterns is not a declaration of availability.
   // Explain only established pay, leaving shift and vacancy questions to staff.
-  const workPattern=/^(?:(?:is it |details of )?(?:both )?(?:full ?time (?:or|and|n) part ?time|part ?time (?:or|and|n) full ?time)(?: plz| pls| please)?|how much for full ?time and part ?time)$/.test(normalize(text))
+  const workPattern=/^(?:(?:is it |details of |info about )?(?:both )?(?:full ?time (?:or|and|n) part ?time|part ?time (?:or|and|n) full ?time)(?: plz| pls| please)?(?: thanks)?|how much for full ?time and part ?time)$/.test(normalize(linesIn.join(' ')))
   if (workPattern && !booked && !acknowledged && settings.collect) {
     const pay=payAnswer(settings.rate,facts.vehicle,'en')
     if (!pay) return null
     return pay+' Our recruitment team can confirm which shifts are available. '+(intakeQuestions(facts,'en')[0]??'Which working hours would suit you?')
   }
-  const pieces=text.split(/[?\n]+/u).map(v=>v.trim()).filter(Boolean)
+  const pieces=linesIn.join('\n').split(/[?\n]+/u).map(v=>v.trim()).filter(Boolean)
   if (!pieces.length || pieces.length>3) return null
   const topics=new Set(pieces.map(directTopic))
   // A free-form question can use only an approved topic. The model cannot
