@@ -7,6 +7,8 @@ import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { classifyRecruitment, recruitmentGreetingLanguage } from './routing'
 import { verifiedAdTextSql } from './ad-text'
 import { isStaffForm, staffFormFacts } from './staff-form'
+import { endsRecruitmentExchange, isRecruitmentThanks } from './closing'
+import { reviewAfterReply } from './follow-up-replies'
 
 type Channel = 'messenger' | 'whatsapp'
 type Summary = { lastFromCustomer?: boolean } & (
@@ -17,6 +19,7 @@ type Event = {
   idx: number; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
   provider_confirmed: boolean; plain: boolean; fresh: boolean; registered_ad: boolean; other_ad: boolean
   claimed: boolean | null; outbound_id: string | null; sent_reply: string | null
+  closing_candidate: boolean; sent_at: Date | null; reason: string | null
 }
 
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
@@ -60,6 +63,9 @@ function ownershipQuery(channel: Channel) {
       (m.ad_id is not null and c.settings->'adIds' ? m.ad_id) as registered_ad,
       (m.ad_id is not null and not coalesce(c.settings->'adIds' ? m.ad_id, false)) as other_ad,
       (t.applicant_id = a.id and not t.restricted and t.body = m.body and t.received = date_trunc('milliseconds',m.created_at)) as claimed,
+      (m.original and m.ad_id is null and a.owner_id is null and t.status is null and t.claimed is null
+        and t.outbound_id is null and t.sent_at is null and t.reason is null) as closing_candidate,
+      t.sent_at, t.reason,
       t.outbound_id, case when t.status = 'sent' then t.reply end as sent_reply
     from jsonb_to_recordset($1::jsonb) p(idx int, business text, owner_id text, contact text, incoming_at timestamptz)
     left join recruitment.applicants a on a.channel = $2 and a.business = p.business and a.contact = p.contact
@@ -138,6 +144,12 @@ function owned(row: Summary, events: Event[]) {
       // through Postgres as a replacement character, including the staff form.
       snippet !== (whatsapp ? last.body.slice(0, 200).replace(/[\ud800-\udbff]$/, '\ufffd') : last.body.trim())) return false
 
+  return verifiedExchange(events, whatsapp)
+}
+
+function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth) {
+  const [last] = events
+  if (!last?.body || !last.plain) return false
   let firstInbound = 0
   if (last.direction === 'out') {
     // A member of staff sometimes sends the exact application form after the
@@ -177,14 +189,30 @@ function owned(row: Summary, events: Event[]) {
         !m.body || isCancellationRequest(m.body) || isAfterSalesMessage(m.body) ||
         classifyRecruitment({ text: m.body, recentJob: !m.other_ad }) !== 'job') return false
   }
-  return events.length < depth
+  return events.length < limit
+}
+
+// Only the one inbound directly after a successful answer can close an
+// application here. Recheck the earlier exchange too: the current ownership
+// check stops when it reaches an outbound and cannot establish what it answered.
+function closingThanks(channel: Channel, events: Event[]) {
+  const [last, reply, request] = events
+  if (!last.claimed || !last.closing_candidate || !isRecruitmentThanks(last.body) ||
+      reply?.direction !== 'out' || !reply.plain || !reply.body || !endsRecruitmentExchange(reply.body) ||
+      request?.direction !== 'in' || !request.claimed || !request.sent_at ||
+      (request.reason !== null && request.reason !== reviewAfterReply(reply.body)) ||
+      request.outbound_id !== reply.id || request.sent_reply !== reply.body ||
+      last.created_at <= request.sent_at || last.created_at <= reply.created_at ||
+      last.created_at.getTime() - reply.created_at.getTime() >= 7 * 86400_000) return false
+  const previous = events.slice(1)
+  return answered(channel, previous) && verifiedExchange(previous, channel === 'whatsapp', depth - 1)
 }
 
 /** A display hint for this snapshot only. Do not expose applications, remove
  * conversations, or assume a previous application owns the next message. */
 export async function withRecruitmentOwnership<T extends Summary>(
   channel: Channel, rows: T[], reader?: Pick<Client, 'query'>,
-): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean })[]> {
+): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean; recruitmentClosingAck?: boolean })[]> {
   const targets = rows.flatMap((row, idx) => {
     const whatsapp = 'waId' in row
     if (whatsapp !== (channel === 'whatsapp')) return []
@@ -211,7 +239,8 @@ export async function withRecruitmentOwnership<T extends Summary>(
     return rows.map((row, idx) => {
       const history = byRow.get(idx)
       if (!history || !owned(row, history)) return row
-      return { ...row, recruitment: true, ...(answered(channel, history) ? { recruitmentAnswered: true } : {}) }
+      return { ...row, recruitment: true, ...(answered(channel, history) ? { recruitmentAnswered: true } : {}),
+        ...(closingThanks(channel, history) ? { recruitmentClosingAck: true } : {}) }
     })
   } catch {
     // The optional recruitment schema, query or summary can be unavailable.

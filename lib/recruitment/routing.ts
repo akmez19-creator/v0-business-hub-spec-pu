@@ -4,7 +4,7 @@ import type { Settings, Slot, Stage } from './contract'
 import type { Reading } from './understand'
 import { interviewDocuments, invitation, type Lang } from './invitations'
 import { alreadyApplied, applicationReceipt } from './application'
-import { intakeFacts, type IntakeFacts } from './intake'
+import { intakeConfirmation, intakeFacts, type IntakeFacts } from './intake'
 import { intakeQuestions, payAnswer } from './questions'
 
 const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -171,6 +171,10 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
     ...(input.lastReply?[{role:'team' as const,text:input.lastReply}]:[]),
     ...text.split('\n').map(text=>({role:'applicant' as const,text})),
   ])
+  // A verified short answer is handled by routineReply when eligible.
+  // Never fall through to a generic offer when the conversation is blocked.
+  if (input.lastReply && intakeConfirmation(input.lastReply,text))
+    return hold('Check the application and the latest question.')
   const apply = APPLY.test(s) || reading?.intent==='apply'
   const next = NEXT.test(s) || reading?.intent==='next'
   const question = apply || next

@@ -70,6 +70,25 @@ describe('Recruitment and the Lead Desk', () => {
     expect(queueThreads({ comments: {}, marks: {}, stars: {}, messenger: { conversations: [{ ...messenger, recruitmentAnswered: false }] },
       whatsapp: { contacts: [{ ...wa, recruitmentAnswered: false }] } }, now)).toEqual([])
   })
+  it('keeps a verified job close in All and search, and counts unverified thanks as waiting', () => {
+    const last = { messageCount: 3, recruitmentAnswered: false, lastFromCustomer: true }
+    const chats = [
+      fromWhatsApp({ ...wa, ...last, lastSnippet: 'Thanks', recruitmentClosingAck: true }),
+      fromMessenger({ ...messenger, ...last, snippet: 'OK', recruitmentClosingAck: true }),
+    ]
+    expect(newestConversations(chats, 'all', now)).toEqual(chats)
+    expect(filterThreads(chats, {channel: 'all', ad: 'all', query: 'recruitment', unreadOnly: false})).toEqual(chats)
+    expect(newestConversations(chats, 'needs-reply-24h', now)).toEqual([])
+    expect(newestConversations(chats, 'needs-action', now)).toEqual([])
+    expect(chats.every(chat => isClosed(chat) && !leadWaiting(chat) && !isClientThread(chat))).toBe(true)
+    const uncertain = [
+      fromWhatsApp({ ...wa, ...last, lastSnippet: 'Thanks' }),
+      fromMessenger({ ...messenger, ...last, snippet: 'OK' }),
+    ]
+    expect(newestConversations(uncertain, 'needs-reply-24h', now)).toEqual(uncertain)
+    expect(leadWaiting(fromMessenger({ ...messenger, ...last, recruitment: false, recruitmentClosingAck: true }))).toBe(true)
+  })
+
   it('keeps older and answered public jobs searchable in Job comments and shows pending jobs in Leads', () => {
     const recent = { id: 'job', pageId, message: 'Driver application', createdTime: iso(1), needsReply: false, replies: [], jobAdComment: true }
     const mixed = { ...recent, id: 'mixed', message: 'Driver job and please change my delivery', needsReply: true, jobAdComment: false }

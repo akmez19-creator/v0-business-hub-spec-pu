@@ -67,8 +67,45 @@ function questions(text: string): Question[] {
   return prompts
 }
 
+// The question must be the complete sent message. A matching fragment of
+// a staff conversation, product enquiry or interview is never sufficient.
+const manualVehicle=new Set([
+  'Thanks for sending your details. Do you have your own vehicle for deliveries?',
+  'Thanks for sending your application. Do you have your own vehicle for deliveries?',
+])
+const manualLicence='Thanks for sending your details. Is your driving licence currently valid?'
+const sharedLicence='Thanks for sharing your vehicle and availability. Do you have a valid driving licence?'
+const formPrefix='Thanks for sending your rider application details. '
+const opening='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
+
+export function isFormQuestion(text:string) {
+  return manualVehicle.has(text) || text===manualLicence || text===sharedLicence || text.startsWith(formPrefix)
+}
+
+export function intakeConfirmation(previous:string, text:string) {
+  if (/[\r\n]/.test(text)) return null
+  const answer=text.trim().normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[.!]+$/,'').trim()
+  const affirmative=/^yes(?:,? i (?:do|have|do have|have one))?$/.test(answer)
+  if ((manualVehicle.has(previous) || previous===formPrefix+'Do you have your own vehicle?') && affirmative)
+    return {vehicle:'own' as const}
+  if ((previous===manualLicence || previous===sharedLicence || previous===formPrefix+'Do you have a valid driving licence?') &&
+      (affirmative || /^yes,? more than [1-9]\d? ?(?:yrs?|years?)$/.test(answer))) return {licence:'valid' as const}
+  if ((previous==='Thanks for the details. Do you have your own vehicle?' || manualVehicle.has(previous) ||
+       previous===formPrefix+'Do you have your own vehicle?') &&
+      /^yes,? a (?:motorcycle|motorbike|car|bike|scooter|van)$/.test(answer)) return {vehicle:'own' as const}
+  if (previous===opening) {
+    const regional=/^yes,? own vehicle (?:i )?live in the (south|west|east) ([a-z '.-]+)$/.exec(answer)
+    if (regional) {
+      const home=town(words(regional[2]))
+      const zone=home && zoneForLocality(home)
+      if (home && zone?.split(' - ')[0]===regional[1].toUpperCase()) return {vehicle:'own' as const,home}
+    }
+  }
+  return null
+}
+
 export function isIntakePrompt(text:string) {
-  return questions(text).length>0
+  return manualVehicle.has(text) || text===manualLicence || questions(text).length>0
 }
 
 // Ask for a precise village only after an actual home question. Don't
@@ -151,11 +188,23 @@ function statements(text: string) {
 export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): IntakeFacts {
   const facts: IntakeFacts = seed ? {...seed} : { vehicle: null, home: null, licence: null, availability: null }
   let pending: Question[] = []
+  let lastPrompt=''
   let allowTown = true
   for (const { role, text } of messages) {
     if (role === 'team') {
+      lastPrompt=text
       pending = questions(text)
       allowTown = pending.includes('home')
+      continue
+    }
+    const confirmation=intakeConfirmation(lastPrompt,text)
+    lastPrompt=''
+    if (confirmation) {
+      if (confirmation.vehicle) facts.vehicle=facts.vehicle==='none' ? null : 'own'
+      if (confirmation.home) facts.home=facts.home && facts.home!==confirmation.home ? null : confirmation.home
+      if (confirmation.licence) facts.licence=facts.licence==='invalid' ? 'invalid' : 'valid'
+      pending=[]
+      allowTown=false
       continue
     }
     const s = statements(text)

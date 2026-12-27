@@ -25,10 +25,10 @@ const detail = (changes: Partial<Applicant> = {}, role: Desk['role'] = 'storekee
 )
 
 describe('Recruitment overview', () => {
-  const states: Applicant['replyState'][] = ['queued', 'sending', 'answered', 'review', 'other', undefined]
+  const states: Applicant['replyState'][] = ['queued', 'sending', 'answered', 'review', 'finished', 'other', undefined]
   const applicants = states.map((replyState, i) => ({
     ...sample, id: String(i), name: 'Rider-' + i, replyState,
-    reason: i === 0 || i === 3 ? 'Follow up' : null,
+    reason: i === 0 ? 'Waiting for capacity' : i === 2 ? 'Original application note' : null,
   }))
   const base = { ...desk, applicants }
   const overview = (source: Desk, filter: ReplyFilter = 'all') => renderToStaticMarkup(
@@ -38,17 +38,48 @@ describe('Recruitment overview', () => {
     <Applicants desk={base} filter={filter} followUp={followUp} open={() => {}} save={save} />,
   ).match(/Rider-\d/g) ?? []
   it('counts each application once and groups sending with queued without adding queued replies to staff Follow-up', () => {
-    expect(list('all')).toHaveLength(6)
-    const buckets = [list('queued'), list('answered'), list('review'), list('other')]
-    expect(buckets).toEqual([['Rider-0','Rider-1'],['Rider-2'],['Rider-3'],['Rider-4','Rider-5']])
+    expect(list('all')).toHaveLength(7)
+    const buckets = [list('queued'), list('answered'), list('review'), list('finished'), list('other')]
+    expect(buckets).toEqual([['Rider-0','Rider-1'],['Rider-2'],['Rider-3'],['Rider-4'],['Rider-5','Rider-6']])
     expect(buckets.flat()).toEqual(list('all'))
     expect(list('answered', true)).toEqual(['Rider-3'])
     expect(renderToStaticMarkup(<Applicants desk={base} filter="queued" followUp={false} open={() => {}} save={save} />)).not.toContain('text-amber-200')
     const html = overview(base, 'review')
     expect(html.match(/aria-pressed="true"/g)).toHaveLength(1)
-    expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toContain('6 All 2 Queued 1 Answered 1 Waiting for team 2 Other')
+    expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toContain('7 All 1 Needs attention 2 Queued 1 Answered 1 No reply needed 2 Other')
+    expect(html).toContain('aria-label="Needs attention, 1 application"')
+    expect(html).toContain('aria-label="Queued, 2 applications"')
     expect(html).toContain('Comment status unavailable')
     expect(renderToStaticMarkup(<RecruitmentPanel />)).toContain('Refresh recruitment')
+  })
+
+  it('keeps acknowledgements and answered notes out of Follow-up without hiding them in the overview', () => {
+    const html = overview(base, 'finished')
+    expect(html).toContain('aria-pressed="true" aria-label="No reply needed, 1 application"')
+    expect(html).toContain('application stage stays the same')
+    expect(list('finished', true)).toEqual(list('review'))
+    const answered = renderToStaticMarkup(<Applicants desk={base} filter="answered" followUp={false} open={() => {}} save={save} />)
+    expect(answered).toContain('Original application note')
+    expect(answered).not.toContain('Follow up')
+    expect(detail({replyState:'answered',reason:'Original application note'})).toContain('Original application note')
+    const closed = detail({replyState:'finished',stage:'scheduled',slotId:'future'})
+    expect(closed).toContain('No reply needed')
+    expect(closed).toContain('Scheduled')
+  })
+
+  it('includes legacy warnings and uncertain sends in both review lists', () => {
+    const source: Desk = {...base,applicants:[
+      {...sample,name:'Legacy',reason:'Check latest message'},
+      {...sample,id:'2',name:'Pending check',sendStatus:'unknown'},
+      {...sample,id:'3',name:'Failed',sendStatus:'failed'},
+      {...sample,id:'4',name:'In progress',sendStatus:'sending'},
+    ]}
+    for (const followUp of [false,true]) {
+      const html=renderToStaticMarkup(<Applicants desk={source} filter="review" followUp={followUp} open={() => {}} save={save} />)
+      for (const text of ['Needs attention · 3','Check latest message','Pending check','Failed','aria-live="polite"']) expect(html).toContain(text)
+      expect(html).not.toContain('In progress')
+    }
+    expect(overview(source)).toContain('aria-label="Needs attention, 3 applications"')
   })
 
   it('shows separate public comment totals and keeps hidden content, phone numbers and links out of the storekeeper view', () => {

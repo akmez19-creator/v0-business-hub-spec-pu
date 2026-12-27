@@ -18,23 +18,46 @@ const clock = new Intl.DateTimeFormat('en-GB', { timeZone: MAURITIUS_TZ, hour: '
 export const interviewTime = (slot: Slot) => when(slot.start) + (slot.end ? '–' + clock.format(new Date(slot.end)) : '')
 export const windowReminder = interviewDocuments.en
 export const needsAttention = (a: Applicant) => Boolean(a.reason || a.draft || a.canReply)
-export const needsStaff = (a: Applicant) => a.replyState !== 'queued' && a.replyState !== 'sending' && needsAttention(a)
 const final = (stage: Stage) => ['hired', 'declined', 'withdrawn'].includes(stage)
 
-const replies = { all: 'All', queued: 'Queued', answered: 'Answered', review: 'Waiting for team', other: 'Other' } as const
+const replies = {
+  all: 'All', review: 'Needs attention', queued: 'Queued',
+  answered: 'Answered', finished: 'No reply needed', other: 'Other',
+} as const
 export type ReplyFilter = keyof typeof replies
-const replyGroup = (a: Applicant) => a.replyState === 'sending' ? 'queued' : a.replyState ?? 'other'
+const replyHints: Record<ReplyFilter, string> = {
+  all: 'Needs attention includes outstanding questions and uncertain sends. No reply needed covers short closing messages after an answer.',
+  review: 'Check the latest message and any delivery warning before replying. These applications also appear in Follow-up.',
+  queued: 'Includes replies waiting to go out and replies being sent.',
+  answered: 'A reply was recorded. Delivery or read confirmation may still be pending.',
+  finished: 'The applicant acknowledged an earlier answer without asking another question. Their application stage stays the same.',
+  other: 'Includes manual entries and applications without a current reply status.',
+}
+
+function replyGroup(a: Applicant) {
+  if (a.replyState === 'sending') return 'queued'
+  if (a.replyState) return a.replyState
+  // Older responses have no replyState. Keep their drafts and warnings visible.
+  if (needsAttention(a) || a.sendStatus === 'failed' || a.sendStatus === 'unknown') return 'review'
+  return a.sendStatus === 'sending' ? 'queued' : 'other'
+}
+export const needsStaff = (a: Applicant) => replyGroup(a) === 'review'
+function replyLabel(a: Applicant) {
+  const group = replyGroup(a)
+  return group === 'queued' && (a.replyState === 'sending' || a.sendStatus === 'sending') ? 'Sending' : replies[group]
+}
 
 export function RecruitmentOverview({ desk, filter, onFilter }: {
   desk: Desk, filter: ReplyFilter, onFilter: (value: ReplyFilter) => void
 }) {
-  const counts = { all: desk.applicants.length, queued: 0, answered: 0, review: 0, other: 0 }
+  const counts: Record<ReplyFilter, number> = { all: desk.applicants.length, queued: 0, answered: 0, review: 0, finished: 0, other: 0 }
   for (const applicant of desk.applicants) counts[replyGroup(applicant)]++
   return <div className={s.card}>
     <div className={s.spread}><h2>Application replies</h2><small>Latest enquiry per applicant</small></div>
-    <div className="my-3 grid grid-cols-2 gap-2 md:grid-cols-5" role="group" aria-label="Filter applications by reply status">
+    <div className="my-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" role="group" aria-label="Filter applications by reply status">
       {(Object.keys(replies) as ReplyFilter[]).map(key => <button key={key} type="button" aria-pressed={key === filter}
-        className={(key === filter ? s.primary : '') + (key === 'all' ? ' col-span-2 md:col-span-1' : '')}
+        aria-label={replies[key] + ', ' + counts[key] + (counts[key] === 1 ? ' application' : ' applications')}
+        className={key === filter ? s.primary : ''}
         onClick={() => onFilter(key)}>
         <span className="flex w-full flex-col items-start text-left">
           <strong className={'text-2xl leading-tight tabular-nums ' + (key === 'review' && counts.review && filter !== key ? 'text-amber-200' : '')}>{counts[key]}</strong>
@@ -42,7 +65,7 @@ export function RecruitmentOverview({ desk, filter, onFilter }: {
         </span>
       </button>)}
     </div>
-    <small>Queued includes replies being sent. Answered means a reply was sent. Other includes manual entries and records without a current reply status.</small>
+    <small>{replyHints[filter]}</small>
     <JobComments desk={desk} />
   </div>
 }
@@ -114,7 +137,7 @@ export function Applicants({ desk, followUp, save, open, filter = 'all' }: Props
   return <div className={s.stack}>
     <div className={s.card}>
       <div className={s.spread}>
-        <h2>{followUp ? 'Waiting for staff' : filter === 'all' ? 'All applications' : replies[filter]} · {rows.length}</h2>
+        <h2 aria-live="polite" aria-atomic="true">{followUp ? replies.review : filter === 'all' ? 'All applications' : replies[filter]} · {rows.length}</h2>
         <small>Times in Mauritius</small>
       </div>
       {!followUp && <ApplicationForm save={save} />}
@@ -131,14 +154,14 @@ export function Applicants({ desk, followUp, save, open, filter = 'all' }: Props
         <span className={s.grow}>
           <strong>{a.name}</strong>
           <small>{a.business} · {channel[a.channel]} · {when(a.lastAt)}{a.owner && ' · ' + a.owner}
-            {!followUp && a.replyState && ' · ' + (a.replyState === 'sending' ? 'Sending' : replies[replyGroup(a)])}</small>
+            {!followUp && ' · ' + replyLabel(a)}</small>
           <span className={s.preview}>{a.reason || a.messages.at(-1)?.text || a.details}</span>
         </span>
         <span className={s.pill}>{stages[a.stage]}</span>
-        {needsAttention(a) && (followUp || !a.replyState || a.replyState === 'review') && <span className="text-xs text-amber-200">{a.draft ? 'Review draft' : 'Follow up'}</span>}
+        {needsStaff(a) && <span className="text-xs text-amber-200">{a.draft ? 'Review draft' : 'Follow up'}</span>}
         <ChevronRight aria-hidden size={17} />
       </button>)}
-    </div> : <p className={s.hint}>{stage || query || filter !== 'all' ? 'No matching applications.' : followUp ? 'No replies waiting for review.' : 'No applications yet. New rider enquiries will appear here.'}</p>}
+    </div> : <p className={s.hint}>{stage || query || (!followUp && filter !== 'all') ? 'No matching applications.' : followUp ? 'No replies waiting for review.' : 'No applications yet. New rider enquiries will appear here.'}</p>}
   </div>
 }
 
@@ -205,13 +228,16 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
           {editable && <ApplicationForm key={a.name + a.details} person={a} save={save} />}
         </div>
         {a.channel !== 'manual' && <div className={s.card + ' ' + s.stack}>
-          <h3>Recent recruitment messages</h3>
+          <div className={s.spread}>
+            <h3>Recent recruitment messages</h3>
+            <span className={s.pill}>{replyLabel(a)}</span>
+          </div>
           <div className={s.transcript}>{[...a.messages].reverse().map((msg, i) =>
             <div key={msg.at + i} className={s.bubble} data-out={msg.direction === 'out'}>
               {msg.text}<small>{msg.direction === 'in' ? 'Applicant' : 'Team'} · {when(msg.at)}</small>
             </div>)}</div>
           {a.sendStatus && <small>{sentLabel[a.sendStatus]}</small>}
-          {a.reason && <p className={s.warn}>{a.reason}</p>}
+          {a.reason && <p className={needsStaff(a) ? s.warn : s.hint}>{a.reason}</p>}
           {editable && a.canReply && <form key={a.lastAt + a.draft} className={s.stack} onSubmit={e => {
             e.preventDefault()
             const text = String(new FormData(e.currentTarget).get('reply')).trim()

@@ -167,6 +167,7 @@ export type MessengerRow = AttributedRow & {
   id: string
   recruitment?: boolean
   recruitmentAnswered?: boolean
+  recruitmentClosingAck?: boolean
   snippet?: string
   updatedTime?: string
   unreadCount?: number
@@ -198,6 +199,7 @@ export type WhatsAppRow = AttributedRow & {
   waId: string
   recruitment?: boolean
   recruitmentAnswered?: boolean
+  recruitmentClosingAck?: boolean
   customerTextCount?: number
   orderOnFileAt?: string | null
   phoneNumberId?: string | null
@@ -225,7 +227,8 @@ export function fromMessenger(c: MessengerRow): UnifiedThread {
   const done = effectiveDone(c.doneAt, updatedAt)
   return {
     done,
-    closingAck: !done && c.lastFromCustomer === true && (c.messageCount ?? 0) > 1 && closesThread(c.snippet, c.lastOutboundText),
+    closingAck: c.recruitment === true ? c.recruitmentClosingAck === true
+      : !done && c.lastFromCustomer === true && (c.messageCount ?? 0) > 1 && closesThread(c.snippet, c.lastOutboundText),
     lastReplyBasis: done ? 'business-suite-done' : 'meta',
     key: `messenger:${c.id}`,
     channel: 'messenger',
@@ -256,7 +259,8 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
   const lastFromCustomer = c.lastFromCustomer ?? false
   return {
     answeredByPhone: false,
-    closingAck: lastFromCustomer && (c.messageCount ?? 0) > 1 && closesThread(c.lastSnippet, c.lastOutboundText),
+    closingAck: c.recruitment === true ? c.recruitmentClosingAck === true
+      : lastFromCustomer && (c.messageCount ?? 0) > 1 && closesThread(c.lastSnippet, c.lastOutboundText),
     orderConfirmedLast: !lastFromCustomer && isOrderConfirmationMessage(c.lastOutboundText),
     orderOnFile: Boolean(c.orderOnFileAt),
     adClickOnly: c.customerTextCount === 0,
