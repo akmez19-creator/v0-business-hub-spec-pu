@@ -140,7 +140,7 @@ export function LevelBadge({ level, size = 'md', className }: LevelBadgeProps) {
 interface AchievementProps {
   name: string
   description?: string
-  icon: React.ElementType
+  icon: React.ComponentType<{ className?: string }>
   unlocked: boolean
   progress?: number
   rarity?: 'common' | 'rare' | 'epic' | 'legendary'
@@ -236,7 +236,7 @@ export function StreakCounter({ days, className }: StreakCounterProps) {
 
 // Stats Card Component
 interface StatsCardProps {
-  icon: React.ElementType
+  icon: React.ComponentType<{ className?: string }>
   label: string
   value: string | number
   trend?: {
@@ -350,7 +350,7 @@ export function LeaderboardEntry({
 interface RewardCardProps {
   title: string
   description: string
-  icon: React.ElementType
+  icon: React.ComponentType<{ className?: string }>
   points: number
   claimed?: boolean
   onClaim?: () => void

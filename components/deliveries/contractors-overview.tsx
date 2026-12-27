@@ -18,6 +18,7 @@ import { ContractorFinanceControls } from '@/components/admin/contractor-finance
 
 import { cn } from '@/lib/utils'
 import type { Contractor, Rider } from '@/lib/types'
+import type { PayContractor } from '@/lib/rider-pay'
 
 interface ContractorWalletData {
   balance: number
@@ -31,8 +32,11 @@ interface ContractorWalletData {
   pendingWithdrawals: { id: string; amount: number; payment_method: string; payment_details: any; notes: string; requested_at: string }[]
 }
 
-interface ContractorWithStats extends Contractor {
-  profile_id?: string | null
+export type ContractorForOverview = Contractor & Pick<PayContractor, 'rate_per_delivery' | 'monthly_salary'> & {
+  pay_type?: 'per_delivery' | 'fixed_monthly' | null
+}
+
+interface ContractorWithStats extends ContractorForOverview {
   riderCount: number
   riders: Rider[]
   stats: {
@@ -111,7 +115,7 @@ function PerformanceBadge({ rate }: { rate: number }) {
 function ContractorCard({ contractor }: { contractor: ContractorWithStats }) {
   const [isOpen, setIsOpen] = useState(false)
   const isLinked = !!contractor.profile_id
-  const monthlySalary = Number((contractor as any).monthly_salary || 0)
+  const monthlySalary = Number(contractor.monthly_salary || 0)
 
   return (
     <Card className="overflow-hidden">
@@ -215,9 +219,9 @@ function ContractorCard({ contractor }: { contractor: ContractorWithStats }) {
         <ContractorFinanceControls
           contractorId={contractor.id}
           contractorName={contractor.name}
-          currentRate={Number((contractor as any).rate_per_delivery || 0)}
-          payType={(contractor as any).pay_type || 'per_delivery'}
-          monthlySalary={Number((contractor as any).monthly_salary || 0)}
+          currentRate={Number(contractor.rate_per_delivery || 0)}
+          payType={contractor.pay_type || 'per_delivery'}
+          monthlySalary={monthlySalary}
           totalEarned={contractor.wallet?.totalEarned || 0}
           totalDeliveries={contractor.stats.total}
           totalPaidOut={contractor.wallet?.totalPaidOut || 0}

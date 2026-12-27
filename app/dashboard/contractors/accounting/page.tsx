@@ -74,10 +74,7 @@ export default async function ContractorAccountingPage() {
   }))
 
   return (
-    <ContractorMobileLayout
-      profile={profile}
-      contractor={contractor}
-    >
+    <ContractorMobileLayout profile={profile}>
       <AccountingContent
         contractorId={contractor.id}
         payrollProfile={payrollProfile}

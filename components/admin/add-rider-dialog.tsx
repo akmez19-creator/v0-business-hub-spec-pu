@@ -26,10 +26,9 @@ import {
 import { createRider, updateRiderNicData } from '@/lib/admin-actions'
 import { NicScanner, type NicData } from '@/components/nic-scanner'
 import { Plus, Loader2, IdCard, ChevronDown, ChevronUp } from 'lucide-react'
-import type { Profile, Contractor } from '@/lib/types'
 
 interface AddRiderDialogProps {
-  contractors: (Profile | Contractor)[]
+  contractors: { id: string; name: string | null; email?: string | null }[]
   trigger?: React.ReactNode
 }
 

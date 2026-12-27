@@ -605,7 +605,7 @@ function CountingSheet({
           const denomValue = key.startsWith('denomination_') 
             ? parseInt(key.replace('denomination_', ''), 10)
             : parseInt(key, 10)
-          if (!isNaN(denomValue) && ALL_DENOMS.includes(denomValue)) {
+          if (ALL_DENOMS.some(denom => denom === denomValue)) {
             init[denomValue] = Number(count) || 0
           }
         }

@@ -1,12 +1,15 @@
 'use client'
 
-import { Canvas, useFrame } from '@react-three/fiber'
-import { useRef, useMemo, useEffect, useState } from 'react'
-import * as THREE from 'three'
+import { Canvas, useFrame, type ThreeElements } from '@react-three/fiber'
+import { type RefObject, useRef, useMemo, useEffect, useState } from 'react'
+
+// Use the concrete scene objects supplied by React Three Fiber's JSX refs.
+type SceneObject<K extends 'instancedMesh' | 'mesh' | 'group'> =
+  NonNullable<Extract<ThreeElements[K]['ref'], RefObject<unknown>>['current']>
 
 // Dark matter particles - monochromatic, subtle movement
 function DarkMatterParticles() {
-  const meshRef = useRef<THREE.InstancedMesh>(null)
+  const meshRef = useRef<SceneObject<'instancedMesh'>>(null)
   const count = 300
   
   const particles = useMemo(() => {
@@ -22,23 +25,24 @@ function DarkMatterParticles() {
     }))
   }, [])
 
-  const dummy = useMemo(() => new THREE.Object3D(), [])
+  // Reuse a private matrix for the unrotated particles. The mesh's own
+  // transform stays untouched, even when the scene is mounted again.
+  const transform = useRef<SceneObject<'instancedMesh'>['matrix'] | null>(null)
 
   useFrame((state) => {
-    if (meshRef.current) {
+    const mesh = meshRef.current
+    if (mesh) {
+      const matrix = transform.current ??= mesh.matrix.clone()
       const t = state.clock.elapsedTime
       particles.forEach((p, i) => {
-        // Slow drifting motion like dark matter
-        dummy.position.set(
+        matrix.makeScale(p.size, p.size, p.size).setPosition(
           p.pos[0] + Math.sin(t * p.speed * 0.5 + p.offset) * 2,
           p.pos[1] + Math.cos(t * p.speed * 0.3 + p.offset) * 1.5,
           p.pos[2] + Math.sin(t * p.speed * 0.4 + p.offset * 2) * 1
         )
-        dummy.scale.setScalar(p.size)
-        dummy.updateMatrix()
-        meshRef.current!.setMatrixAt(i, dummy.matrix)
+        mesh.setMatrixAt(i, matrix)
       })
-      meshRef.current.instanceMatrix.needsUpdate = true
+      mesh.instanceMatrix.needsUpdate = true
     }
   })
 
@@ -52,7 +56,7 @@ function DarkMatterParticles() {
 
 // Larger dark matter wisps - very subtle
 function DarkMatterWisps() {
-  const groupRef = useRef<THREE.Group>(null)
+  const groupRef = useRef<SceneObject<'group'>>(null)
   
   const wisps = useMemo(() => 
     Array.from({ length: 6 }, (_, i) => ({
@@ -92,7 +96,7 @@ function DarkMatterWisps() {
 
 // Slow rotating nebula/dust clouds
 function DarkNebula() {
-  const meshRef = useRef<THREE.Mesh>(null)
+  const meshRef = useRef<SceneObject<'mesh'>>(null)
   
   useFrame((state) => {
     if (meshRef.current) {
@@ -133,7 +137,7 @@ function DarkNebula() {
 
 // Grid floor with slow drift
 function GridFloor() {
-  const gridRef = useRef<THREE.Group>(null)
+  const gridRef = useRef<SceneObject<'group'>>(null)
   
   useFrame((state) => {
     if (gridRef.current) {

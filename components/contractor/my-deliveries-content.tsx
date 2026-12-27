@@ -17,6 +17,7 @@ import {
   ChevronUp
 } from 'lucide-react'
 import { updateDeliveryStatus } from '@/lib/delivery-actions'
+import type { DeliveryStatus } from '@/lib/types'
 import { useRouter } from 'next/navigation'
 import { DeliveryAddress } from '@/components/deliveries/delivery-address'
 import { useActiveRoundRefresh } from '@/lib/use-active-round-refresh'
@@ -92,7 +93,7 @@ export function ContractorMyDeliveriesContent({
 
   const deliveriesToShow = showAll ? allDeliveries : todayDeliveries
 
-  async function handleStatusUpdate(deliveryId: string, newStatus: string) {
+  async function handleStatusUpdate(deliveryId: string, newStatus: DeliveryStatus) {
     setUpdatingStatus(deliveryId)
     await updateDeliveryStatus(deliveryId, newStatus)
     setUpdatingStatus(null)

@@ -1,6 +1,11 @@
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import { DailySummaryPage } from '@/components/storekeeper/daily-summary-page'
+import type { Denoms } from '@/lib/cash-recount-actions'
+
+function isDenomination(denoms: Denoms, value: number): value is keyof Denoms {
+  return Object.hasOwn(denoms, value)
+}
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
   const supabase = await createClient()
@@ -90,7 +95,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ d
   // Group direct collections by contractor with denominations
   // The contractor counts cash ONCE for all their deliveries, so we take the MAX contractor_cash_counted value
   // and the denomination breakdown from the delivery that has it
-  const directByContractor = new Map<string, { cash: number, denoms: Record<number, number> }>()
+  const directByContractor = new Map<string, { cash: number, denoms: Denoms }>()
   for (const d of (directCollections || [])) {
     if (d.contractor_id) {
       const existing = directByContractor.get(d.contractor_id) || { 
@@ -116,7 +121,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ d
           for (const [key, val] of Object.entries(denoms)) {
             const match = key.match(/denomination_(\d+)/)
             const denomKey = match ? parseInt(match[1]) : parseInt(key)
-            if (!isNaN(denomKey) && existing.denoms[denomKey] !== undefined) {
+            if (isDenomination(existing.denoms, denomKey)) {
               // Take the max value for each denomination (not sum)
               const newVal = Number(val) || 0
               if (newVal > existing.denoms[denomKey]) {
@@ -138,7 +143,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ d
     contractorId: string,
     contractorName: string,
     collectedCash: number,
-    denominations: Record<number, number>
+    denominations: Denoms
   }>()
   
   for (const s of (sessions || [])) {

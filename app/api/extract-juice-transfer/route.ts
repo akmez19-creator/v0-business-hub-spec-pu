@@ -38,7 +38,7 @@ export async function POST(request: NextRequest) {
             {
               type: 'image',
               image: uint8Array,
-              mimeType: file.type || 'image/jpeg',
+              mediaType: file.type || 'image/jpeg',
             },
             {
               type: 'text',

@@ -30,6 +30,7 @@ import {
   Moon,
   Sun,
   Sunset,
+  type LucideIcon,
 } from 'lucide-react'
 import { AddShiftDialog } from './add-shift-dialog'
 import { EditScheduleDialog } from './edit-schedule-dialog'
@@ -121,7 +122,7 @@ const STATUS_COLORS: Record<string, string> = {
   early_leave: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400',
 }
 
-const SHIFT_ICONS: Record<string, React.ElementType> = {
+const SHIFT_ICONS: Record<string, LucideIcon> = {
   'Morning Shift': Sun,
   'Afternoon Shift': Sunset,
   'Evening Shift': Moon,

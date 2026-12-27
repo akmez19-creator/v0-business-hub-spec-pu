@@ -98,7 +98,7 @@ export async function createClient(clientData: {
     return { error: error.message }
   }
   
-  revalidatePath('/dashboard/clients', 'max')
+  revalidatePath('/dashboard/clients')
   return { data }
 }
 
@@ -120,7 +120,7 @@ export async function updateClient(id: string, clientData: Partial<Client>) {
     return { error: error.message }
   }
   
-  revalidatePath('/dashboard/clients', 'max')
+  revalidatePath('/dashboard/clients')
   return { data }
 }
 
@@ -137,7 +137,7 @@ export async function deleteClient(id: string) {
     return { error: error.message }
   }
   
-  revalidatePath('/dashboard/clients', 'max')
+  revalidatePath('/dashboard/clients')
   return { success: true }
 }
 
@@ -183,7 +183,7 @@ export async function importClients(clients: Array<{
     completed_at: new Date().toISOString(),
   })
   
-  revalidatePath('/dashboard/clients', 'max')
+  revalidatePath('/dashboard/clients')
   return { data, imported: data?.length || 0 }
 }
 

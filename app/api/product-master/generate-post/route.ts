@@ -49,7 +49,7 @@ const COPY_SYSTEM =
   'Plain text only, no markdown. Never invent a price, discount or offer that is not given to you.'
 
 /** Parse the labelled sections, tolerating a model that skips the labels. */
-export function parsePostCopy(text: string) {
+function parsePostCopy(text: string) {
   const section = (label: string) => {
     const m = text.match(
       new RegExp(`\\*{0,2}${label}\\*{0,2}:\\s*([\\s\\S]*?)(?=\\n\\*{0,2}(?:HOOK|BODY|CTA|HASHTAGS)\\*{0,2}:|$)`, 'i'),

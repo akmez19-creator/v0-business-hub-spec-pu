@@ -9,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Users, Building2, Search, Plus, UserCircle, Calendar, Phone, Mail, MapPin, CreditCard, Briefcase } from 'lucide-react'
 import { AddExecutiveDialog } from './add-executive-dialog'
 import { EditExecutiveDialog } from './edit-executive-dialog'
-import { EditContractorDetailsDialog } from './edit-contractor-details-dialog'
+import { EditContractorDetailsDialog, type ContractorDetails } from './edit-contractor-details-dialog'
 
 interface Executive {
   id: string
@@ -44,28 +44,10 @@ interface Executive {
   created_at: string
 }
 
-interface Contractor {
-  id: string
-  name: string
-  first_name: string | null
-  last_name: string | null
-  date_of_birth: string | null
-  sex: string | null
-  email: string | null
-  phone: string | null
-  address: string | null
-  city: string | null
-  nic: string | null
-  tan: string | null
-  employee_code: string | null
-  department: string | null
-  position: string | null
-  date_joined: string | null
+interface Contractor extends ContractorDetails {
   pay_type: string | null
   rate_per_delivery: number | null
   monthly_salary: number | null
-  bank_name: string | null
-  bank_account: string | null
   is_active: boolean
   created_at: string
 }

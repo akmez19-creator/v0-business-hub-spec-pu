@@ -68,7 +68,12 @@ export async function createExecutive(data: ExecutiveData) {
   return { success: true }
 }
 
-export async function updateExecutive(id: string, data: Partial<ExecutiveData>) {
+type ExecutiveUpdate = Partial<ExecutiveData> & {
+  date_left?: string | null
+  is_active?: boolean
+}
+
+export async function updateExecutive(id: string, data: ExecutiveUpdate) {
   const supabase = await createClient()
   
   const { data: { user } } = await supabase.auth.getUser()

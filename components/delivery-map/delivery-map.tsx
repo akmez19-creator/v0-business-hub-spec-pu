@@ -12,6 +12,8 @@ import {
   Camera, Loader2, ImageIcon, Pencil, Trash2, AlertTriangle, XCircle, MessageSquareMore, Star, Clock3, UserPlus, Sparkles, Flag,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import type { DeliveryStatus } from '@/lib/types'
+import { validDeliveryCoordinates } from '@/lib/delivery-address'
 import { generateReplyTokens, updateDeliveryStatusBulk, updateDeliveryLocation, uploadPaymentProof, saveDeliveryRemark } from '@/lib/delivery-actions'
 import { resolveLocationLink } from '@/lib/maps-link-actions'
 import { recordMapOutcome } from '@/lib/round-outcome-actions'
@@ -1831,7 +1833,7 @@ map.on('load', () => {
     router.refresh()
   }, [mapProofStep, mapProofFile, router, multiStopNav, navigating])
 
-  const handleMapStatusChange = useCallback(async (pin: DeliveryPin, status: string, notes?: string, autoAdvance = false) => {
+  const handleMapStatusChange = useCallback(async (pin: DeliveryPin, status: DeliveryStatus, notes?: string, autoAdvance = false) => {
     // Check 5-minute rule: delivered->other only allowed within 5 min
     if (pin.status === 'delivered' && status !== 'delivered') {
       if (!canChangeDeliveredStatus(pin)) {
@@ -2071,9 +2073,10 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
       if (ordered.length === 0) pendingRoutable.forEach((pin, i) => ordered.push({ pin, sequence: i + 1 }))
       setOptimizedStops(ordered); setCurrentStopIdx(0); setShowClientList(false); setClientSearch(''); setExpandedRegions(new Set())
 
-      // Render route line
-      if (data.geometry && mapRef.current) {
-        const map = mapRef.current
+      // The map may have unmounted while route optimisation was in flight.
+      const map = mapRef.current
+      if (!map) return
+      if (data.geometry) {
         ;['opt-route-casing', 'opt-route-line', 'opt-route-core'].forEach(l => { try { if (map.getLayer(l)) map.removeLayer(l) } catch {} })
         try { if (map.getSource('opt-route')) map.removeSource('opt-route') } catch {}
         map.addSource('opt-route', { type: 'geojson', data: { type: 'Feature', geometry: data.geometry, properties: {} } } as any)
@@ -2094,15 +2097,15 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
         
         // Hide pole markers during optimization mode for cleaner view
         setShowPoles(false)
-        if (map && (map as any)._regionPoleMarkers) {
-          (map as any)._regionPoleMarkers.forEach((m: any) => { m.getElement().style.display = 'none' })
-        }
+        map._regionPoleMarkers?.forEach((marker: { getElement(): HTMLElement }) => {
+          marker.getElement().style.display = 'none'
+        })
         
         // Auto-fit to show all stops overview
         const bounds = new (mbgl()).LngLatBounds()
         ordered.forEach(s => bounds.extend([s.pin.lng, s.pin.lat]))
         if (driverLocation) bounds.extend([driverLocation.lng, driverLocation.lat])
-        map.fitBounds(bounds, { padding: { top: 80, bottom: 300, left: 50, right: 50 }, pitch: 0, bearing: 0, duration: 1500 })
+        map.fitBounds(bounds, { padding: { top: 80, bottom: 300, left: 50, right: 50 }, retainPadding: false, pitch: 0, bearing: 0, duration: 1500 })
         
         // Keep overview visible - user can tap a stop or "Start" to begin navigation
       }
@@ -2140,7 +2143,7 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
       }
 
       // Use region override coordinates if available for destination
-      const destOverride = REGION_OVERRIDES[pin.locality]
+      const destOverride = pin.locality ? REGION_OVERRIDES[pin.locality] : undefined
       const destLng = destOverride ? destOverride.lng : pin.lng
       const destLat = destOverride ? destOverride.lat : pin.lat
       
@@ -2652,8 +2655,8 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
                         setNavPanelExpanded(true) // Expand panel when selecting new stop
                         // Fly to the selected stop location first
                         const map = mapRef.current
-                        if (map && selectedStop.latitude && selectedStop.longitude) {
-                          map.flyTo({ center: [selectedStop.longitude, selectedStop.latitude], zoom: 16, pitch: map.getPitch(), duration: 1000 })
+                        if (map && validDeliveryCoordinates(selectedStop.lat, selectedStop.lng)) {
+                          map.flyTo({ center: [selectedStop.lng, selectedStop.lat], zoom: 16, pitch: map.getPitch(), duration: 1000 })
                         }
                         // Then start navigation to that stop
                         setTimeout(() => startNavigationRef.current(selectedStop), 150)
@@ -3670,7 +3673,7 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
                         <div className="flex items-center gap-2">
                           <button onClick={() => {
                             setSelectedPin(d); setShowClientList(false); setClientSearch(''); setExpandedRegions(new Set());
-                            const override = REGION_OVERRIDES[d.locality]
+                            const override = d.locality ? REGION_OVERRIDES[d.locality] : undefined
                             const flyLng = override ? override.lng : d.lng
                             const flyLat = override ? override.lat : d.lat
                             mapRef.current?.flyTo({ center: [flyLng, flyLat], zoom: 16, pitch: mapRef.current?.getPitch() || 0, duration: 1400, essential: true })
@@ -3963,7 +3966,7 @@ mapRef.current.flyTo({ center: [driverLocation.lng, driverLocation.lat], zoom: 1
                           )}
                           <button onClick={() => {
                             setSelectedPin(d); setShowClientList(false)
-                            const override = REGION_OVERRIDES[d.locality]
+                            const override = d.locality ? REGION_OVERRIDES[d.locality] : undefined
                             mapRef.current?.flyTo({ center: [override?.lng ?? d.lng, override?.lat ?? d.lat], zoom: 16, pitch: mapRef.current?.getPitch() || 0, duration: 1400, essential: true })
                           }}
                             className="action-pill h-8 px-3 gap-1.5 bg-cyan-500/8 border border-cyan-400/10 text-[10px] text-cyan-400 font-mono font-bold">

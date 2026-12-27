@@ -21,25 +21,25 @@ interface ImportClientsDialogProps {
 }
 
 // Column mapping for your Excel format - maps to client fields
-const COLUMN_MAPPING: Record<string, string> = {
-  'Customer Name': 'name',
-  'customer_name': 'name',
-  'name': 'name',
-  'Contact #1': 'phone',
-  'Contact#1': 'phone',
-  'contact_1': 'phone',
-  'phone': 'phone',
-  'Contact #2': 'phone2',
-  'Contact#2': 'phone2',
-  'contact_2': 'phone2',
-  'Region': 'city',
-  'region': 'city',
-  'city': 'city',
-  'address': 'address',
-  'email': 'email',
-  'Notes': 'notes',
-  'notes': 'notes',
-}
+const COLUMN_MAPPING = new Map<string, keyof ParsedClient>([
+  ['Customer Name', 'name'],
+  ['customer_name', 'name'],
+  ['name', 'name'],
+  ['Contact #1', 'phone'],
+  ['Contact#1', 'phone'],
+  ['contact_1', 'phone'],
+  ['phone', 'phone'],
+  ['Contact #2', 'phone2'],
+  ['Contact#2', 'phone2'],
+  ['contact_2', 'phone2'],
+  ['Region', 'city'],
+  ['region', 'city'],
+  ['city', 'city'],
+  ['address', 'address'],
+  ['email', 'email'],
+  ['Notes', 'notes'],
+  ['notes', 'notes'],
+])
 
 interface ParsedClient {
   name: string
@@ -86,18 +86,18 @@ export function ImportClientsDialog({ onSuccess }: ImportClientsDialogProps) {
           const workbook = XLSX.read(data, { type: 'binary' })
           const sheetName = workbook.SheetNames[0]
           const worksheet = workbook.Sheets[sheetName]
-          const jsonData = XLSX.utils.sheet_to_json(worksheet, { defval: '' })
+          const jsonData = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: '' })
           
           // Parse and map the data
           const clients: ParsedClient[] = []
           const seenPhones = new Set<string>()
           
-          for (const row of jsonData as Record<string, unknown>[]) {
+          for (const row of jsonData) {
             const client: ParsedClient = { name: '' }
             
             // Map columns from your Excel format
             for (const [excelCol, value] of Object.entries(row)) {
-              const mappedField = COLUMN_MAPPING[excelCol] || COLUMN_MAPPING[excelCol.toLowerCase()]
+              const mappedField = COLUMN_MAPPING.get(excelCol) ?? COLUMN_MAPPING.get(excelCol.toLowerCase())
               if (mappedField && value) {
                 const strValue = String(value).trim()
                 if (strValue) {
@@ -115,7 +115,7 @@ export function ImportClientsDialog({ onSuccess }: ImportClientsDialogProps) {
                       client.phone2 = phone
                     }
                   } else {
-                    (client as Record<string, string>)[mappedField] = strValue
+                    client[mappedField] = strValue
                   }
                 }
               }

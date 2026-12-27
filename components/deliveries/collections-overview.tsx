@@ -51,6 +51,7 @@ interface CashPendingItem {
   customer_name: string
   payment_cash: string | number
   cash_collected: boolean
+  cash_collected_at?: string | null
   contractor_cash_counted?: number | null
   contractor_cash_denoms?: any
   contractor_cash_counted_at?: string | null

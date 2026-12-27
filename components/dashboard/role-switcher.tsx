@@ -1,7 +1,5 @@
 'use client'
 
-import React from "react"
-
 import { useRoleSwitcher } from './role-switcher-context'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,7 +11,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Badge } from '@/components/ui/badge'
-import type { UserRole } from '@/lib/types'
+import { ROLE_LABELS, type UserRole } from '@/lib/types'
 import { 
   Eye, 
   EyeOff,
@@ -22,18 +20,26 @@ import {
   Megaphone, 
   Building2, 
   Bike,
-  Check
+  Store,
+  Briefcase,
+  Check,
+  type LucideIcon,
 } from 'lucide-react'
 
-const ROLE_CONFIG: Record<UserRole, { label: string; icon: React.ComponentType<{ className?: string }>; color: string }> = {
-  admin: { label: 'Admin', icon: Shield, color: 'bg-red-100 text-red-700 border-red-200' },
-  manager: { label: 'Manager', icon: UserCog, color: 'bg-blue-100 text-blue-700 border-blue-200' },
-  marketing_agent: { label: 'Marketing Agent', icon: Megaphone, color: 'bg-purple-100 text-purple-700 border-purple-200' },
-  contractor: { label: 'Contractor', icon: Building2, color: 'bg-amber-100 text-amber-700 border-amber-200' },
-  rider: { label: 'Rider', icon: Bike, color: 'bg-green-100 text-green-700 border-green-200' },
+const ROLE_ICONS: Record<UserRole, LucideIcon> = {
+  admin: Shield,
+  manager: UserCog,
+  marketing_agent: Megaphone,
+  marketing_back_office: Briefcase,
+  marketing_front_office: Megaphone,
+  storekeeper: Store,
+  supplier: Building2,
+  contractor: Building2,
+  rider: Bike,
 }
 
-const ALL_ROLES: UserRole[] = ['admin', 'manager', 'marketing_agent', 'contractor', 'rider']
+// Display metadata does not expand the roles available for admin preview.
+const PREVIEW_ROLES: UserRole[] = ['admin', 'manager', 'marketing_agent', 'contractor', 'rider']
 
 export function RoleSwitcher() {
   const { viewAsRole, setViewAsRole, isViewingAs, actualRole } = useRoleSwitcher()
@@ -44,15 +50,14 @@ export function RoleSwitcher() {
   }
 
   const currentViewRole = viewAsRole || actualRole
-  const currentConfig = ROLE_CONFIG[currentViewRole]
-  const CurrentIcon = currentConfig.icon
+  const CurrentIcon = ROLE_ICONS[currentViewRole]
 
   return (
     <div className="flex items-center gap-2">
       {isViewingAs && (
         <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-300 animate-pulse">
           <Eye className="w-3 h-3 mr-1" />
-          Viewing as {ROLE_CONFIG[viewAsRole!].label}
+          Viewing as {ROLE_LABELS[currentViewRole]}
         </Badge>
       )}
       
@@ -74,9 +79,8 @@ export function RoleSwitcher() {
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
           
-          {ALL_ROLES.map((role) => {
-            const config = ROLE_CONFIG[role]
-            const Icon = config.icon
+          {PREVIEW_ROLES.map((role) => {
+            const Icon = ROLE_ICONS[role]
             const isSelected = currentViewRole === role
             const isActual = role === actualRole
             
@@ -88,7 +92,7 @@ export function RoleSwitcher() {
               >
                 <span className="flex items-center gap-2">
                   <Icon className="w-4 h-4" />
-                  {config.label}
+                  {ROLE_LABELS[role]}
                   {isActual && (
                     <Badge variant="secondary" className="text-xs px-1 py-0">
                       You

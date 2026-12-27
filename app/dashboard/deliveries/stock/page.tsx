@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
-import { StockOverview } from '@/components/deliveries/stock-overview'
+import { StockOverview, type RiderStock } from '@/components/deliveries/stock-overview'
 
 export default async function StockPage() {
   const supabase = await createClient()
@@ -49,7 +49,7 @@ export default async function StockPage() {
     .limit(100)
 
   // Map stock to riders
-  const riderStockMap: Record<string, typeof todayStock[0]> = {}
+  const riderStockMap: Record<string, RiderStock> = {}
   for (const stock of todayStock || []) {
     riderStockMap[stock.rider_id] = stock
   }
@@ -69,7 +69,11 @@ export default async function StockPage() {
       </div>
 
       <StockOverview
-        riders={riders || []}
+        riders={(riders || []).map(rider => ({
+          ...rider,
+          // One contractor per rider, even when the nested selection returns an array.
+          contractors: Array.isArray(rider.contractors) ? rider.contractors[0] ?? null : rider.contractors,
+        }))}
         riderStockMap={riderStockMap}
         recentMovements={recentMovements || []}
         todayDate={today}
