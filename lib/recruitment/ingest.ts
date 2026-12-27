@@ -78,7 +78,16 @@ where m.phone_number_id=$1 and m.wa_id=$2 and m.id=$3 and m.direction='in' and m
 
 export async function ingest(db:Client) {
   const fresh=await collect(db)
-  return [...fresh,...await pendingReplies(db)]
+  // A burst of new enquiries must not consume the entire minute's work
+  // before earlier deferred replies get a chance. Keep the newest turn per person.
+  const updated=new Set(fresh.map(entry=>entry.id))
+  const queued=(await pendingReplies(db)).filter(entry=>!updated.has(entry.id))
+  const work:typeof fresh=[]
+  for (let i=0;i<Math.max(queued.length,fresh.length);i++) {
+    if (queued[i]) work.push(queued[i])
+    if (fresh[i]) work.push(fresh[i])
+  }
+  return work
 }
 
 // Import only explicitly reviewed inbound IDs, never enqueue historical

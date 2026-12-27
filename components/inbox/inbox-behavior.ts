@@ -1,8 +1,8 @@
-import type { UnifiedThread } from '@/lib/inbox/unified'
+import { isClientThread, isJobComment, isLeadVisible, type UnifiedThread } from '@/lib/inbox/unified'
 import type { LeadMessage } from '@/lib/inbox/lead-actions'
 import { CALL_AFTER_MS, CALL_WINDOW_MS, callStillOpen } from '@/lib/inbox/call-list'
 
-export type QueueView = 'all' | 'needs-reply-24h' | 'client-silent-24h' | 'needs-action' | 'client-silent' | 'closed' | 'unread' | 'starred' | 'to-call'
+export type QueueView = 'all' | 'needs-reply-24h' | 'client-silent-24h' | 'needs-action' | 'client-silent' | 'closed' | 'unread' | 'starred' | 'to-call' | 'job-comments'
 
 /**
  * A WhatsApp lead who went quiet 24 h+ ago after our last message: Meta no
@@ -23,11 +23,27 @@ export function needsCall(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' |
   return age >= CALL_AFTER_MS && age <= CALL_WINDOW_MS && callStillOpen(row.call, now)
 }
 
-type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment'>
+type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment' | 'recruitmentAnswered' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'> & Partial<Pick<UnifiedThread, 'channel'>>
 
-/** Keep full history and deliberate team flags accessible outside the sales queues. */
-export function includesRecruitment(view: QueueView): boolean {
-  return view === 'all' || view === 'starred'
+/** A direct link may open one matching conversation without inserting it into
+ * customer lists or granting the same exception to the next selection. */
+export function visibleSelection(thread: UnifiedThread | null, directKey: string | null, deliveryThreads?: readonly UnifiedThread[], view?: QueueView) {
+  if (!thread || thread.key === directKey || deliveryThreads?.some(row => row.key === thread.key)) return thread
+  return (view === 'job-comments' ? isJobComment(thread) : isLeadVisible(thread)) ? thread : null
+}
+
+/** Public comments can still need a reply after the sales window. */
+export function jobCommentWaiting(row: Outcome): boolean {
+  return isJobComment(row) && isLeadVisible(row) && !row.mark
+}
+
+/** Manual Lead Desk visibility is broader than the shared sales AI queue. */
+export function leadWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
+  return isClientThread(row) ? isWaitingOnUs(row) : isLeadVisible(row) && !row.mark
+}
+
+export function leadWaiting24h(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' | 'updatedAt'> & Outcome, now = Date.now()): boolean {
+  return leadWaiting(row) && within(row, NEEDS_REPLY_WINDOW_MS, now)
 }
 
 /**
@@ -46,7 +62,7 @@ export const NEEDS_REPLY_WINDOW_MS = 24 * 60 * 60 * 1000
  * not marked Done in Business Suite, not answered from the phone.
  */
 export function isWaitingOnUs(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
-  return !row.recruitment && (row.stage === 'awaiting' || row.stage === 'new') && !isClosed(row) && !row.answeredByPhone
+  return isClientThread(row) && (row.stage === 'awaiting' || row.stage === 'new') && !isClosed(row) && !row.answeredByPhone
 }
 
 /**
@@ -55,7 +71,7 @@ export function isWaitingOnUs(row: Pick<UnifiedThread, 'stage' | 'answeredByPhon
  * on purpose and dormant ones are too old to chase.
  */
 export function isAwaitingCustomer(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Partial<Pick<UnifiedThread, 'channel'>> & Outcome): boolean {
-  if (row.recruitment || isClosed(row) || row.stage === 'dormant') return false
+  if (!isClientThread(row) || isClosed(row) || row.stage === 'dormant') return false
   // A comment we answered is finished, not a chat waiting on a reply. The public
   // thread ends at our answer and anything further happens in Messenger, as its
   // own thread - so chasing the commenter here would chase nobody.
@@ -116,24 +132,25 @@ export function newestConversations<T extends Pick<UnifiedThread, 'key' | 'updat
   }
   // Starred = escalated by a person; newest star first, regardless of chat activity.
   if (view === 'starred') {
-    return rows.filter((r) => r.star).sort((a, b) => Date.parse(b.star!.starredAt) - Date.parse(a.star!.starredAt))
+    return rows.filter((r) => r.star && isLeadVisible(r)).sort((a, b) => Date.parse(b.star!.starredAt) - Date.parse(a.star!.starredAt))
   }
   const timestamp = (value: string | null) => {
     const parsed = value ? Date.parse(value) : Number.NaN
     return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY
   }
   const keep = (row: T) => {
+    if (view === 'job-comments') return isJobComment(row)
+    if (!isLeadVisible(row)) return false
     if (view === 'all') return true
-    if (row.recruitment) return false
     // Unread follows the same 24h window as needs-reply. History recovery back-fills months of
     // messages nobody ever read, and an unread pile that deep is not a list an agent can work.
     // "Needs reply - any age" stays unwindowed as the way back to the older ones.
     if (view === 'unread') return row.unreadCount > 0 && within(row, NEEDS_REPLY_WINDOW_MS, now)
-    if (view === 'needs-reply-24h') return needsReplyWithin(row, NEEDS_REPLY_WINDOW_MS, now)
+    if (view === 'needs-reply-24h') return leadWaiting24h(row, now)
     if (view === 'client-silent-24h') return clientSilentWithin(row, NEEDS_REPLY_WINDOW_MS, now)
     if (view === 'client-silent') return isAwaitingCustomer(row)
-    if (view === 'closed') return isClosed(row)
-    return isWaitingOnUs(row)
+    if (view === 'closed') return isClosed(row) && !leadWaiting(row)
+    return leadWaiting(row)
   }
   return rows.filter(keep)
     .sort((a, b) => {

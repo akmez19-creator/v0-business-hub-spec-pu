@@ -3,7 +3,7 @@ import type { Client } from 'pg'
 import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
 import { ownerOf } from './ingest'
-import { WAITING, maxWait, waitForCapacity } from './pending'
+import { HOURLY_REPLY_LIMIT, PERSONAL_BASE, WAITING, maxWait, waitForCapacity } from './pending'
 import { isStaffForm } from './staff-form'
 import { verifiedAdTextSql } from './ad-text'
 import { recruitmentGreetingLanguage } from './routing'
@@ -130,7 +130,7 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   if (automatic && (!await sameExchange(db,a,turns) || (expected && expected!==text))) return null
   const offerText=booking ? previous?.reply ?? '' : text
   const followUpOffer = isFollowUpInvitation(offerText) || !!offeredInterview(offerText,diary,c.settings.location)
-  const personalLimit = 5 + Number(followUpOffer) + Number(!!booking)
+  const personalLimit = PERSONAL_BASE + Number(followUpOffer) + Number(!!booking)
   return {actor,applicant:a,inbound:t.inbound_id,text,booking,personalLimit}
 }
 
@@ -153,7 +153,7 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
       from recruitment.turns where claimed>now()-interval '1 hour'`,[id])).rows[0]
     // Five regular replies. A window opened after intake can still get one
     // invitation and its explicit acceptance, both within the shared cap.
-    if (counts.hourly>=60 || counts.personal>=personalLimit) {
+    if (counts.hourly>=HOURLY_REPLY_LIMIT || counts.personal>=personalLimit) {
       await waitForCapacity(db,id,inbound,text)
       return null
     }

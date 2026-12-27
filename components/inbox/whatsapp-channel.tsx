@@ -20,10 +20,12 @@ import { useToast } from '@/components/ui/use-toast'
 import { ChannelUnavailable } from './channel-unavailable'
 import { whatsappAcceptedWarning } from './inbox-behavior'
 import { whatsappConversationKey, whatsappIdentity, whatsappReplyUnavailable, whatsappTranscriptKey } from '@/lib/inbox/whatsapp-identity'
-import { matchesPhone, searchText, searchWords } from '@/lib/inbox/unified'
+import { isLeadVisible, matchesPhone, searchText, searchWords } from '@/lib/inbox/unified'
 
 type Contact = {
   waId: string
+  recruitment?: boolean
+  recruitmentAnswered?: boolean
   phoneNumberId?: string | null
   businessName?: string | null
   pageId?: string | null
@@ -266,7 +268,8 @@ export function WhatsAppChannel({
   useEffect(() => {
     if (selected) {
       const match = list?.contacts?.find((contact) => whatsappConversationKey(contact) === whatsappConversationKey(selected))
-      if (match && match !== selected) setSelected(match)
+      if (match && !isLeadVisible(match) && !(match.waId === initialWaId && match.phoneNumberId === initialPhoneNumberId)) setSelected(null)
+      else if (match && match !== selected) setSelected(match)
       return
     }
     if (!initialWaId || !initialPhoneNumberId) return
@@ -405,7 +408,7 @@ export function WhatsAppChannel({
     )
   }
 
-  const all = data.contacts ?? []
+  const all = (data.contacts ?? []).filter(isLeadVisible)
   const words = searchWords(query)
 
   // Distinct ads present in the inbox, most leads first, so the busiest
@@ -430,7 +433,7 @@ export function WhatsAppChannel({
     // Searching the ad name too, so typing a product finds everyone who
     // clicked that ad - not just people whose message mentioned it.
     const haystack = searchText(
-      c.profileName, c.waId, c.displayPhone, c.businessName, c.lastSnippet, c.firstAdName, c.firstAdId,
+      c.profileName, c.waId, c.displayPhone, c.businessName, c.lastSnippet, c.firstAdName, c.firstAdId, c.recruitment ? 'recruitment' : null,
     )
     const digits = c.waId.replace(/\D/g, '')
     return words.every((w) => haystack.includes(w) || matchesPhone(w, digits))
@@ -597,11 +600,11 @@ export function WhatsAppChannel({
           {contacts.length === 0 ? (
             <div className="flex flex-col items-center gap-2 p-8 text-center">
               <Phone className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
-              <p className="text-sm font-medium">No messages yet</p>
+              <p className="text-sm font-medium">No matching customer conversations</p>
               <p className="text-sm leading-relaxed text-muted-foreground text-pretty">
-                {all.length === 0
+                {!data.contacts?.length
                   ? 'WhatsApp has no history API, so this list fills as new messages arrive at the webhook — it cannot show conversations from before it was connected.'
-                  : 'Nothing matches that search'}
+                  : all.length ? 'Try another name, number or ad.' : 'No customer conversations are loaded.'}
               </p>
             </div>
           ) : (
@@ -629,6 +632,7 @@ export function WhatsAppChannel({
                       <span className="truncate text-sm text-muted-foreground">{c.lastSnippet ?? 'No preview'}</span>
                       <span className="truncate text-xs text-muted-foreground">{[c.businessName, c.displayPhone].filter(Boolean).join(' · ') || (c.phoneNumberId ? 'Business number ' + c.phoneNumberId : 'Business number unconfirmed')}</span>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {c.recruitment && <Badge variant="secondary">Recruitment · waiting</Badge>}
                         {c.unreadStateKnown !== true ? <span className="text-xs text-muted-foreground">Unread status unconfirmed</span> : c.unreadCount > 0 ? (
                           <Badge variant="default" className="h-5 tabular-nums">
                             {c.unreadCount}

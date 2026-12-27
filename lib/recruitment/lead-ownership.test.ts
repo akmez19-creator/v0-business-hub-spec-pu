@@ -38,6 +38,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   connect.mockResolvedValue({ query, end })
   await pg.exec(`truncate table recruitment.turns, messenger_messages, whatsapp_messages;
+    delete from recruitment.applicants where contact <> '${person}';
     update recruitment.control set settings = '{"adIds":[]}'`)
 })
 
@@ -116,7 +117,8 @@ it.each([
   ['Your recruitment interview is on Monday', true],
   ['Your recruitment interview is on Monday and your order is confirmed', undefined],
   ['Your interview is Monday. We will arrange an exchange.', undefined],
-  ['Noted', undefined],
+  ['Noted', true],
+  ['Noted, I will call you.', undefined],
   ['I can deliver your parcel on Monday', undefined],
 ])('checks untracked staff replies only after a claimed application %s', async (text, expected) => {
   await wa(1, job)
@@ -203,4 +205,173 @@ it('recognises a staff form even if WhatsApp cut the preview through an emoji',a
   await claim(1,job)
   await wa(2,text,'out')
   expect(await list(whatsapp(text.slice(0,199)+'\ufffd',2,false))).toBe(true)
+})
+
+// No application or turn exists for this second contact. Only the actual
+// incoming webhook is available in the short interval preceding ingestion.
+const unscanned = '23050000999'
+async function incoming(text: string, source?: string, overrides: Record<string,unknown> = {}) {
+  await pg.exec(`update recruitment.control set settings = '{"adIds":["registered"]}',
+    installed_at = now() - interval '1 day', last_scan = now() - interval '15 seconds'`)
+  const raw = { id: 'new', from: unscanned, type: 'text', text: { body: text }, _inbox: { contentSource: 'webhook' },
+    ...(source ? { referral: { source_type: 'post', source_id: source } } : {}), ...overrides }
+  const result = await pg.query<{ created_at: Date }>(`insert into whatsapp_messages values
+    ($1,$2,'new','in',$3,date_trunc('seconds',now())-interval '5 seconds','text',null,$4,$5) returning created_at`,
+    [phoneNumberId, unscanned, text, source ?? null, JSON.stringify(raw)])
+  return { ...whatsapp(text), waId: unscanned, lastMessageAt: result.rows[0].created_at.toISOString() }
+}
+
+it.each([
+  'Interested for contractor', 'Can I apply as a delivery rider?', 'I want to apply for a delivery job',
+  'Mo anvi vinn enn kontrakter', 'Je voudrais devenir contracteur.',
+  'Hello wanted to be your contractor for delivery',
+])('separates an explicit new application before the first scan %s', async text => {
+  expect(await list(await incoming(text))).toBe(true)
+})
+
+it.each([
+  'My contractor will collect it', 'Will the delivery rider come today?', 'Interested in contractor tools',
+  'I want to apply for a job, but can you deliver a wallet?', 'Can I apply as a rider and cancel my order?',
+  'Need to apply for contractor. Is that glue still available?', 'Is it available?', 'Hello',
+  'I do not want to be a contractor', 'My driver has not called', 'Can I get more info on this?',
+])('keeps sales, mixed or unverified opening messages visible %s', async text => {
+  expect(await list(await incoming(text))).toBeUndefined()
+})
+
+it('only separates a job-ad opening for the current verified WhatsApp source', async () => {
+  const row = await incoming('Can I get more info on this?', 'registered')
+  expect(await list(row)).toBe(true)
+  await pg.exec("update whatsapp_messages set ad_id = 'product'")
+  expect(await list(row)).toBeUndefined()
+  await pg.exec("update whatsapp_messages set ad_id = 'registered', type = 'unsupported'")
+  expect(await list(row)).toBe(true)
+  await pg.exec("update whatsapp_messages set type = 'image'")
+  expect(await list(row)).toBeUndefined()
+})
+
+it.each([{ imported: true }, { context: {} }, { image: {} }, { id: 'other' }, { from: person }, { text: { body: 'other' } }])(
+  'requires the original, unmodified text webhook before the scanner %j', async override => {
+    expect(await list(await incoming('I am interested', 'registered', override))).toBeUndefined()
+  })
+
+it('keeps a held or mixed turn visible, even if its text appears to be an exact application', async () => {
+  const row = await incoming(job)
+  await pg.query(`insert into recruitment.applicants (business,channel,contact,name)
+    values ('MBM','whatsapp',$1,'Example')`, [unscanned])
+  await pg.query(`insert into recruitment.turns (channel, inbound_id, applicant_id, received, body, restricted)
+    select channel, 'new', id, $1, $2, true from recruitment.applicants where contact=$3`,
+    [row.lastMessageAt, job, unscanned])
+  expect(await list(row)).toBeUndefined()
+})
+
+it('checks the exact Messenger sender, referral and attachments before the first scan', async () => {
+  const text = 'Bonjour, puis-je en savoir plus à ce sujet ?'
+  const row = await incoming(text)
+  const raw = { sender: { id: unscanned }, message: { mid: 'mess', text, referral: { ad_id: 'registered' } } }
+  await pg.query(`insert into messenger_messages values ($1,$2,'mess','in',$3,$4,null,$5)`,
+    [pageId, unscanned, text, row.lastMessageAt, JSON.stringify(raw)])
+  const msg = { ...messenger, customer: { id: unscanned }, snippet: text, updatedTime: row.lastMessageAt }
+  const check = async () => (await withRecruitmentOwnership('messenger', [msg]))[0].recruitment
+  expect(await check()).toBe(true)
+  await pg.exec(`update messenger_messages set raw = raw || '{"referral":{"ad_id":"other"}}'::jsonb`)
+  expect(await check()).toBeUndefined()
+  await pg.exec(`update messenger_messages set raw = raw - 'referral', attachments = '[{"type":"image"}]'`)
+  expect(await check()).toBeUndefined()
+})
+
+it('retains a preceding unanswered sale and returns the existing directory in a scanner outage', async () => {
+  const row = await incoming(job)
+  await pg.query(`insert into whatsapp_messages values
+    ($1,$2,'question','in','What is the price?',now()-interval '40 seconds','text',null)`, [phoneNumberId, unscanned])
+  expect(await list(row)).toBeUndefined()
+  await pg.exec("delete from whatsapp_messages where id = 'question'")
+  expect(await list(row)).toBe(true)
+  await pg.exec("update recruitment.control set last_scan = now() - interval '5 minutes'")
+  expect(await list(row)).toBeUndefined()
+  await pg.exec("update recruitment.control set last_scan = now(); update whatsapp_messages set created_at = created_at - interval '5 minutes'")
+  expect(await list({ ...row, lastMessageAt: new Date(Date.parse(row.lastMessageAt) - 300000).toISOString() })).toBeUndefined()
+})
+
+it.each([['Thanks!',true], ['OK',true], ['OK, thanks',true], ['Thanks, what is the price?',undefined],
+  ['Thanks! Can I get one?', undefined], ['Yes',undefined]])('checks a short reply to the actual staff form %s', async (text, expected) => {
+  const row = await incoming(text)
+  await pg.query(`insert into whatsapp_messages values
+    ($1,$2,'form','out',$3,now()-interval '45 seconds','text','delivered')`, [phoneNumberId, unscanned, LEGACY_STAFF_FORM])
+  expect(await list(row)).toBe(expected)
+  await pg.exec("update whatsapp_messages set body = 'Do you want free delivery?' where id = 'form'")
+  expect(await list(row)).toBeUndefined()
+})
+
+it('keeps an echoed staff closing only when it responds to a verified completed questionnaire', async () => {
+  const form = 'Full name: Candidate\nOwn vehicle: Yes\nDriving Licence: Both\nAvailability: Full-time'
+  await wa(1, LEGACY_STAFF_FORM, 'out')
+  await wa(2, form)
+  await claim(2, form)
+  await wa(3, 'Thanks', 'out')
+  expect(await list(whatsapp('Thanks', 3, false))).toBe(true)
+  await pg.exec("update whatsapp_messages set body = 'Thanks, what time can we deliver?' where id = '3'")
+  expect(await list(whatsapp('Thanks, what time can we deliver?', 3, false))).toBeUndefined()
+})
+
+const result = async (row = whatsapp()) => (await withRecruitmentOwnership('whatsapp', [row]))[0]
+it.each(['sent','delivered','read','pending','queued','dropped','unknown','sending',''])(
+  'checks WhatsApp provider status %s independently from Recruitment ownership', async status => {
+    await wa(1, job)
+    await claim(1, job)
+    await wa(2, question, 'out', 'text', status)
+    await pg.query("update recruitment.turns set status='sent', outbound_id='2', reply=$1", [question])
+    const snapshot = await result(whatsapp(question, 2, false))
+    expect(snapshot.recruitment).toBe(true)
+    expect(snapshot.recruitmentAnswered).toBe(['sent','delivered','read'].includes(status) ? true : undefined)
+  })
+
+it('reopens a failed WhatsApp delivery and preserves incoming queue ownership with no answer', async () => {
+  await wa(1, job)
+  await claim(1, job)
+  await pg.query("update recruitment.turns set reply=$1,reason='Recruitment reply queued. Waiting for sending capacity.'", [question])
+  expect(await result()).toEqual({ ...whatsapp(), recruitment: true })
+  await wa(2, question, 'out', 'text', 'failed')
+  await pg.query("update recruitment.turns set status='failed', outbound_id='2', reply=$1", [question])
+  expect(await result()).toEqual({ ...whatsapp(), recruitment: true })
+  expect((await result(whatsapp(question, 2, false))).recruitmentAnswered).toBeUndefined()
+})
+
+it('does not clear an incoming follow-up on the strength of an earlier interview reply', async () => {
+  await wa(1, job)
+  await claim(1, job)
+  await wa(2, LEGACY_STAFF_FORM, 'out', 'text', 'read')
+  expect((await result(whatsapp(LEGACY_STAFF_FORM.slice(0,200), 2, false))).recruitmentAnswered).toBe(true)
+  await wa(3, 'Thanks')
+  await claim(3, 'Thanks')
+  expect(await result(whatsapp('Thanks', 3))).toEqual({ ...whatsapp('Thanks', 3), recruitment: true })
+})
+
+it('keeps a courtesy echo in Recruitment without treating it as a substantive answer', async () => {
+  await wa(1, job)
+  await claim(1, job)
+  await wa(2, 'Noted', 'out', 'text', 'read')
+  expect(await result(whatsapp('Noted', 2, false))).toEqual({ ...whatsapp('Noted', 2, false), recruitment: true })
+})
+
+it('accepts only a matching Messenger send or original Page echo and rejects notices', async () => {
+  const reply = 'Your recruitment interview is on Monday.'
+  await pg.query("insert into messenger_messages values ($1,$2,'1','in',$3,$4,null)", [pageId, person, job, when(1)])
+  await claim(1, job, false, 'messenger')
+  await pg.query("insert into messenger_messages values ($1,$2,'2','out',$3,$4,null)", [pageId, person, reply, when(2)])
+  const read = async (snippet = reply) => (await withRecruitmentOwnership('messenger', [
+    { ...messenger, updatedTime: when(2), snippet, lastFromCustomer: false },
+  ]))[0]
+  expect((await read()).recruitmentAnswered).toBeUndefined()
+  const echo = { sender: { id: pageId }, recipient: { id: person }, message: { mid: '2', text: reply, is_echo: true } }
+  await pg.query("update messenger_messages set raw=$1 where mid='2'", [JSON.stringify(echo)])
+  expect(await read()).toMatchObject({ recruitment: true, recruitmentAnswered: true })
+  await pg.query("update messenger_messages set raw=$1 where mid='2'", [JSON.stringify({ ...echo, sender: { id: 'wrong' } })])
+  expect((await read()).recruitmentAnswered).toBeUndefined()
+  await pg.exec("update messenger_messages set raw=null where mid='2'")
+  await pg.query("update recruitment.turns set status='sent', outbound_id='2', reply=$1", [reply])
+  expect(await read()).toMatchObject({ recruitment: true, recruitmentAnswered: true })
+  const notice = 'Your AI agent transferred this chat to you.'
+  await pg.query("update messenger_messages set body=$1 where mid='2'", [notice])
+  await pg.query("update recruitment.turns set reply=$1", [notice])
+  expect((await read(notice)).recruitmentAnswered).toBeUndefined()
 })

@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { ReviewItem, ReviewTopic } from '@/lib/messenger/review'
+import { isLeadVisible } from '@/lib/inbox/unified'
 import { readInbox } from './inbox-session'
 
 const url = '/api/inbox/messenger-review'
@@ -19,14 +20,16 @@ type Result = { rows: ReviewItem[]; checkedAt: string }
 type View = 'missed' | 'today' | 'recent' | 'older'
 
 export function reviewGroups(recent: Result | undefined, history: Result | undefined) {
-  const rows = recent?.rows ?? []
+  // The optional verified flag is independent of suggested topic labels.
+  // A newer recruitment row also supersedes a stale historical result.
+  const rows = (recent?.rows ?? []).filter(isLeadVisible)
   const at = Date.parse(recent?.checkedAt ?? history?.checkedAt ?? '') || Date.now()
-  const keys = new Set(rows.map(row => row.key))
+  const keys = new Set(recent?.rows.map(row => row.key))
   return {
     missed: rows.filter(r => r.cause !== 'waiting'),
     today: rows.filter(r => localDay(Date.parse(r.incomingAt)) === localDay(at)),
     recent: rows,
-    older: (history?.rows ?? []).filter(r => !keys.has(r.key) && Date.parse(r.incomingAt) <= at - day),
+    older: (history?.rows ?? []).filter(r => isLeadVisible(r) && !keys.has(r.key) && Date.parse(r.incomingAt) <= at - day),
   }
 }
 
@@ -48,9 +51,9 @@ export function MessengerReview({ active, onOpen }: { active: boolean; onOpen: (
   const groups = reviewGroups(recent.data, history.data)
   const current = view === 'older' ? history : recent
   const choices: [View, string][] = [['missed','Missed · 24h'], ['today','Today'], ['recent','Last 24h'], ['older','Older · 30 days']]
-  const displayed = groups[view].filter(r => (topic === 'all' || (labels[r.version] ?? r.topic) === topic)
-    && [r.customerName, r.pageName, r.preview, r.product].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
-  const batch = displayed.filter(r => r.canSuggest && !attempts.has(r.version)).slice(0, 12)
+  const displayed = groups[view].filter(r => (topic === 'all' || (r.recruitment ? 'recruitment' : labels[r.version] ?? r.topic) === topic)
+    && [r.customerName, r.pageName, r.preview, r.product, r.recruitment ? 'recruitment' : ''].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+  const batch = displayed.filter(r => !r.recruitment && r.canSuggest && !attempts.has(r.version)).slice(0, 12)
   const refresh = () => {
     setAttempts(new Set(Object.keys(labels)))
     setNote('')
@@ -123,7 +126,7 @@ export function MessengerReview({ active, onOpen }: { active: boolean; onOpen: (
             </div>
             <p className="mt-1 line-clamp-2 break-words text-sm">{row.preview}</p>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-primary">{labels[row.version] ? 'AI · ' : ''}{topics[labels[row.version] ?? row.topic]}</span>
+              <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-primary">{row.recruitment ? 'Recruitment · waiting' : (labels[row.version] ? 'AI · ' : '') + topics[labels[row.version] ?? row.topic]}</span>
               <span>{row.pageName}</span><span>{reasons[row.cause]}</span>{row.held && <span>AI held</span>}
             </div>
           </div><ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

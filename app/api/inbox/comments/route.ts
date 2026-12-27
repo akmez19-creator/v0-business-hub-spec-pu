@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { withJobComments } from '@/lib/recruitment/job-comments'
 import { createClient } from '@/lib/supabase/server'
 import { getInboxPage, getInboxPages, sendPrivateReply } from '@/lib/facebook/messages'
 import { FbGraphError } from '@/lib/facebook/graph'
@@ -106,8 +107,10 @@ export async function GET(request: Request) {
       }
     }
 
-    const comments = await listCachedComments(requested === 'all' ? undefined : requested)
-    const stats = await cachedCommentStats()
+    const [comments, stats] = await Promise.all([
+      listCachedComments(requested === 'all' ? undefined : requested).then(withJobComments),
+      cachedCommentStats(),
+    ])
 
     // Page names come from the cache. Asking Graph here would put a live call
     // back on every load, which is the thing this cache exists to avoid.

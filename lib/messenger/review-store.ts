@@ -1,4 +1,5 @@
 import 'server-only'
+import { withRecruitmentOwnership } from '@/lib/recruitment/lead-ownership'
 import { connectInboxDatabase } from './pg'
 import { APPROVED_PAGES } from './recovery/history-core.mjs'
 import type { MessengerReviewCandidate } from './review'
@@ -14,6 +15,7 @@ const sql = `
   select c.page_id as "pageId", coalesce(c.page_name, c.page_id) as "pageName", c.psid,
     c.conversation_id as "conversationId", c.customer_name as "customerName",
     c.last_message_at as "lastAt", incoming.created_at as "incomingAt",
+    incoming.mid as "snapshotMid", latest.body as "ownershipBody",
     left(reply.body, 500) as "latestOutbound", c.message_count as "messageCount",
     c.unread_count as "unreadCount", c.product, c.ad_name as "adName", messages.pending,
     case when latest.direction = 'out' then
@@ -64,15 +66,28 @@ const sql = `
   order by incoming.created_at desc, c.page_id, c.psid
 `
 
-type Row = Omit<MessengerReviewCandidate, 'lastAt' | 'incomingAt'> & { lastAt: Date; incomingAt: Date }
+type Row = Omit<MessengerReviewCandidate, 'lastAt' | 'incomingAt'> & {
+  lastAt: Date; incomingAt: Date; snapshotMid: string; ownershipBody: string | null
+}
 
 /** Review only. Never mark read, force a sync, send, or enqueue a retry here. */
 export async function loadMessengerReview(days: 1 | 30 = 30): Promise<MessengerReviewCandidate[]> {
   const client = await connectInboxDatabase()
   try {
     const { rows } = await client.query<Row>(sql, [APPROVED_PAGES, notices, days === 1 ? 1 : 30])
-    return rows.map(row => ({
+    // Use the same current-message check as the conversation list. A topic
+    // suggestion or a job ad alone cannot remove a row from customer review.
+    const ownership = await withRecruitmentOwnership('messenger', rows.map(row => ({
+      // Preview text is capped at 500 characters. Match the original in
+      // memory and never expose its body or provider ID in the review feed.
+      pageId: row.pageId, customer: row.notice ? null : { id: row.psid }, updatedTime: row.lastAt.toISOString(),
+      snapshotMid: row.snapshotMid, snippet: row.ownershipBody?.trim() ?? '', lastFromCustomer: true,
+    })), client)
+    // Review contains unanswered turns only. Ownership blocks sales drafts,
+    // but these rows must stay visible until a real reply arrives.
+    return rows.map(({ ownershipBody: _body, snapshotMid: _mid, ...row }, index) => ({
       ...row,
+      ...(ownership[index]?.recruitment ? { recruitment: true } : {}),
       lastAt: row.lastAt.toISOString(),
       incomingAt: row.incomingAt.toISOString(),
     }))

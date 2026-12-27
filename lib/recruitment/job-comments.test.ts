@@ -1,0 +1,68 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+import { withJobComments } from './job-comments'
+import { AUTOPILOT_BUSINESSES as brands } from '@/lib/inbox-autopilot/contract'
+
+const connect = vi.hoisted(() => vi.fn())
+vi.mock('server-only', () => ({}))
+vi.mock('@/lib/messenger/pg', () => ({ connectInboxDatabase: connect }))
+
+const pageId = brands.made_by_moris.pageId
+const row = { pageId, createdTime: '2026-12-26T10:30:00Z', postId: pageId + '_101', fromPage: false, replies: [], message: 'Details please' }
+const end = vi.fn(async () => {})
+const query = vi.fn(async () => ({ rows: [{ ids: ['101', '202'] }] }))
+beforeEach(() => {
+  vi.clearAllMocks()
+  connect.mockResolvedValue({ query, end })
+})
+
+it('requires a known business and an exact recruitment source, and only adds a display hint', async () => {
+  const rows = [row, { ...row, postId: '101' }, { ...row, adId: '202', postId: '999' },
+    { ...row, postId: '999', adName: 'MBM - Delivery Rider - 1' },
+    { ...row, pageId: '123', adId: '202' }, { ...row, postId: '999_101' },
+    { ...row, productId: 'item' }, { ...row, fromPage: true },
+    { ...row, postId: '999', adName: 'MBM Delivery Rider Helmet' },
+    { ...row, postId: '999', adId: '2021', adName: 'APPLY NOW' }]
+  const result = await withJobComments(rows)
+  expect(result.map(r => !!r.jobAdComment)).toEqual([true,true,true,true,false,false,false,false,false,false])
+  expect(result[0]).toEqual({ ...row, jobAdComment: true })
+  expect(query).toHaveBeenCalledOnce()
+  expect(end).toHaveBeenCalledOnce()
+  expect(row).not.toHaveProperty('jobAdComment')
+})
+
+it.each(['Detail plz', 'Hi Made By Moris please can I have more details?', 'Interested',
+  'I am interested and I have my own car', 'Have car licence\nAnd own car',
+  'Salut, j’ai ma voiture et je suis intéressé', 'I want to apply for a job',
+  'Mo anvi vinn livreur', 'Can I get more info on this?'])('separates clear job-ad responses · %s', async message => {
+  expect((await withJobComments([{...row,message}]))[0].jobAdComment).toBe(true)
+})
+
+it.each(['', 'Are you hiring or selling??', 'I want a job and my order is late', 'Interested in a fan',
+  'Details of the price please', 'My job is in town', 'Not interested', 'Cancel my order',
+  'Job? My item is damaged', 'I want 2', 'Where is my rider?', '👍', 'Please call me', 'Can I apply glue?'])(
+  'keeps customer requests, mixed and uncertain comments in the usual list · %s', async message => {
+    expect((await withJobComments([{...row,message}]))[0].jobAdComment).toBeUndefined()
+  })
+
+it('keeps the whole public thread visible if a later reply raises a sales question', async () => {
+  const c = { ...row, replies: [{ id:'reply', createdTime:'', from:null, fromPage:false, message:'Is my order coming?' }] }
+  expect(await withJobComments([c])).toEqual([c])
+})
+
+it('requires a real later response and reopens a follow-up even after an earlier answer', async () => {
+  const repliedAt = '2026-12-26T10:32:00Z'
+  const reply = { id:'re', createdTime:repliedAt, from:null, fromPage:true, message:'We have sent the details' }
+  const latest = {...reply, fromPage:false, message:'How can I apply?', createdTime:'2026-12-26T10:33:00Z'}
+  const result = await withJobComments([row, {...row, repliedAt}, {...row, replies:[reply]},
+    {...row,repliedAt,replies:[reply,latest]}, {...row, repliedAt:row.createdTime}, {...row, hidden:true}])
+  expect(result.every(r => r.jobAdComment)).toBe(true)
+  expect(result.map(r => !!r.jobCommentAnswered)).toEqual([false,true,true,false,false,false])
+})
+
+it('never loses comments when recruitment is unavailable', async () => {
+  query.mockRejectedValueOnce(new Error('unavailable'))
+  expect(await withJobComments([row])).toEqual([row])
+  expect(end).toHaveBeenCalledOnce()
+  connect.mockRejectedValueOnce(new Error('offline'))
+  expect(await withJobComments([row])).toEqual([row])
+})

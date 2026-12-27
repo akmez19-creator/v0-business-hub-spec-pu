@@ -37,6 +37,8 @@ type Reply = {
 }
 
 export type CommentItem = {
+  jobAdComment?: boolean
+  jobCommentAnswered?: boolean
   id: string
   /** Which network. Absent on rows stored before Instagram was added. */
   platform?: 'facebook' | 'instagram'

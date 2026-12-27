@@ -28,6 +28,9 @@ export type CommentReply = {
 export type CommentPlatform = 'facebook' | 'instagram'
 
 export type CommentItem = {
+  jobAdComment?: boolean
+  jobCommentAnswered?: boolean
+  repliedAt?: string | null
   id: string
   /** Absent on rows stored before Instagram existed; those are all Facebook. */
   platform?: CommentPlatform

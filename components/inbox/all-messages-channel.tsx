@@ -18,6 +18,7 @@ import {
   filterThreads,
   fromMessenger,
   fromWhatsApp,
+  isLeadVisible,
   sortThreads,
   type AdFilter,
   type ChannelFilter,
@@ -72,7 +73,7 @@ export function AllMessagesChannel({
       ...(mData?.conversations ?? []).map(fromMessenger),
       ...(wData?.contacts ?? []).map(fromWhatsApp),
     ]
-    return rows
+    return rows.filter(isLeadVisible)
   }, [mData, wData])
 
   const ads = useMemo(() => adOptions(all), [all])
@@ -242,6 +243,7 @@ export function AllMessagesChannel({
                           <Badge className="h-5 px-1.5 text-[11px]">{r.unreadCount}</Badge>
                         ) : null}
                         <span className="text-[11px] text-muted-foreground">{r.source}</span>
+                        {r.recruitment && <Badge variant="secondary">Recruitment · waiting</Badge>}
                         {r.adName ? (
                           <Badge
                             variant="outline"

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { loadMessengerReview } from './review-store'
@@ -18,6 +19,7 @@ let id = 0
 
 beforeAll(async () => {
   await pg.exec(`
+    create role anon; create role authenticated;
     create table messenger_conversations(page_id text,psid text,page_name text,conversation_id text,
       customer_name text,last_message_at timestamptz,last_snippet text,last_from_customer boolean,
       message_count int,unread_count int,product text,ad_name text,done_at timestamptz,primary key(page_id,psid));
@@ -28,9 +30,10 @@ beforeAll(async () => {
     create table inbox_ai_agent_actions(thread_key text,channel text,inbound_message_id text,
       decision text,reason text,assist jsonb);
   `)
+  await pg.exec(readFileSync('scripts/sql/20261225_recruitment.sql','utf8'))
 }, 30000)
 beforeEach(async () => {
-  await pg.exec('truncate messenger_conversations, messenger_messages, inbox_thread_marks, inbox_ai_agent_actions')
+  await pg.exec('truncate recruitment.turns, recruitment.applicants, messenger_conversations, messenger_messages, inbox_thread_marks, inbox_ai_agent_actions')
 })
 afterAll(() => pg.close())
 
@@ -123,4 +126,47 @@ it('uses the customer timestamp for the daily window and never ignores a real at
     when 'recent' then '{"data":[]}'::jsonb else '{"data":[{"type":"image"}]}'::jsonb end where direction='out'`)
   expect((await loadMessengerReview(1)).map(r => r.psid)).toEqual(['recent'])
   expect((await loadMessengerReview(30)).map(r => r.psid)).toEqual(['recent', 'older'])
+})
+
+const applicant = '23055555666'
+async function recordApplication(text: string) {
+  const mid = await message(applicant, 4, 'in', text)
+  await pg.query(`with a as (
+    insert into recruitment.applicants(business,channel,contact,name)
+    values ('MBM','messenger',$1,'Applicant') returning id
+  ) insert into recruitment.turns(channel,inbound_id,applicant_id,received,body)
+    select 'messenger',$2,a.id,$3,$4 from a`, [applicant,mid,time(4),text])
+}
+
+it('uses the complete application for verification without exposing more than the capped preview', async () => {
+  const text = 'I want to apply as a rider. ' + 'Example details. '.repeat(33) + 'Private tail'
+  await recordApplication(text)
+  const rows = await loadMessengerReview()
+  expect(rows).toHaveLength(1)
+  expect(rows[0]).toMatchObject({ recruitment: true, pending: [text.slice(0,500)] })
+  expect(rows[0]).not.toHaveProperty('snapshotMid')
+  expect(rows[0]).not.toHaveProperty('ownershipBody')
+  expect(JSON.stringify(rows)).not.toContain('Private tail')
+  await pg.exec("update messenger_messages set body = left(body,500) || 'Changed tail'")
+  expect((await loadMessengerReview())[0]).not.toHaveProperty('recruitment')
+})
+
+it.each([notice, handover])('keeps an unanswered sale across the system notice %s', async body => {
+  await message(applicant, 1, 'in', 'How much for the fan?')
+  await message(applicant, 2, 'out', body)
+  await recordApplication('Interested for contractor')
+  const rows = await loadMessengerReview()
+  expect(rows).toHaveLength(1)
+  expect(rows[0].pending).toEqual(['How much for the fan?', 'Interested for contractor'])
+  expect(rows[0]).not.toHaveProperty('recruitment')
+})
+
+it('allows verified ownership only after a genuine staff response ends the earlier exchange', async () => {
+  await message(applicant, 1, 'in', 'How much for the fan?')
+  await message(applicant, 2, 'out', notice)
+  await message(applicant, 3, 'out', 'The fan is Rs 875.')
+  await recordApplication('Interested for contractor')
+  expect((await loadMessengerReview())[0]).toMatchObject({ recruitment: true })
+  await message(applicant, 5, 'out', handover)
+  expect((await loadMessengerReview())[0]).not.toHaveProperty('recruitment')
 })

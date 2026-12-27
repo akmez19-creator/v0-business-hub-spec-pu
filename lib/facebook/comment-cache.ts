@@ -88,6 +88,7 @@ export async function listCachedComments(pageId?: string): Promise<CommentItem[]
         from: r.author_id ? { id: r.author_id, name: r.author_name ?? undefined } : null,
         likeCount: r.like_count,
         fromPage: r.from_page,
+        repliedAt: r.replied_at,
         // Answered if we stamped replied_at OR a page reply sits underneath.
         needsReply: !r.from_page && !r.replied_at && !replies.some((x) => x.from_page),
         hidden: r.is_hidden,

@@ -4,50 +4,107 @@ import { isAfterSalesMessage } from '@/lib/inbox/after-sales'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { hasCancellationClaim, isCancellationRequest } from '@/lib/inbox/cancellation-review'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
-import { classifyRecruitment } from './routing'
+import { classifyRecruitment, recruitmentGreetingLanguage } from './routing'
 import { verifiedAdTextSql } from './ad-text'
-import { isStaffForm } from './staff-form'
+import { isStaffForm, staffFormFacts } from './staff-form'
 
 type Channel = 'messenger' | 'whatsapp'
 type Summary = { lastFromCustomer?: boolean } & (
-  { pageId: string; customer: { id: string } | null; updatedTime: string; snippet: string } |
+  { pageId: string; customer: { id: string } | null; updatedTime: string; snippet: string; snapshotMid?: string } |
   { phoneNumberId: string; waId: string; lastMessageAt: string | null; lastSnippet: string | null }
 )
 type Event = {
   idx: number; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
-  plain: boolean; other_ad: boolean; claimed: boolean | null; outbound_id: string | null; sent_reply: string | null
+  provider_confirmed: boolean; plain: boolean; fresh: boolean; registered_ad: boolean; other_ad: boolean
+  claimed: boolean | null; outbound_id: string | null; sent_reply: string | null
 }
 
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
 const depth = 20
 
-// Only examine applicants already in the authorized list. One bounded, indexed
-// history read per matching applicant in a single query, never one call per lead.
+// Only examine applicants and very recent incoming messages already in the
+// authorized list. One bounded, indexed history read per matching thread.
+const scanWindow = `greatest(c.installed_at, now()-interval '2 minutes')`
 // The message sources follow the same rules as the channel summary writers.
 function ownershipQuery(channel: Channel) {
   const messages = channel === 'whatsapp' ? `
     select id, direction, body, created_at, ad_id,
-      (m.type = 'text' or (${verifiedAdTextSql})) as plain
+      (status in ('sent','delivered','read') and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
+      (m.type = 'text' or (${verifiedAdTextSql})) as plain,
+      (raw->>'type' = 'text' and raw->>'id' = m.id and raw->>'from' = wa_id
+        and raw#>>'{text,body}' = body and raw#>>'{_inbox,contentSource}' = 'webhook'
+        and raw->'context' is null and coalesce(raw->>'imported','false') <> 'true'
+        and not (raw ?| array['audio','image','video','document','contacts','location','sticker','revoke'])
+        and ((ad_id is null and raw->'referral' is null)
+          or (ad_id = raw#>>'{referral,source_id}' and raw#>>'{referral,source_type}' in ('ad','post')))) as original
     from public.whatsapp_messages m where phone_number_id = p.owner_id and wa_id = p.contact
       and type <> 'external' and not (direction = 'out' and coalesce(status,'') = 'failed')
     order by created_at desc, (direction = 'in') desc, id desc` : `
     select mid as id, direction, body, created_at,
+      (raw#>>'{message,is_echo}' = 'true' and raw#>>'{message,mid}' = mid and raw#>>'{message,text}' = body
+        and raw#>>'{sender,id}' = page_id and raw#>>'{recipient,id}' = psid
+        and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
       coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}') as ad_id,
-      (attachments is null or attachments in ('null'::jsonb, '[]'::jsonb)) as plain
+      (attachments is null or attachments in ('null'::jsonb, '[]'::jsonb)) as plain,
+      (raw#>>'{message,mid}' = mid and raw#>>'{sender,id}' = psid and raw#>>'{message,text}' = body
+        and raw#>'{message,attachments}' is null and raw#>'{message,reply_to}' is null
+        and coalesce(raw->>'imported','false') <> 'true'
+        and (raw#>>'{message,referral,ad_id}' is null or raw#>>'{referral,ad_id}' is null or
+             raw#>>'{message,referral,ad_id}' = raw#>>'{referral,ad_id}')) as original
     from public.messenger_messages where page_id = p.owner_id and psid = p.contact
     order by created_at desc, mid desc`
   return `
-    select p.idx, m.id, m.direction, m.body, m.created_at, m.plain,
+    select p.idx, m.id, m.direction, m.body, m.created_at, m.plain, m.provider_confirmed,
+      (m.original and t.inbound_id is null and m.created_at between ${scanWindow} and now()
+        and c.last_scan >= now()-interval '2 minutes') as fresh,
+      (m.ad_id is not null and c.settings->'adIds' ? m.ad_id) as registered_ad,
       (m.ad_id is not null and not coalesce(c.settings->'adIds' ? m.ad_id, false)) as other_ad,
-      (not t.restricted and t.body = m.body and t.received = date_trunc('milliseconds',m.created_at)) as claimed,
+      (t.applicant_id = a.id and not t.restricted and t.body = m.body and t.received = date_trunc('milliseconds',m.created_at)) as claimed,
       t.outbound_id, case when t.status = 'sent' then t.reply end as sent_reply
-    from jsonb_to_recordset($1::jsonb) p(idx int, business text, owner_id text, contact text)
-    join recruitment.applicants a on a.channel = $2 and a.business = p.business and a.contact = p.contact
+    from jsonb_to_recordset($1::jsonb) p(idx int, business text, owner_id text, contact text, incoming_at timestamptz)
+    left join recruitment.applicants a on a.channel = $2 and a.business = p.business and a.contact = p.contact
     left join recruitment.control c on c.singleton
     cross join lateral (${messages} limit $3) m
-    left join recruitment.turns t on t.channel = a.channel and t.applicant_id = a.id
-      and m.direction = 'in' and t.inbound_id = m.id
+    left join recruitment.turns t on t.channel = $2 and m.direction = 'in' and t.inbound_id = m.id
+    where a.id is not null or p.incoming_at between ${scanWindow} and now()
     order by p.idx, m.created_at desc, (m.direction = 'in') desc, m.id desc`
+}
+
+// Before the minute scan, require the original webhook, an exact direct ad
+// greeting or a complete application request. The scanner also has to classify
+// it as a job. An old campaign, a job keyword, or a contact alone cannot qualify.
+function clearApplication(text: string) {
+  const request = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[^\p{L}\d]+/gu, ' ').trim()
+    .replace(/^(?:hello|hi|bonjour|bonsoir|bonzour|bonzur|please) /, '')
+    .replace(/ (?:pls|please|thanks|svp|merci|how to apply)$/, '')
+  return /^(?:i am |i m )?interested (?:for|in|in becoming|in being) (?:a |your |the )?(?:delivery )?(?:contractor|rider|driver|job)$/.test(request) ||
+    /^(?:(?:i )?(?:need to|want to|wanted to|would like to) |can i |how (?:do i|can i|to) )?(?:apply (?:as|for)|be|become|join as|work as|work with you as) (?:an? |your |the )?(?:delivery )?(?:contractor|rider|driver|job)(?: for deliver(?:y|ies))?$/.test(request) ||
+    /^(?:part|full) ?time (?:delivery )?(?:driver|rider|livreur)$/.test(request) ||
+    /^mo (?:anvi|oule|le|ti anvi|ti pou kontan) (?:vinn?|travay kouma) (?:enn? |zot )?(?:delivery )?(?:contractor|kontrakter|kontrakteur|livreur|driver|rider)$/.test(request) ||
+    /^(?:je (?:voudrais|veux|souhaite) devenir|je suis interessee? par le poste de) (?:votre |un )?(?:livreur|contracteur|sous traitant)$/.test(request)
+}
+
+// Only a complete courtesy close. An extra question, a phone number or even
+// "yes" needs a fresh decision about what the person meant.
+function courtesy(text: string) {
+  return /^(?:(?:ok(?:ay)?|(?:well )?noted)(?:[, ]+(?:thank you|thanks|merci|mersi))?|thank you|thanks|merci(?: beaucoup)?|mersi|👍)[.!]*$/iu.test(text.trim())
+}
+
+function followsForm(m: Event, previous?: Event) {
+  return previous?.direction === 'out' && previous.plain && !!previous.body && isStaffForm(previous.body) &&
+    m.created_at.getTime() > previous.created_at.getTime() &&
+    m.created_at.getTime() - previous.created_at.getTime() < 7 * 86400_000
+}
+
+function beforeScan(m: Event, previous?: Event) {
+  if (!m.fresh || !m.body || m.other_ad) return false
+  if (!m.registered_ad && courtesy(m.body) && followsForm(m, previous)) return true
+  if (classifyRecruitment({ text: m.body, recentJob: false }) === 'job' && clearApplication(m.body)) return true
+  // The scanner puts recent sales followed by a generic greeting into mixed
+  // review. Do not pre-empt it when a prior exchange could change the topic.
+  return !!m.registered_ad && !!recruitmentGreetingLanguage(m.body) &&
+    (!previous || m.created_at.getTime()-previous.created_at.getTime() > 7 * 86400_000)
 }
 
 function clearStaffReply(text: string) {
@@ -57,6 +114,18 @@ function clearStaffReply(text: string) {
     !hasCancellationClaim(text) && !isAfterSalesMessage(text)
 }
 
+const notice = /^(?:lead information detected and captured|your ai agent transferred this chat to you)\.*$/i
+
+// Called only after verifying the complete current exchange and its owner.
+// A draft, queue entry, generic acknowledgement or older reply cannot clear
+// a new application. WhatsApp can report failure after an initial acceptance.
+function answered(channel: Channel, [last, incoming]: Event[]) {
+  if (last.direction !== 'out' || !last.body?.trim() || courtesy(last.body) || notice.test(last.body.trim())) return false
+  const tracked = incoming?.direction === 'in' && incoming.outbound_id === last.id && incoming.sent_reply === last.body
+  if (!tracked && !isStaffForm(last.body) && !clearStaffReply(last.body)) return false
+  return last.provider_confirmed === true || (channel === 'messenger' && tracked)
+}
+
 function owned(row: Summary, events: Event[]) {
   const [last] = events
   const whatsapp = 'waId' in row
@@ -64,6 +133,7 @@ function owned(row: Summary, events: Event[]) {
   const snippet = whatsapp ? row.lastSnippet : row.snippet
   if (!last?.plain || !last.body || !at || new Date(at).getTime() !== last.created_at.getTime() ||
       row.lastFromCustomer !== (last.direction === 'in') ||
+      (!whatsapp && row.snapshotMid !== undefined && row.snapshotMid !== last.id) ||
       // WhatsApp cuts previews in UTF-16. A final half-emoji round-trips
       // through Postgres as a replacement character, including the staff form.
       snippet !== (whatsapp ? last.body.slice(0, 200).replace(/[\ud800-\udbff]$/, '\ufffd') : last.body.trim())) return false
@@ -82,15 +152,29 @@ function owned(row: Summary, events: Event[]) {
         reply.created_at.getTime() <= incoming.created_at.getTime()) return false
     if (incoming.outbound_id) {
       if (incoming.outbound_id !== reply.id || incoming.sent_reply !== reply.body) return false
-    } else if (paired || (!form && !clearStaffReply(reply.body))) return false
+    } else if (paired || (!form && !clearStaffReply(reply.body))) {
+      // A brief staff acknowledgement alone is never proof. Tie it to the
+      // exact applicant message or the completed form directly above it.
+      if (paired || !courtesy(reply.body) || !incoming.claimed || !incoming.body ||
+          (!clearApplication(incoming.body) &&
+            !(followsForm(incoming, events[firstInbound + 1]) && staffFormFacts(incoming.body)))) return false
+    }
   }
 
   // Don't let a job application conceal an earlier customer request, even
   // when the applicant sends multiple bubbles before anyone answers.
   for (let i = firstInbound; i < events.length; i++) {
     const m = events[i]
-    if (m.direction === 'out') return m.created_at.getTime() < events[i - 1].created_at.getTime()
-    if (!m.plain || !m.claimed || !m.body || isCancellationRequest(m.body) || isAfterSalesMessage(m.body) ||
+    if (m.direction === 'out') {
+      // A system notice can sit between an open sales question and a job
+      // enquiry. Never treat it as proof the customer received an answer.
+      if (!whatsapp && notice.test(m.body?.trim() ?? '')) return false
+      return m.created_at.getTime() < events[i - 1].created_at.getTime()
+    }
+    if (m.body && followsForm(m, events[i + 1]) && /^(?:ok(?:ay)?|thanks?|noted|merci|mersi)\b/i.test(m.body.trim()) &&
+        !courtesy(m.body)) return false
+    if (!m.plain || (!m.claimed && !(firstInbound === 0 && beforeScan(m, events[i + 1]))) ||
+        !m.body || isCancellationRequest(m.body) || isAfterSalesMessage(m.body) ||
         classifyRecruitment({ text: m.body, recentJob: !m.other_ad }) !== 'job') return false
   }
   return events.length < depth
@@ -100,14 +184,17 @@ function owned(row: Summary, events: Event[]) {
  * conversations, or assume a previous application owns the next message. */
 export async function withRecruitmentOwnership<T extends Summary>(
   channel: Channel, rows: T[], reader?: Pick<Client, 'query'>,
-): Promise<(T & { recruitment?: boolean })[]> {
+): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean })[]> {
   const targets = rows.flatMap((row, idx) => {
     const whatsapp = 'waId' in row
     if (whatsapp !== (channel === 'whatsapp')) return []
     const owner_id = whatsapp ? row.phoneNumberId : row.pageId
     const contact = whatsapp ? row.waId : row.customer?.id
     const business = businesses.find(b => (whatsapp ? b.phoneNumberId : b.pageId) === owner_id)
-    return business && contact ? [{ idx, business: business.code, owner_id, contact }] : []
+    const at = whatsapp ? row.lastMessageAt : row.updatedTime
+    const incoming_at = row.lastFromCustomer && at && Number.isFinite(new Date(at).getTime()) ? at : null
+    return business && contact && /^\d{5,30}$/.test(contact)
+      ? [{ idx, business: business.code, owner_id, contact, incoming_at }] : []
   })
   if (!targets.length) return rows
   const connection = reader ? null : await connectInboxDatabase().catch(() => null)
@@ -121,7 +208,11 @@ export async function withRecruitmentOwnership<T extends Summary>(
       history.push(event)
       byRow.set(event.idx, history)
     }
-    return rows.map((row, idx) => owned(row, byRow.get(idx) ?? []) ? { ...row, recruitment: true } : row)
+    return rows.map((row, idx) => {
+      const history = byRow.get(idx)
+      if (!history || !owned(row, history)) return row
+      return { ...row, recruitment: true, ...(answered(channel, history) ? { recruitmentAnswered: true } : {}) }
+    })
   } catch {
     // The optional recruitment schema, query or summary can be unavailable.
     // A missing hint must never hide messages or prevent loading the inbox.
