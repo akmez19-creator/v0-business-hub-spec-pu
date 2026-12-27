@@ -68,7 +68,7 @@ import { containsExchangeTemplate, isOrderConfirmationMessage, moveConfirmedDay 
 import { applyAssistResult, completeSend, editOrderField, newLeadSession, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, stopSalesAssist, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
 import { STAFF_CONVERSATION_EVENT, staffConversationIdentity, staffConversationThread } from './staff-conversation'
 import type { CommentItem } from './comments-channel'
-import { clientSilentWithin, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, jobCommentWaiting, leadWaiting, leadWaiting24h, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, visibleSelection, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
+import { clientSilentWithin, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, jobCommentWaiting, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, visibleSelection, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
 import { whatsappDraftBlock, whatsappDraftNotice, type DraftContextStatus } from './draft-readiness-client'
 import { isReadableAttachmentType } from '@/lib/inbox/attachment-kinds'
 import type { DeliveryConversation } from '@/lib/inbox/delivery-conversation'
@@ -92,6 +92,7 @@ const QUEUE_VIEWS: { value: QueueView; label: string }[] = [
   { value: 'client-silent-24h', label: 'No reply from client · last 24h' },
   { value: 'to-call', label: 'To call · WhatsApp silent 24h+ (cannot be messaged)' },
   { value: 'all', label: 'All conversations' },
+  { value: 'recruitment', label: 'Recruitment · private chats waiting · any age' },
   { value: 'job-comments', label: 'Job comments · any age' },
   { value: 'needs-action', label: 'Needs reply · any age' },
   { value: 'client-silent', label: 'No reply from client · any age' },
@@ -174,6 +175,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [directKey, setDirectKey] = useState<string | null>(null)
   const jobView = queueView === 'job-comments'
+  const recruitmentView = queueView === 'recruitment'
+  const pageOnly = jobView || recruitmentView
   const switchQueue = (view: QueueView) => {
     if (jobView !== (view === 'job-comments')) setQuery('')
     setDirectKey(null)
@@ -443,6 +446,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       if (thread) {
         setDirectKey(isClientThread(thread) ? null : thread.key)
         if (isJobComment(thread)) setQueueView('job-comments')
+        else if (privateRecruitmentWaiting(thread)) setQueueView('recruitment')
         selectedSnapshot.current = thread
         setSelectedKey(thread.key)
         setMobilePane('conversation')
@@ -508,6 +512,12 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const pageScoped = useMemo(() => page === 'all' ? leads : leads.filter((row) => row.pageId === page), [leads, page])
   const starredCount = pageScoped.filter(row => row.star).length
   const waitingJobs = jobComments.filter(jobCommentWaiting).length
+  // Match the whole Page count even when sales filters would hide a job
+  // enquiry. Keep those filters intact for the return to the customer queue.
+  const applicants = useMemo(() => pageScoped.filter(privateRecruitmentWaiting), [pageScoped])
+  const matchingApplicants = useMemo(() => filterThreads(applicants, {
+    channel: 'all', ad: 'all', query, unreadOnly: false,
+  }), [applicants, query])
 
   // AI first. Where the AI Agent is live, a fresh customer message is the AI's
   // to answer: the lead leaves the team's "Needs reply" and comes back only
@@ -535,6 +545,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
         const keys = new Set(deliveryFocus.threads.map((thread) => thread.key))
         return sortThreads(all.filter((thread) => keys.has(thread.key)), 'recent')
       }
+      if (queueView === 'recruitment') return newestConversations(matchingApplicants, queueView)
       if (queueView === 'job-comments') {
         return newestConversations(filterThreads(jobComments, {
           channel: 'comment', ad: 'all', query, unreadOnly: false, jobComments: true,
@@ -557,7 +568,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       if (!aiLive || queueView !== 'needs-reply-24h') return ordered
       return ordered.filter((row) => aiAnswers(row) === showAiAnswering)
     },
-    [deliveryFocus, all, jobComments, pageScoped, channel, query, product, campaign, liveOnly, queueView, aiLive, aiAnswers, showAiAnswering],
+    [deliveryFocus, all, jobComments, matchingApplicants, pageScoped, channel, query, product, campaign, liveOnly, queueView, aiLive, aiAnswers, showAiAnswering],
   )
 
   // A product picked on one channel usually does not exist on the next, and a
@@ -1014,7 +1025,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const needsReplyActive = queueView === 'needs-reply-24h' && !aiChipActive
   const clientSilent24h = pageScoped.filter((r) => clientSilentWithin(r, NEEDS_REPLY_WINDOW_MS, now)).length
   const toCallCount = pageScoped.filter((r) => needsCall(r, now)).length
-  const activeFilters = (jobView ? [page !== 'all'] : [channel !== 'all', product !== 'all', campaign !== 'all', liveOnly, page !== 'all']).filter(Boolean).length
+  const activeFilters = (pageOnly ? [page !== 'all'] : [channel !== 'all', product !== 'all', campaign !== 'all', liveOnly, page !== 'all']).filter(Boolean).length
 
   return (
     <div className="flex h-full min-h-0 w-full flex-1 overflow-hidden rounded-xl border border-border bg-card">
@@ -1135,16 +1146,29 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             </button>
             <button
               type="button"
+              onClick={() => switchQueue('recruitment')}
+              aria-pressed={recruitmentView}
+              title="Private Messenger and WhatsApp applications waiting for a reply, including older chats"
+              className={`${QUEUE_CHIP} ${applicants.length ? 'order-1' : 'order-7'} sm:order-none sm:flex-col sm:items-start sm:gap-0.5 ${recruitmentView ? QUEUE_CHIP_ON : QUEUE_CHIP_IDLE}`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Users className="h-3.5 w-3.5 shrink-0 sm:h-3 sm:w-3" aria-hidden="true" />
+                <span className="truncate">Recruitment</span>
+              </span>
+              <span className={QUEUE_COUNT}>{applicants.length}<span className="sr-only sm:not-sr-only"> waiting</span></span>
+            </button>
+            <button
+              type="button"
               onClick={() => switchQueue('job-comments')}
               aria-pressed={jobView}
               title="Public job comments on the selected Page, including older replies"
-              className={`${QUEUE_CHIP} order-7 sm:order-none sm:col-span-2 ${jobView ? QUEUE_CHIP_ON : QUEUE_CHIP_IDLE}`}
+              className={`${QUEUE_CHIP} order-7 sm:order-none sm:flex-col sm:items-start sm:gap-0.5 ${jobView ? QUEUE_CHIP_ON : QUEUE_CHIP_IDLE}`}
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 <MessageSquare className="h-3.5 w-3.5 shrink-0 sm:h-3 sm:w-3" aria-hidden="true" />
                 <span className="truncate">Job comments</span>
               </span>
-              <span className={QUEUE_COUNT}>{waitingJobs} waiting · {jobComments.length} total</span>
+              <span className="text-sm font-bold tabular-nums sm:whitespace-normal sm:text-left sm:text-[11px] sm:font-semibold">{waitingJobs} waiting · {jobComments.length} total</span>
             </button>
             {aiLive ? (
               // AI first: what the AI Agent has in hand right now. Not the team's
@@ -1165,7 +1189,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             ) : null}
           </div>
 
-          {!deliveryFocus && !jobView && viewer?.canReviewMessenger ? (
+          {!deliveryFocus && !pageOnly && viewer?.canReviewMessenger ? (
             <MessengerReview active={active} onOpen={row => {
               // Never add a recovered conversation to the automatic draft/send
               // queue. The normal transcript, ownership and send checks remain.
@@ -1182,7 +1206,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
               })
               if (!isLeadVisible(snapshot)) return
               autoDraftAttempted.current.add(row.key)
-              setDirectKey(null)
+              setDirectKey(privateRecruitmentWaiting(snapshot) ? row.key : null)
               selectedSnapshot.current = { ...snapshot, key: row.key }
               setSelectedKey(row.key)
               setMobilePane('conversation')
@@ -1214,11 +1238,18 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             <Input
               value={query}
               onChange={(e) => { setDirectKey(null); setDeliveryFocus(null); setQuery(e.target.value) }}
-              placeholder={jobView ? 'Search job comments...' : 'Search name, message, product...'}
+              placeholder={jobView ? 'Search job comments...' : recruitmentView ? 'Search applicants or messages...' : 'Search name, message, product...'}
               className="h-10 pl-9 lg:h-9"
-              aria-label={jobView ? 'Search job comments' : 'Search leads'}
+              aria-label={jobView ? 'Search job comments' : recruitmentView ? 'Search recruitment chats' : 'Search leads'}
             />
           </div>
+
+          {!deliveryFocus && needsReplyActive && query.trim() && matchingApplicants.length > 0 ? (
+            <button type="button" onClick={() => switchQueue('recruitment')}
+              className="text-left text-xs font-medium text-primary underline underline-offset-2">
+              View {matchingApplicants.length} matching {matchingApplicants.length === 1 ? 'chat' : 'chats'} in Recruitment
+            </button>
+          ) : null}
 
           <div id="leads-filters" className={filtersOpen && !deliveryFocus ? 'flex max-h-[35dvh] min-w-0 flex-col gap-2 overflow-y-auto lg:max-h-none' : 'hidden'}>
           {lastEventAt !== null ? <p className="text-[11px] text-muted-foreground">
@@ -1234,14 +1265,14 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
               {pages.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
             </SelectContent>
           </Select>
-          {!jobView && page !== 'all' ? <div className="rounded-md border border-border bg-muted/30 p-2 text-xs">
+          {!pageOnly && page !== 'all' ? <div className="rounded-md border border-border bg-muted/30 p-2 text-xs">
             <p className="text-muted-foreground">Includes Messenger, comments and WhatsApp linked to this Page. Other WhatsApp numbers stay under All Pages.</p>
             <Button type="button" variant="link" size="sm" className="mt-1 h-auto px-0 py-1 text-xs" onClick={() => { setPage('all'); setChannel('whatsapp') }}>All WhatsApp numbers</Button>
           </div> : null}
 
           {/* Channel filter replaces the old per-channel tabs: same reach, but
               the queue stays in one place. */}
-          <div className={jobView ? 'hidden' : 'grid min-w-0 grid-cols-4 gap-1'}>
+          <div className={pageOnly ? 'hidden' : 'grid min-w-0 grid-cols-4 gap-1'}>
             {CHANNELS.map((c) => {
               const Icon = c.icon
               const on = channel === c.value
@@ -1265,7 +1296,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             })}
           </div>
 
-          <div className={jobView ? 'hidden' : 'flex flex-wrap items-center gap-1.5'}>
+          <div className={pageOnly ? 'hidden' : 'flex flex-wrap items-center gap-1.5'}>
             <button
               type="button"
               onClick={() => setLiveOnly((v) => !v)}
@@ -1294,7 +1325,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
               </SelectContent>
             </Select>
 
-            {!jobView && products.length > 0 ? (
+            {!pageOnly && products.length > 0 ? (
               <Select value={product} onValueChange={setProduct}>
                 <SelectTrigger className={'h-8 w-full min-w-0 text-xs ' + (campaigns.length ? '' : 'col-span-2')} aria-label="Filter by product">
                   <SelectValue className="min-w-0 flex-1 truncate text-left" style={{ display: 'block' }} />
@@ -1310,7 +1341,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
               </Select>
             ) : null}
 
-            {!jobView && campaigns.length > 0 ? (
+            {!pageOnly && campaigns.length > 0 ? (
               <Select value={campaign} onValueChange={setCampaign}>
                 <SelectTrigger className={'h-8 w-full min-w-0 text-xs ' + (products.length ? '' : 'col-span-2')} aria-label="Filter by campaign">
                   <SelectValue className="min-w-0 flex-1 truncate text-left" style={{ display: 'block' }} />
@@ -1361,6 +1392,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
           ) : deliveryFocus && rows.length === 0 ? null : rows.length === 0 ? (
             <p className="p-6 text-sm leading-relaxed text-muted-foreground text-pretty">
               {jobView ? cError ? 'Job comments could not load. Refresh to retry.' : query.trim() ? 'No loaded job comments match this search.' : 'No job comments on the selected Pages.'
+                : recruitmentView ? mError || wError ? 'Some recruitment chats could not load. Refresh to retry.'
+                  : query.trim() ? 'No waiting recruitment chats match this search.' : 'No private recruitment chats are waiting in the loaded conversations.'
                 : errors.length ? 'Some conversations could not load. Refresh to retry.'
                 : query.trim() ? `No loaded customer conversation matches "${query.trim()}"${queueView !== 'all' ? ' in this queue. Try All' : ''}. Try a name or phone number with or without spaces.`
                 : queueView === 'starred' ? 'No starred conversations match this view.'
@@ -1621,7 +1654,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       ) : (
         <div className="flex flex-1 items-center justify-center p-8">
           <p className="max-w-[38ch] text-center text-sm leading-relaxed text-muted-foreground text-pretty">
-            {jobView ? 'Choose a job comment to read the post and reply privately.' : 'Pick a lead to read the conversation and raise an order. AI reply and order assistance is available when you choose it.'}
+            {jobView ? 'Choose a job comment to read the post and reply privately.'
+              : recruitmentView ? 'Choose a private application to review the latest messages before replying.'
+              : 'Pick a lead to read the conversation and raise an order. AI reply and order assistance is available when you choose it.'}
           </p>
         </div>
       )}

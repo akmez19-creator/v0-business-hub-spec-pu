@@ -9,7 +9,7 @@ import { queueThreads } from '@/lib/inbox-ai-agent/candidates'
 import { AI_AGENT_BUSINESSES } from '@/lib/inbox-ai-agent/contract'
 import { aiFirst } from '@/lib/inbox-ai-agent/ai-first'
 import {
-  clientSilentWithin, isAwaitingCustomer, isClosed, isWaitingOnUs, jobCommentWaiting, leadWaiting, needsCall,
+  clientSilentWithin, isAwaitingCustomer, isClosed, isWaitingOnUs, jobCommentWaiting, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, needsCall,
   needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, visibleSelection, type QueueView,
 } from './inbox-behavior'
 import { applyAssistResult, newLeadSession, stopSalesAssist } from './inbox-session'
@@ -27,7 +27,7 @@ const messenger = {
 }
 
 describe('Recruitment and the Lead Desk', () => {
-  it('renders unanswered job counts alongside clients and keeps uncertain public comments visible', () => {
+  it('separates unanswered private jobs from the default count while retaining uncertain public comments', () => {
     const fallback = {
       '/api/inbox?pageId=all': { conversations: [messenger, { ...messenger, id: 'next', customer: { id: '33333', name: 'Waiting rider' }, recruitmentAnswered: false }] },
       '/api/inbox/whatsapp': { contacts: [wa] },
@@ -44,14 +44,15 @@ describe('Recruitment and the Lead Desk', () => {
     }
     const html = renderToStaticMarkup(createElement(SWRConfig, { value: { fallback } }, createElement(LeadsChannel)))
     const labels = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
-    expect(labels).toMatch(/2 shown · 2 waiting/)
+    expect(labels).toMatch(/1 shown · 1 waiting/)
     expect(labels).toMatch(/Starred · flagged by the team 2/)
-    expect(labels).toMatch(/Needs reply · 24h 2/)
+    expect(labels).toMatch(/Needs reply · 24h 1/)
     expect(labels).toMatch(/No reply · 24h 0 All 3/)
     expect(labels).toContain('Job comments 1 waiting · 2 total')
     expect(labels).toContain('Public job question')
-    expect(labels).toContain('Waiting rider')
-    expect(labels).toContain('Recruitment · waiting')
+    expect(labels).toContain('Recruitment 1 waiting')
+    expect(labels).not.toContain('Waiting rider')
+    expect(labels).not.toContain('Recruitment · waiting')
     expect(labels).not.toMatch(/Full time|Applicant|Saved applicant flag|Driver application|Saved job flag/)
   })
   it('keeps unanswered private applicants visible while keeping them outside sales automation', () => {
@@ -59,7 +60,8 @@ describe('Recruitment and the Lead Desk', () => {
     const star = { threadKey: chat.key, starredAt: iso(1), note: 'Follow up', starredBy: 'staff', starredByName: null }
     const waiting = [{ ...chat, star }, fromMessenger({ ...messenger, recruitmentAnswered: undefined })]
     expect(waiting.every(row => leadWaiting(row) && !isWaitingOnUs(row) && !isClientThread(row))).toBe(true)
-    for (const view of ['needs-reply-24h', 'all', 'needs-action', 'unread'] as const)
+    expect(newestConversations(waiting, 'needs-reply-24h', now)).toEqual([])
+    for (const view of ['recruitment', 'all', 'needs-action', 'unread'] as const)
       expect(newestConversations(waiting, view, now)).toEqual(waiting)
     expect(newestConversations(waiting, 'starred', now)).toEqual([waiting[0]])
     const opts = { channel: 'all' as const, ad: 'all', unreadOnly: false }
@@ -70,14 +72,41 @@ describe('Recruitment and the Lead Desk', () => {
     expect(queueThreads({ comments: {}, marks: {}, stars: {}, messenger: { conversations: [{ ...messenger, recruitmentAnswered: false }] },
       whatsapp: { contacts: [{ ...wa, recruitmentAnswered: false }] } }, now)).toEqual([])
   })
-  it('keeps a verified job close in All and search, and counts unverified thanks as waiting', () => {
+  it('includes only open verified private jobs of any age, preserving search, selection, marks and direct links', () => {
+    const recent = fromWhatsApp({ ...wa, recruitmentAnswered: false })
+    const old = fromMessenger({ ...messenger, recruitmentAnswered: false, updatedTime: iso(48), outsideWindow: true })
+    const publicJob = fromComment({ id: 'job', message: 'Applying as a rider', createdTime: iso(2), needsReply: true, jobAdComment: true })
+    const mixed = fromMessenger({ ...messenger, id: 'mixed', snippet: 'Can I apply and change my order?', recruitment: undefined })
+    const uncertain = fromWhatsApp({ ...wa, waId: '23050000001', latestAdName: 'Rider', recruitment: undefined })
+    const rows = [old, recent, mixed, publicJob, uncertain, fromWhatsApp(wa)]
+    expect(rows.filter(privateRecruitmentWaiting)).toEqual([old, recent])
+    expect(newestConversations(rows, 'recruitment', now)).toEqual([recent, old])
+    expect(newestConversations(rows, 'job-comments', now)).toEqual([publicJob])
+    expect(newestConversations(rows, 'needs-reply-24h', now)).toEqual(expect.arrayContaining([mixed, publicJob, uncertain]))
+    expect(rows.filter(row => leadWaiting24h(row, now))).toEqual([mixed, publicJob, uncertain])
+    const search = filterThreads(rows, { channel: 'all', query: 'Applicant', ad: 'all', unreadOnly: false })
+    expect(newestConversations(search, 'recruitment', now)).toEqual([old])
+    expect(visibleSelection(old, null, undefined, 'recruitment')).toBe(old)
+    expect(visibleSelection(mixed, null, undefined, 'recruitment')).toBeNull()
+    expect(visibleSelection(recent, null, undefined, 'needs-reply-24h')).toBeNull()
+    expect(visibleSelection(recent, recent.key, undefined, 'needs-reply-24h')).toBe(recent)
+    expect(visibleSelection({ ...recent, recruitmentAnswered: true }, null, undefined, 'recruitment')).toBeNull()
+    expect(privateRecruitmentWaiting({ ...recent, mark: { key: recent.key, kind: 'no-reply', at: iso(0) } })).toBe(false)
+    expect(privateRecruitmentWaiting({ ...recent, closingAck: true })).toBe(false)
+    expect(privateRecruitmentWaiting({ ...recent, channel: undefined })).toBe(false)
+  })
+
+  it('excludes a verified job close from customer lists but counts unverified thanks as waiting', () => {
     const last = { messageCount: 3, recruitmentAnswered: false, lastFromCustomer: true }
+    const verified = { ...last, recruitmentAnswered: true, recruitmentClosingAck: true }
     const chats = [
-      fromWhatsApp({ ...wa, ...last, lastSnippet: 'Thanks', recruitmentClosingAck: true }),
-      fromMessenger({ ...messenger, ...last, snippet: 'OK', recruitmentClosingAck: true }),
+      fromWhatsApp({ ...wa, ...verified, lastSnippet: 'Thanks' }),
+      fromMessenger({ ...messenger, ...verified, snippet: 'OK' }),
     ]
-    expect(newestConversations(chats, 'all', now)).toEqual(chats)
-    expect(filterThreads(chats, {channel: 'all', ad: 'all', query: 'recruitment', unreadOnly: false})).toEqual(chats)
+    expect(newestConversations(chats, 'all', now)).toEqual([])
+    expect(newestConversations(chats, 'closed', now)).toEqual([])
+    expect(visibleSelection(chats[0], null)).toBeNull()
+    expect(filterThreads(chats, {channel: 'all', ad: 'all', query: 'recruitment', unreadOnly: false})).toEqual([])
     expect(newestConversations(chats, 'needs-reply-24h', now)).toEqual([])
     expect(newestConversations(chats, 'needs-action', now)).toEqual([])
     expect(chats.every(chat => isClosed(chat) && !leadWaiting(chat) && !isClientThread(chat))).toBe(true)
@@ -85,7 +114,8 @@ describe('Recruitment and the Lead Desk', () => {
       fromWhatsApp({ ...wa, ...last, lastSnippet: 'Thanks' }),
       fromMessenger({ ...messenger, ...last, snippet: 'OK' }),
     ]
-    expect(newestConversations(uncertain, 'needs-reply-24h', now)).toEqual(uncertain)
+    expect(newestConversations(uncertain, 'needs-reply-24h', now)).toEqual([])
+    expect(newestConversations(uncertain, 'recruitment', now)).toEqual(uncertain)
     expect(leadWaiting(fromMessenger({ ...messenger, ...last, recruitment: false, recruitmentClosingAck: true }))).toBe(true)
   })
 
@@ -144,7 +174,7 @@ describe('Recruitment and the Lead Desk', () => {
       expect(aiFirst({ thread: row, waiting: isWaitingOnUs(row), live: undefined, lastPassAt: null,
         held: true, takenOver: false, now })).toBe('not_waiting')
     }
-    const work: QueueView[] = ['all', 'starred', 'needs-reply-24h', 'needs-action', 'unread', 'closed', 'client-silent', 'client-silent-24h', 'to-call']
+    const work: QueueView[] = ['all', 'starred', 'recruitment', 'needs-reply-24h', 'needs-action', 'unread', 'closed', 'client-silent', 'client-silent-24h', 'to-call']
     for (const view of work) {
       expect(newestConversations(rows, view, now)).toEqual([])
     }

@@ -1,3 +1,4 @@
+import { isFollowUpTurn } from './channel-history'
 import { listFacts } from './follow-up-replies'
 import { classifyRecruitment } from './routing'
 import type { Turn } from './store'
@@ -35,7 +36,7 @@ export function applicantFacts(turns: Turn[]) {
       const seed=listFacts(t.body,false)
       return intakeFacts(messages.reverse(),seed??undefined)
     }
-    messages.push({role:'applicant',text:t.body})
+    if (!isFollowUpTurn(t)) messages.push({role:'applicant',text:t.body})
   }
   return intakeFacts(messages.reverse())
 }
@@ -107,7 +108,7 @@ export function dialogueMessages(turns: Turn[]) {
   const firstReply = form ? visible.map(t=>t.status).lastIndexOf('sent') : -1
   const labelled = (t:Turn)=>containsStaffFormField(t.body) ||
     t.reply?.startsWith('Thanks for sending your rider application details.') || t.body.split('\n').length>=5
-  if (pending.length>visible.length || (form && firstReply<pending.length) || pending.some(labelled)) return []
+  if (pending.length>visible.length || (form && firstReply<pending.length) || pending.some(t=>isFollowUpTurn(t) || labelled(t))) return []
   const context = []
   if (previous) {
     // No account identifiers, staff notes, sales messages or attachments.
@@ -116,7 +117,7 @@ export function dialogueMessages(turns: Turn[]) {
       turns[0].received.getTime()-t.received.getTime()>7*86400_000)
     for (const t of recent.slice(0,end<0?recent.length:end).reverse()) {
       if (t===visible[firstReply] || labelled(t)) context.length = 0
-      else context.push({role:'applicant' as const,text:t.body,pending:false})
+      else if (!isFollowUpTurn(t)) context.push({role:'applicant' as const,text:t.body,pending:false})
       if (t.status==='sent' && t.outbound_id && t.reply) context.push({role:'team' as const,text:t.reply,pending:false})
     }
   }

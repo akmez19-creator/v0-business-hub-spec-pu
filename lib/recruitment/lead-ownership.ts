@@ -9,6 +9,8 @@ import { verifiedAdTextSql } from './ad-text'
 import { isStaffForm, staffFormFacts } from './staff-form'
 import { endsRecruitmentExchange, isRecruitmentThanks } from './closing'
 import { reviewAfterReply } from './follow-up-replies'
+import { channelHistory, isFollowUpTurn } from './channel-history'
+import type { Turn } from './store'
 
 type Channel = 'messenger' | 'whatsapp'
 type Summary = { lastFromCustomer?: boolean } & (
@@ -16,10 +18,10 @@ type Summary = { lastFromCustomer?: boolean } & (
   { phoneNumberId: string; waId: string; lastMessageAt: string | null; lastSnippet: string | null }
 )
 type Event = {
-  idx: number; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
+  idx: number; app: string | null; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
   provider_confirmed: boolean; plain: boolean; fresh: boolean; registered_ad: boolean; other_ad: boolean
   claimed: boolean | null; outbound_id: string | null; sent_reply: string | null
-  closing_candidate: boolean; sent_at: Date | null; reason: string | null
+  closing_candidate: boolean; resolved: boolean | null; sent_at: Date | null; reason: string | null
 }
 
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
@@ -33,6 +35,7 @@ function ownershipQuery(channel: Channel) {
   const messages = channel === 'whatsapp' ? `
     select id, direction, body, created_at, ad_id,
       (status in ('sent','delivered','read') and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
+      m.type = 'text' as plain_close,
       (m.type = 'text' or (${verifiedAdTextSql})) as plain,
       (raw->>'type' = 'text' and raw->>'id' = m.id and raw->>'from' = wa_id
         and raw#>>'{text,body}' = body and raw#>>'{_inbox,contentSource}' = 'webhook'
@@ -48,6 +51,7 @@ function ownershipQuery(channel: Channel) {
         and raw#>>'{sender,id}' = page_id and raw#>>'{recipient,id}' = psid
         and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
       coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}') as ad_id,
+      (raw->'referral' is null and not ((raw->'message') ?| array['referral','is_deleted'])) as plain_close,
       (attachments is null or attachments in ('null'::jsonb, '[]'::jsonb)) as plain,
       (raw#>>'{message,mid}' = mid and raw#>>'{sender,id}' = psid and raw#>>'{message,text}' = body
         and raw#>'{message,attachments}' is null and raw#>'{message,reply_to}' is null
@@ -58,14 +62,16 @@ function ownershipQuery(channel: Channel) {
     order by created_at desc, mid desc`
   return `
     select p.idx, m.id, m.direction, m.body, m.created_at, m.plain, m.provider_confirmed,
+      case when a.owner_id is null and t.applicant_id = a.id and t.status = 'sent' then a.id end as app,
       (m.original and t.inbound_id is null and m.created_at between ${scanWindow} and now()
         and c.last_scan >= now()-interval '2 minutes') as fresh,
       (m.ad_id is not null and c.settings->'adIds' ? m.ad_id) as registered_ad,
       (m.ad_id is not null and not coalesce(c.settings->'adIds' ? m.ad_id, false)) as other_ad,
       (t.applicant_id = a.id and not t.restricted and t.body = m.body and t.received = date_trunc('milliseconds',m.created_at)) as claimed,
-      (m.original and m.ad_id is null and a.owner_id is null and t.status is null and t.claimed is null
+      (m.original and m.plain_close and m.ad_id is null and a.owner_id is null and not t.resolved
+        and t.status is null and t.claimed is null
         and t.outbound_id is null and t.sent_at is null and t.reason is null) as closing_candidate,
-      t.sent_at, t.reason,
+      t.resolved, t.sent_at, t.reason,
       t.outbound_id, case when t.status = 'sent' then t.reply end as sent_reply
     from jsonb_to_recordset($1::jsonb) p(idx int, business text, owner_id text, contact text, incoming_at timestamptz)
     left join recruitment.applicants a on a.channel = $2 and a.business = p.business and a.contact = p.contact
@@ -132,7 +138,7 @@ function answered(channel: Channel, [last, incoming]: Event[]) {
   return last.provider_confirmed === true || (channel === 'messenger' && tracked)
 }
 
-function owned(row: Summary, events: Event[]) {
+function matchesSnapshot(row: Summary, events: Event[]) {
   const [last] = events
   const whatsapp = 'waId' in row
   const at = whatsapp ? row.lastMessageAt : row.updatedTime
@@ -144,7 +150,7 @@ function owned(row: Summary, events: Event[]) {
       // through Postgres as a replacement character, including the staff form.
       snippet !== (whatsapp ? last.body.slice(0, 200).replace(/[\ud800-\udbff]$/, '\ufffd') : last.body.trim())) return false
 
-  return verifiedExchange(events, whatsapp)
+  return true
 }
 
 function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth) {
@@ -204,8 +210,57 @@ function closingThanks(channel: Channel, events: Event[]) {
       request.outbound_id !== reply.id || request.sent_reply !== reply.body ||
       last.created_at <= request.sent_at || last.created_at <= reply.created_at ||
       last.created_at.getTime() - reply.created_at.getTime() >= 7 * 86400_000) return false
+  // The receipt proves an answer to one request. A separate unresolved
+  // message in the same burst could still be waiting for its own answer.
+  for (let i = 3; events[i]?.direction === 'in'; i++) {
+    if (!events[i].resolved) return false
+  }
   const previous = events.slice(1)
   return answered(channel, previous) && verifiedExchange(previous, channel === 'whatsapp', depth - 1)
+}
+
+// A small number of applications have a second sent response after the
+// original receipt. Never generalise this exception to other outbound pairs.
+const legacyReceipt = 'Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
+
+async function answeredFollowUps(db: Pick<Client, 'query'>, channel: Channel, rows: Summary[], byRow: Map<number, Event[]>) {
+  const candidates = new Map<number, string>()
+  for (const [idx, events] of byRow) {
+    const [sent, receipt, request] = events
+    if (sent.direction !== 'out' || receipt?.direction !== 'out' || receipt.body !== legacyReceipt ||
+        !request?.app || request.direction !== 'in' || !request.claimed || request.resolved ||
+        !matchesSnapshot(rows[idx], events) || !sent.body?.trim() || courtesy(sent.body) || notice.test(sent.body.trim()) ||
+        (channel === 'whatsapp' && !sent.provider_confirmed) ||
+        classifyRecruitment({ text: sent.body, recentJob: true }) !== 'job' ||
+        !answered(channel, events.slice(1)) || !verifiedExchange(events.slice(1), channel === 'whatsapp', depth - 1)) continue
+    candidates.set(idx, request.app)
+  }
+  const confirmed = new Set<number>()
+  if (!candidates.size) return confirmed
+
+  // Only load the latest two turns per candidate. Use the same native history
+  // and quotation checks as Recruitment, including failed WhatsApp sends.
+  const result = await db.query<Turn & { applicant_id: string }>(`
+    select t.*, false as acknowledged from unnest($1::uuid[]) ids(app)
+    cross join lateral (
+      select * from recruitment.turns where applicant_id = ids.app
+      order by received desc, inbound_id desc limit 2
+    ) t order by t.received desc, t.inbound_id desc`, [[...new Set(candidates.values())]])
+  const histories = new Map<string, Turn[]>()
+  for (const turn of result.rows) {
+    const history = histories.get(turn.applicant_id) ?? []
+    history.push(turn)
+    histories.set(turn.applicant_id, history)
+  }
+  const verified = await channelHistory(db, histories)
+  for (const [idx, app] of candidates) {
+    const [marker, original] = histories.get(app) ?? []
+    const [sent, receipt, request] = byRow.get(idx)!
+    if (marker && original && isFollowUpTurn(marker) && verified?.has(marker) && !marker.team &&
+        marker.outbound_id === sent.id && marker.reply === sent.body && original.inbound_id === request.id &&
+        original.outbound_id === receipt.id && original.reply === receipt.body) confirmed.add(idx)
+  }
+  return confirmed
 }
 
 /** A display hint for this snapshot only. Do not expose applications, remove
@@ -236,11 +291,17 @@ export async function withRecruitmentOwnership<T extends Summary>(
       history.push(event)
       byRow.set(event.idx, history)
     }
+    // Optional legacy verification must not disturb ordinary inbox ownership.
+    const extra = await answeredFollowUps(db, channel, rows, byRow).catch(() => new Set<number>())
     return rows.map((row, idx) => {
       const history = byRow.get(idx)
-      if (!history || !owned(row, history)) return row
-      return { ...row, recruitment: true, ...(answered(channel, history) ? { recruitmentAnswered: true } : {}),
-        ...(closingThanks(channel, history) ? { recruitmentClosingAck: true } : {}) }
+      if (extra.has(idx)) return { ...row, recruitment: true, recruitmentAnswered: true }
+      if (!history || !matchesSnapshot(row, history) || !verifiedExchange(history, channel === 'whatsapp')) return row
+      // The exchange is answered even when its final message is a verified
+      // acknowledgement. Keep the actual sender and direction intact.
+      const closed = closingThanks(channel, history)
+      return { ...row, recruitment: true, ...(closed || answered(channel, history) ? { recruitmentAnswered: true } : {}),
+        ...(closed ? { recruitmentClosingAck: true } : {}) }
     })
   } catch {
     // The optional recruitment schema, query or summary can be unavailable.

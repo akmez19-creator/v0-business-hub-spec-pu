@@ -6,17 +6,18 @@ import { ownerOf } from './ingest'
 import { HOURLY_REPLY_LIMIT, PERSONAL_BASE, WAITING, maxWait, waitForCapacity } from './pending'
 import { isStaffForm } from './staff-form'
 import { verifiedAdTextSql } from './ad-text'
-import { recruitmentGreetingLanguage } from './routing'
+import { classifyRecruitment, recruitmentGreetingLanguage } from './routing'
 import { applicantFacts, conversation, dialogueMessages } from './conversation'
 import { reviewAfterReply } from './follow-up-replies'
 import { jobQuestion } from './questions'
 import { acceptedWindow, offeredInterview } from './invitations'
 import { isFollowUpInvitation } from './application'
 import { understandRecruitment, type Reading } from './understand'
-import type { Turn } from './store'
+import type { Control, Turn } from './store'
+import { canReview, reviewedReply, secondReview, type SecondReview, type SecondReviewInput } from './second-review'
 
 type Manual = { user:string, revision:number, text:string }
-type Automatic = { inbound:string, interpretation?:{source:string,reading:Reading|null} }
+type Automatic = { inbound:string, interpretation?:{source:string,reading:Reading|null}, review?:{source:string,result:SecondReview} }
 type Claim = { actor:Actor|null, applicant:RecordRow, inbound:string, text:string }
 
 // The template alone says nothing about the job. Require a first, plain
@@ -39,9 +40,21 @@ async function firstAdGreeting(db: Client, a: RecordRow, turns: Turn[], adIds: s
   return result.rows.length === 1 ? { language, intent: 'interest', affirmative: false } : null
 }
 
+// A polite OK is never consent. Permit exactly one immediately before a
+// standalone YES to the same tracked offer, with no earlier claim or handover.
+function yesAfterOk(pending:Turn[], previous:Turn|null, modeSince:Date) {
+  const [ok,yes]=pending
+  return pending.length===2 && /^ok$/i.test(ok.body.trim()) && /^yes$/i.test(yes.body.trim()) &&
+    previous?.status==='sent' && !!previous.sent_at && !!previous.outbound_id &&
+    previous.received<previous.sent_at && previous.sent_at<ok.received && modeSince<ok.received &&
+    ok.received<yes.received && +yes.received-+ok.received<=60_000 &&
+    pending.every(t=>!t.claimed && !t.status && !t.reason && !t.team && !t.sent_at &&
+      !t.outbound_id && !t.resolved && !t.restricted && !t.reply)
+}
+
 // The channel is authoritative. No reply can attach an earlier "yes" to a
 // different staff question, an unrelated sale, or an ambiguous timestamp.
-async function sameExchange(db:Client,a:RecordRow,turns:Turn[]) {
+async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=false) {
   const {pending,previous}=conversation(turns)
   if (pending.length>8) return false
   const expected=pending.slice().reverse().map(t=>({id:t.inbound_id,direction:'in',body:t.body}))
@@ -49,19 +62,58 @@ async function sameExchange(db:Client,a:RecordRow,turns:Turn[]) {
     if (!previous.team.form) return false
     expected.push({id:previous.team.id,direction:'out',body:''})
   } else if (previous) expected.push({id:previous.outbound_id!,direction:'out',body:previous.reply!})
+  // For split consent or second review, prove every text came directly from this
+  // applicant. Neither a quote, a new ad nor a forwarded reply can qualify.
+  const proof=!verifyOrigin ? '' : a.channel==='messenger'
+    ? `, (direction='out' or (raw#>>'{sender,id}'=psid and raw->'message'=jsonb_build_object('mid',mid,'text',body)
+          and raw->'referral' is null and coalesce(raw->>'imported','false')<>'true')) as verified`
+    : `, (type='text' and case when direction='out' then status in ('sent','delivered','read')
+          else ad_id is null and raw#>>'{_inbox,contentSource}'='webhook'
+          and (raw-'_inbox'-'from_user_id'-'timestamp')=jsonb_build_object('type','text','id',id,'from',wa_id,
+            'text',jsonb_build_object('body',body)) end) as verified`
   const rows=(await db.query(a.channel==='messenger'
-    ? `select mid as id, direction,body,created_at from public.messenger_messages
+    ? `select mid as id, direction,body,created_at${proof} from public.messenger_messages
        where page_id=$1 and psid=$2 order by created_at desc limit $3`
-    : `select id,direction,body,created_at from public.whatsapp_messages
+    : `select id,direction,body,created_at${proof} from public.whatsapp_messages
        where phone_number_id=$1 and wa_id=$2 order by created_at desc limit $3`,
     [ownerOf(a),a.contact,expected.length+1])).rows
   return expected.every((m,i)=>rows[i]?.id===m.id && rows[i].direction===m.direction &&
+    (!verifyOrigin || (rows[i].verified===true && (m.direction==='out' || +rows[i].created_at===+turns[i].received))) &&
     (m.direction==='out' && previous?.team ? isStaffForm(rows[i].body??'') : rows[i].body===m.body) && rows[i].created_at.getTime()!==rows[i+1]?.created_at.getTime())
+}
+
+// Only an uninterrupted private intake can reach the second reader. The
+// snapshot is local to this request and never goes to either AI provider.
+function reviewCandidate(a:RecordRow,turns:Turn[],c:Control) {
+  const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
+  if (!previous || followUp || homeDraft || alternateDate || !pending.length || pending.length>8 ||
+      a.owner_id || a.details || a.slot_id || !a.contact || a.stage!=='new' || a.channel==='manual' ||
+      c.settings.mode!=='automatic' || c.settings.intake!=='open' || !c.settings.collect ||
+      turns.some(x=>x.resolved || x.restricted || x.reason || x.acknowledged || x.status && x.status!=='sent' ||
+        x.team && x!==previous || x.reply && /\b(?:interview|entretien|appointment|confirm|book)\b/i.test(x.reply))) return null
+  const form=previous.team
+  const since=form?.at ?? previous.sent_at
+  if (!since || since<=previous.received || +turns[0].received-+previous.received>=7*86400_000 ||
+      (form ? !form.form || !form.delivered || !!previous.status || !!previous.claimed || !!previous.sent_at || !!previous.outbound_id || !!previous.reply :
+        previous.status!=='sent' || !previous.outbound_id || !previous.reply) ||
+      +turns[0].received-+pending[0].received>60_000 ||
+      pending.some((x,i)=>x.claimed || x.sent_at || x.status || x.team || x.reply || x.outbound_id ||
+        x.received<=c.mode_since || x.received<=(i ? pending[i-1].received : since))) return null
+  const history=turns.slice(pending.length)
+  if (history.some(x=>classifyRecruitment({text:x.body,recentJob:true})!=='job' ||
+      /\b(?:no|not|never|don['’]?t|cannot|can['’]?t|stop|withdraw\w*|unsubscribe|cancel\w*|expired|invalid|suspended|agent|human|manager|staff|pas|pena|pa|annul\w*|anil\w*)\b/i.test(x.body))) return null
+  const input:SecondReviewInput={bodies:pending.map(x=>x.body),previous:form?null:previous.reply,staffForm:!!form}
+  if (!canReview(input,c.settings.faq)) return null
+  return {input,prior:applicantFacts(history),source:JSON.stringify([a.id,a.channel,a.business,a.contact,c.settings,c.mode_since,turns])}
+}
+
+function unresolved(p:ReturnType<typeof plan>) {
+  return p.open && !p.draft && !p.automatic
 }
 
 // Generate outside the database transaction. Re-read the application, the
 // original channel, admin switches and booking availability under lock later.
-export async function contextForReading(db:Client,id:string,inbound:string) {
+async function readingWork(db:Client,id:string,inbound:string) {
   const c=await control(db)
   if (c.settings.mode!=='automatic'||c.settings.intake!=='open'||(!c.settings.collect&&!c.settings.faq)) return null
   const a=await byId(db,id)
@@ -72,7 +124,7 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
       turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))) return null
   const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
   // These exchanges have a bounded clarification or a calendar-backed answer.
-  if (previous?.team || followUp || homeDraft || alternateDate) return null
+  if (previous?.team && !previous.team.form || followUp || homeDraft || alternateDate) return null
   if (c.settings.collect && await firstAdGreeting(db,a,turns,c.settings.adIds)) return null
   // A direct acceptance is a deterministic transaction. Never delegate it to AI.
   const diary=await slots(db)
@@ -81,8 +133,15 @@ export async function contextForReading(db:Client,id:string,inbound:string) {
   if (jobQuestion({text,previous:previous?.reply??'',settings:c.settings,facts:applicantFacts(turns),diary,acknowledged:t.acknowledged})) return null
   const proposed=plan(a,turns,c.settings,diary)
   if ('routine' in proposed && proposed.routine) return null
-  if (!await sameExchange(db,a,turns)) return null
-  return dialogueMessages(turns)
+  const candidate=unresolved(proposed) ? reviewCandidate(a,turns,c) : null
+  const check=candidate && await sameExchange(db,a,turns,true) ? {...candidate,a,turns,settings:c.settings,diary} : null
+  if (previous?.team) return check ? {messages:null,check} : null
+  if (!check && !await sameExchange(db,a,turns)) return null
+  return {messages:dialogueMessages(turns),check}
+}
+
+export async function contextForReading(db:Client,id:string,inbound:string) {
+  return (await readingWork(db,id,inbound))?.messages ?? null
 }
 
 // The read-only preview and the live claim share channel, ownership, consent
@@ -109,16 +168,25 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     ? await firstAdGreeting(db,a,turns,c.settings.adIds) : null
   const p=plan(a,turns,c.settings,diary,greeting ?? interpretation?.reading)
   const {pending,previous}=conversation(turns)
+  const pair=automatic && yesAfterOk(pending,previous,c.mode_since)
   const booking=automatic && p.open && !t.reason && !a.slot_id && a.stage==='new' &&
     c.settings.intake==='open' && c.settings.collect && previous?.reply && !previous.team &&
-    pending.length<=3 && pending.every(x=>acceptedWindow(x.body,previous.reply,diary,c.settings.location)) &&
+    pending.length<=3 && (pair || pending.every(x=>acceptedWindow(x.body,previous.reply,diary,c.settings.location))) &&
     !previous.resolved && !turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))
       ? acceptedWindow(t.body,previous.reply,diary,c.settings.location) : null
-  if (automatic && !booking && (!p.automatic || !p.draft)) return null
+  let reviewed:string|null=null
+  if (automatic && request.review) {
+    if (queued || booking || greeting || !unresolved(p) || !unresolved(plan(a,turns,c.settings,diary))) return null
+    const check=reviewCandidate(a,turns,c)
+    if (!check || check.source!==request.review.source) return null
+    reviewed=reviewedReply(check.input,request.review.result,check.prior,c.settings,diary)
+    if (!reviewed) return null
+  }
+  if (automatic && !booking && !reviewed && (!p.automatic || !p.draft)) return null
   if (!p.open || !t || !a.contact || a.channel==='manual' || (a.owner_id && a.owner_id!==actor?.id)) {
     return conflict('Check the latest message and who is handling this application.')
   }
-  const text=automatic?(booking?.reply??p.draft):request.text
+  const text=automatic?(booking?.reply??reviewed??p.draft):request.text
   if (!text || text.length>1500) throw new RecruitmentError('Check the reply length.')
   // A reply from the native app or a new sales question supersedes a draft.
   // Identical timestamps are ambiguous and require review too.
@@ -130,7 +198,7 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     if (automatic) return null
     return conflict('The original conversation has changed. Review it before following up.')
   }
-  if (automatic && (!await sameExchange(db,a,turns) || (expected && expected!==text))) return null
+  if (automatic && (!await sameExchange(db,a,turns,!!reviewed || pair && !!booking) || (expected && expected!==text))) return null
   const offerText=booking ? previous?.reply ?? '' : text
   const followUpOffer = isFollowUpInvitation(offerText) || !!offeredInterview(offerText,diary,c.settings.location)
   const personalLimit = PERSONAL_BASE + Number(followUpOffer) + Number(!!booking)
@@ -205,8 +273,15 @@ export async function deliver(id:string,request:Manual|Automatic) {
   if (process.env.VERCEL_ENV!=='production') throw new RecruitmentError('Sending is disabled on this deployment.',403)
   if ('inbound' in request) {
     const {inbound}=request
-    const messages=await transaction(db=>contextForReading(db,id,inbound),true)
-    if (messages) request={inbound,interpretation:{source:JSON.stringify(messages),reading:await understandRecruitment(messages)}}
+    const work=await transaction(db=>readingWork(db,id,inbound),true)
+    const messages=work?.messages
+    const interpretation=messages ? {source:JSON.stringify(messages),reading:await understandRecruitment(messages)} : undefined
+    request={inbound,interpretation}
+    const check=work?.check
+    if (check && (!interpretation?.reading || unresolved(plan(check.a,check.turns,check.settings,check.diary,interpretation.reading)))) {
+      const result=await secondReview(check.input)
+      if (result) request.review={source:check.source,result}
+    }
   }
   const claim=await transaction(db=>reserve(db,id,request))
   if (!claim) return

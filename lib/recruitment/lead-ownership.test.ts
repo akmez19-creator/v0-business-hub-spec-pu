@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Client } from 'pg'
 import { LEGACY_STAFF_FORM } from './staff-form'
+import { applicationReceipt } from './application'
 import { reviewAfterReply } from './follow-up-replies'
 import { PGlite } from '@electric-sql/pglite'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
@@ -398,7 +399,7 @@ async function latestText(body = 'Thanks!', time = 3, extra:Record<string,unknow
 it('distinguishes an applicant closing a verified WhatsApp exchange from a new outgoing answer', async () => {
   await answeredJob()
   const last=await latestText()
-  expect(await result(last)).toEqual({...last,recruitment:true,recruitmentClosingAck:true})
+  expect(await result(last)).toEqual({...last,recruitment:true,recruitmentAnswered:true,recruitmentClosingAck:true})
   const next=await latestText('Where should I come?',4)
   expect(await result(next)).toEqual({...next,recruitment:true})
 })
@@ -413,7 +414,16 @@ it('verifies the last two directions and a tracked, related answer on Messenger'
   const read=async()=> (await withRecruitmentOwnership('messenger',[{...messenger,updatedTime:when(3),snippet:'OK'}]))[0]
   expect((await read()).recruitmentClosingAck).toBeUndefined()
   await pg.query("update recruitment.turns set status='sent', outbound_id='2', sent_at=$1, reply=$2 where inbound_id='1'",[when(2),confirmation])
-  expect((await read()).recruitmentClosingAck).toBe(true)
+  expect(await read()).toMatchObject({ recruitment: true, recruitmentAnswered: true, recruitmentClosingAck: true })
+  for (const altered of [
+    { ...raw, referral: { ref: 'product' } },
+    { ...raw, message: { ...raw.message, referral: { ref: 'product' } } },
+    { ...raw, message: { ...raw.message, is_deleted: true } },
+  ]) {
+    await pg.query("update messenger_messages set raw=$1 where mid='3'", [JSON.stringify(altered)])
+    expect((await read()).recruitmentAnswered).toBeUndefined()
+  }
+  await pg.query("update messenger_messages set raw=$1 where mid='3'", [JSON.stringify(raw)])
   await pg.exec("update messenger_messages set body='Different question?' where mid='2'")
   expect((await read()).recruitmentClosingAck).toBeUndefined()
 })
@@ -422,8 +432,18 @@ it.each(['Where should I come?', 'I need to change my order', 'YES', 'My deliver
   'never clears an incoming question or answer preceding thanks (%s)', async body=>{
     await answeredJob()
     await latestText(body,3)
-    expect((await result(await latestText('Thanks',4))).recruitmentClosingAck).toBeUndefined()
+    const row = await result(await latestText('Thanks',4))
+    expect(row.recruitmentClosingAck).toBeUndefined()
+    expect(row.recruitmentAnswered).toBeUndefined()
   })
+
+it('keeps a separate question in the same burst visible after a tracked confirmation and thanks', async () => {
+  await answeredJob()
+  await latestText('Is fuel reimbursed?', 0)
+  const row = await result(await latestText())
+  expect(row.recruitmentAnswered).toBeUndefined()
+  expect(row.recruitmentClosingAck).toBeUndefined()
+})
 
 it.each(['Thanks, which address?', 'Yes', 'OK?','OK, cancel my order'])('does not close a follow-up with added meaning (%s)',async body=>{
   await answeredJob()
@@ -452,6 +472,7 @@ it.each([
   "update recruitment.turns set status='unknown' where inbound_id='1'",
   "update recruitment.turns set restricted=true where inbound_id='1'",
   "update recruitment.turns set reason='Staff review required' where inbound_id='3'",
+  "update recruitment.turns set resolved=true where inbound_id='3'",
   "update whatsapp_messages set created_at=created_at+interval '1 second' where id='2'",
   "update recruitment.turns set outbound_id='another' where inbound_id='1'",
 ])('keeps uncertain or ambiguous previous answers open (%s)',async sql=>{
@@ -470,7 +491,114 @@ it.each([
   expect(marker).toBeTruthy()
   await pg.query("update recruitment.turns set reason=$1 where inbound_id='1'", [marker])
   const row=await latestText('OK, thanks')
-  expect(await result(row)).toEqual({...row,recruitment:true,recruitmentClosingAck:true})
+  expect(await result(row)).toEqual({...row,recruitment:true,recruitmentAnswered:true,recruitmentClosingAck:true})
   await pg.query("update recruitment.turns set reason=$1 where inbound_id='1'", [marker+' Check manually.'])
   expect((await result(row)).recruitmentClosingAck).toBeUndefined()
+})
+
+const oldReceipt = 'Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
+const details = 'Name: Applicant\nHome town: Curepipe\nOwn vehicle: Yes\nDriving licence: Valid\nAvailability: Full time'
+const offer = applicationReceipt(false, 'en', {
+  id: 'slot', start: '2099-03-01T06:00:00Z', end: '2099-03-01T08:00:00Z', autoInvite: true,
+  capacity: 1, booked: 0, paused: false,
+}, 'Office')
+
+async function oldFormFollowUp(channel: 'whatsapp' | 'messenger', quoted: boolean, followUp = offer) {
+  await claim(2, details, false, channel)
+  await pg.query(`update recruitment.turns set status='sent', outbound_id='3', sent_at=$1, reply=$2, reason=$3`,
+    [when(4), oldReceipt, reviewAfterReply(oldReceipt)])
+  await pg.query(`insert into recruitment.turns(channel,applicant_id,inbound_id,received,body,reply,status,claimed,sent_at,outbound_id)
+    select channel,id,'followup:3',$1,'',$2,'sent',$3,$4,'6' from recruitment.applicants where channel=$5`,
+    [when(4), followUp, when(5), when(7), channel])
+  for (const [sec, dir, body] of [[1,'out',LEGACY_STAFF_FORM],[2,'in',details],[3,'out',oldReceipt],[6,'out',followUp]] as const) {
+    if (channel === 'whatsapp') {
+      await wa(sec, body, dir)
+      if (dir === 'in') {
+        const raw = { id: '2', from: person, type: 'text', text: {body}, _inbox: {contentSource: 'webhook'},
+          ...(quoted ? {context: {id: '1', from: '23055555000'}} : {}) }
+        await pg.query("update whatsapp_messages set raw=$1 where id='2'", [JSON.stringify(raw)])
+      }
+    } else {
+      const raw = { sender: {id: person}, message: {mid: '2', text: body, ...(quoted ? {reply_to: {mid: '1'}} : {})} }
+      await pg.query('insert into messenger_messages values ($1,$2,$3,$4,$5,$6,null,$7)',
+        [pageId, person, String(sec), dir, body, when(sec), dir === 'in' ? JSON.stringify(raw) : null])
+    }
+  }
+  return async () => channel === 'whatsapp' ? result(whatsapp(followUp.slice(0,200), 6, false)) :
+    (await withRecruitmentOwnership('messenger', [{
+      ...messenger, updatedTime: when(6), lastFromCustomer: false, snapshotMid: '6', snippet: followUp,
+    }]))[0]
+}
+
+it.each(['whatsapp','messenger'] as const)('recognises the verified legacy form follow-up only while it is latest on %s', async channel => {
+  const read = await oldFormFollowUp(channel, true)
+  expect(await read()).toMatchObject({recruitment: true, recruitmentAnswered: true, lastFromCustomer: false})
+  if (channel === 'whatsapp') {
+    await wa(8, 'Where is my order?')
+    expect((await result(whatsapp('Where is my order?', 8))).recruitment).toBeUndefined()
+  } else {
+    await pg.exec("update messenger_messages set raw=jsonb_set(raw,'{message,reply_to,mid}','\"other\"') where mid='2'")
+  }
+  expect((await read()).recruitmentAnswered).toBeUndefined()
+})
+
+it('accepts a tracked intake question after an unquoted application but keeps stale snapshots visible', async () => {
+  const read = await oldFormFollowUp('whatsapp', false, question)
+  expect((await read()).recruitmentAnswered).toBe(true)
+  expect((await result(whatsapp('Different', 6, false))).recruitmentAnswered).toBeUndefined()
+  expect((await result(whatsapp(question, 7, false))).recruitmentAnswered).toBeUndefined()
+})
+
+it.each([
+  "delete from recruitment.turns where outbound_id='6'",
+  "update recruitment.turns set inbound_id='followup:other' where outbound_id='6'",
+  "update recruitment.turns set status='unknown' where outbound_id='6'",
+  "update recruitment.turns set status='failed' where outbound_id='3'",
+  "update recruitment.turns set body='another question' where outbound_id='6'",
+  "update recruitment.turns set reason='Check with staff' where outbound_id='6'",
+  "update recruitment.turns set received=received+interval '1 sec' where outbound_id='6'",
+  "update recruitment.turns set claimed=null where outbound_id='6'",
+  "update recruitment.turns set channel='messenger' where outbound_id='6'",
+  "update recruitment.turns set restricted=true where outbound_id='3'",
+  "update recruitment.turns set reply='Different text' where outbound_id='6'",
+  "update recruitment.applicants set owner_id=gen_random_uuid()",
+  "update whatsapp_messages set status='failed' where id='3'",
+  "update whatsapp_messages set status='pending' where id='3'",
+  "update whatsapp_messages set status='failed' where id='6'",
+  "update whatsapp_messages set status='pending' where id='6'",
+  "update whatsapp_messages set status='failed' where id='1'",
+  "update whatsapp_messages set raw='{}' where id='2'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{context,id}','\"other\"') where id='2'",
+  "update whatsapp_messages set body='Ordinary staff note' where id='1'",
+  "update whatsapp_messages set created_at=created_at+interval '3 sec' where id='3'",
+  "update whatsapp_messages set raw='{\"imported\":true}' where id='6'",
+])('keeps an unverified extra outbound visible after %s', async sql => {
+  const read = await oldFormFollowUp('whatsapp', true)
+  await pg.exec(sql)
+  expect((await read()).recruitmentAnswered).toBeUndefined()
+})
+
+it.each(['sent','failed'])('rechecks intervening %s native activity even when omitted from WhatsApp snapshots', async status => {
+  const read = await oldFormFollowUp('whatsapp', true)
+  await wa(5, 'Another reply', 'out', 'text', status)
+  expect((await read()).recruitmentAnswered).toBeUndefined()
+})
+
+it.each(['Noted', 'Your AI agent transferred this chat to you.', 'Please change your order'])(
+  'never accepts a courtesy, system note or sales message as an application follow-up (%s)', async text => {
+    const read = await oldFormFollowUp('whatsapp', true, text)
+    expect((await read()).recruitmentAnswered).toBeUndefined()
+  })
+
+it('keeps ordinary ownership working if extra history is unavailable', async () => {
+  await oldFormFollowUp('whatsapp', true)
+  const ordinary = await incoming(job)
+  const legacy = whatsapp(offer.slice(0, 200), 6, false)
+  const reader = { query: vi.fn(async (sql: string, args: unknown[]) => {
+    if (sql.includes('unnest($1::uuid[])')) throw new Error('offline')
+    return pg.query(sql, args)
+  }) }
+  const rows = await withRecruitmentOwnership('whatsapp', [legacy, ordinary], reader as unknown as Client)
+  expect(reader.query).toHaveBeenCalledTimes(2)
+  expect(rows).toEqual([legacy, { ...ordinary, recruitment: true }])
 })

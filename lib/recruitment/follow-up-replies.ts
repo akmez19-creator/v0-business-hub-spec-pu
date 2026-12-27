@@ -5,9 +5,9 @@ import { isAfterSalesMessage } from '../inbox/after-sales'
 import { isCancellationRequest } from '../inbox/cancellation-review'
 import { zoneForLocality } from '../ads-region-zones'
 import { intakeQuestions } from './questions'
-import { applicationReceipt } from './application'
+import { applicationReceipt, flexibleInvitation } from './application'
 import { continuationFacts, LEGACY_STAFF_FORM } from './staff-form'
-import { intakeConfirmation, type IntakeFacts } from './intake'
+import { intakeConfirmation, isIntakePrompt, type IntakeFacts } from './intake'
 
 const receipt = 'Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
 const formHold = 'Details received. Review the original application and follow up in the original conversation. No interview booked.'
@@ -84,6 +84,14 @@ export function routineReply(input:{
   if (classifyRecruitment({text,recentJob:true})!=='job'||isAfterSalesMessage(text)||isCancellationRequest(text)) return null
   if (acknowledged) return null
   if (previous && settings.collect && !staffForm && bodies.length===1 && facts.licence!=='invalid') {
+    // Only an explicit answer to the work preference question can support
+    // an offer. Questions about shifts and conditional preferences cannot.
+    if (facts.vehicle && facts.home && facts.licence==='valid' && !facts.availability &&
+        isIntakePrompt(previous) && /full-time or part-time/i.test(previous) && !/[?\r\n]/.test(text) &&
+        /^(?:(?:either )?(?:full[ -]?time or part[ -]?time|part[ -]?time or full[ -]?time)(?:,? (?:it does(?:n['’]?t| not) matter (?:for|to) me|(?:is|are) (?:both )?(?:fine|ok|okay) (?:for|with) me|works? for me))|either (?:one |schedule )?(?:works for me|is fine)|i can work (?:both |either )?full[ -]?time (?:or|and) part[ -]?time)[.!]*$/i.test(text.trim())) {
+      const invite=flexibleInvitation(input.window,settings.location)
+      if (invite) return invite
+    }
     const answer=intakeConfirmation(previous,text)
     if (answer && (!answer.vehicle || facts.vehicle===answer.vehicle) && (!answer.home || facts.home===answer.home) &&
         (!answer.licence || facts.licence===answer.licence)) {

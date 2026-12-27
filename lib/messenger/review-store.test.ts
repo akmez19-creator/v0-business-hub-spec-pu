@@ -170,3 +170,22 @@ it('allows verified ownership only after a genuine staff response ends the earli
   await message(applicant, 5, 'out', handover)
   expect((await loadMessengerReview())[0]).not.toHaveProperty('recruitment')
 })
+
+it('omits only a verified recruitment close from both review windows and reopens on the next question', async () => {
+  await recordApplication('Interested for contractor')
+  const reply = 'Thanks, your rider interview is confirmed for Monday, 28 December 2026, 10:00–12:00.\nTest venue'
+  const sent = await message(applicant, 5, 'out', reply)
+  const mid = await message(applicant, 6, 'in', 'Thanks')
+  const original = { sender: { id: applicant }, message: { mid, text: 'Thanks' } }
+  await pg.query('update messenger_messages set raw=$1 where mid=$2', [JSON.stringify(original), mid])
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body)
+    select 'messenger',$1,id,$2,'Thanks' from recruitment.applicants`, [mid, time(6)])
+  await message('111111', 3, 'in', 'Thanks')
+  expect((await loadMessengerReview()).map(row => row.psid)).toEqual([applicant, '111111'])
+  await pg.query(`update recruitment.turns set status='sent',reply=$1,outbound_id=$2,sent_at=$3
+    where inbound_id<>$4`, [reply, sent, time(5), mid])
+  for (const days of [1, 30] as const)
+    expect((await loadMessengerReview(days)).map(row => row.psid)).toEqual(['111111'])
+  await message(applicant, 7, 'in', 'Where is my order?')
+  expect((await loadMessengerReview())[0]).toMatchObject({ psid: applicant, pending: ['Thanks', 'Where is my order?'] })
+})

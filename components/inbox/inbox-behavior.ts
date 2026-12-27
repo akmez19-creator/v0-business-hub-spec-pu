@@ -2,7 +2,7 @@ import { isClientThread, isJobComment, isLeadVisible, type UnifiedThread } from 
 import type { LeadMessage } from '@/lib/inbox/lead-actions'
 import { CALL_AFTER_MS, CALL_WINDOW_MS, callStillOpen } from '@/lib/inbox/call-list'
 
-export type QueueView = 'all' | 'needs-reply-24h' | 'client-silent-24h' | 'needs-action' | 'client-silent' | 'closed' | 'unread' | 'starred' | 'to-call' | 'job-comments'
+export type QueueView = 'all' | 'needs-reply-24h' | 'client-silent-24h' | 'needs-action' | 'client-silent' | 'closed' | 'unread' | 'starred' | 'to-call' | 'recruitment' | 'job-comments'
 
 /**
  * A WhatsApp lead who went quiet 24 h+ ago after our last message: Meta no
@@ -29,6 +29,8 @@ type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment
  * customer lists or granting the same exception to the next selection. */
 export function visibleSelection(thread: UnifiedThread | null, directKey: string | null, deliveryThreads?: readonly UnifiedThread[], view?: QueueView) {
   if (!thread || thread.key === directKey || deliveryThreads?.some(row => row.key === thread.key)) return thread
+  if (view === 'recruitment') return privateRecruitmentWaiting(thread) ? thread : null
+  if (view === 'needs-reply-24h' && privateRecruitmentWaiting(thread)) return null
   return (view === 'job-comments' ? isJobComment(thread) : isLeadVisible(thread)) ? thread : null
 }
 
@@ -40,12 +42,18 @@ export function jobCommentWaiting(row: Outcome): boolean {
 /** Manual Lead Desk visibility is broader than the shared sales AI queue. */
 export function leadWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
   if (isClientThread(row)) return isWaitingOnUs(row)
-  // A closing acknowledgment keeps the conversation in All and search.
+  // Older summaries may carry only the closing acknowledgement flag.
   return isLeadVisible(row) && !row.mark && !(row.recruitment && row.closingAck)
 }
 
+// Only the current server-verified private exchange moves out of the default
+// queue. A job ad, keyword or previous application is insufficient.
+export function privateRecruitmentWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
+  return (row.channel === 'messenger' || row.channel === 'whatsapp') && row.recruitment === true && leadWaiting(row)
+}
+
 export function leadWaiting24h(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' | 'updatedAt'> & Outcome, now = Date.now()): boolean {
-  return leadWaiting(row) && within(row, NEEDS_REPLY_WINDOW_MS, now)
+  return leadWaiting(row) && !privateRecruitmentWaiting(row) && within(row, NEEDS_REPLY_WINDOW_MS, now)
 }
 
 /**
@@ -142,6 +150,7 @@ export function newestConversations<T extends Pick<UnifiedThread, 'key' | 'updat
   }
   const keep = (row: T) => {
     if (view === 'job-comments') return isJobComment(row)
+    if (view === 'recruitment') return privateRecruitmentWaiting(row)
     if (!isLeadVisible(row)) return false
     if (view === 'all') return true
     // Unread follows the same 24h window as needs-reply. History recovery back-fills months of

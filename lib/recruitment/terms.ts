@@ -22,7 +22,7 @@ const rules: Rule[] = [
   [/^(?:concerning|concernig|what about) (?:the )?(?:fuel|petrol|diesel)$/, /^fuel costs$/, en('fuel')],
   [/^(?:where (?:do i|should i|to) pick up (?:the )?(?:goods|parcels)|where is the pickup point)$/, /^pickup point$/, en('the pickup point')],
   [/^(?:at what time (?:to do|do we start) deliver(?:y|ies)|what are the working hours (?:please|plz|pls))$/, /^shift times$/, en('working hours')],
-  [/^(?:what|wat) about the average (?:of )?deliveries per (?:day|week|day or week)$|^(?:what|wat) about the average of delivery per day or week$|^how many (?:deliveries|parcels) per (?:day|week)$/, /^daily delivery volume$/, en('delivery volume')],
+  [/^(?:what|wat) about the average (?:of )?deliveries per (?:day|week|day or week)$|^(?:what|wat) about the average of delivery per day or week$|^how many (?:deliveries|parcels) per (?:day|week)$|^how (?:much delivery|many deliveries) will you give(?: me)? per day$/, /^daily delivery volume$/, en('delivery volume')],
   [/^when can i start(?: please| plz| pls)?$/, /^starting date$/, en('the start date')],
   [/^(?:who pays for|who covers|do you (?:provide|cover|pay for)) (?:the )?(?:fuel|petrol|diesel)(?: costs?)?$|^is (?:the )?(?:fuel|petrol|diesel) (?:included|covered|provided|reimbursed)$/, /^(?:fuel|petrol|diesel)(?: allowance| costs?)?$/, en('fuel')],
   [/^what (?:are (?:the|your) (?:work|working) hours|time (?:does work|do we) (?:start|finish))$|^are there shifts$/, /^(?:work|working) hours$|^shifts$/, en('working hours')],

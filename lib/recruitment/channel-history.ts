@@ -12,7 +12,41 @@ import { recruitmentGreetingLanguage } from './routing'
 export type ReplyEvidence = 'answered' | 'finished' | 'failed'
 
 type Event = {
+  app:string, channel:string, quote:string|null, intact:boolean
   id:string, direction:string, created_at:Date, body:string|null, delivered:boolean, original:boolean, failed:boolean
+}
+
+const legacyReceipt='Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
+
+export function isFollowUpTurn(turn:Pick<Turn,'inbound_id'|'body'>) {
+  return turn.body==='' && turn.inbound_id.startsWith('followup:')
+}
+
+// A follow-up records a second outbound, never another applicant message.
+// Relate it only to the unchanged, uninterrupted channel exchange. A quote
+// on the original application must be a reply to the actual staff form.
+function verifiedFollowUp(turns:Turn[], receipt:Turn, events:Event[], index:number) {
+  const marker=turns[turns.indexOf(receipt)-1]
+  if (!marker || !isFollowUpTurn(marker) || !receipt.outbound_id ||
+      marker.inbound_id!=='followup:'+receipt.outbound_id || receipt.reply!==legacyReceipt ||
+      receipt.team || (receipt.reason && receipt.reason!==reviewAfterReply(legacyReceipt)) ||
+      !receipt.sent_at || receipt.sent_at<=receipt.received || +marker.received!==+receipt.sent_at ||
+      marker.team || marker.reason ||
+      !marker.claimed || marker.claimed<=marker.received || !marker.sent_at || marker.sent_at<marker.claimed) return
+  const sent=events[index], ack=events[index-1], request=events[index-2], previous=events[index-3], after=events[index+1]
+  const tracked=(e:Event,t:Turn)=>e.app===sent.app && e.direction==='out' && e.delivered && e.intact &&
+    t.status==='sent' && !t.restricted && !t.resolved && t.outbound_id===e.id && !!t.reply && t.reply===e.body &&
+    (!('channel' in t) || t.channel===sent.channel)
+  if (!request || request.app!==sent.app || request.direction!=='in' || request.id!==receipt.inbound_id ||
+      request.body!==receipt.body || +request.created_at!==+receipt.received ||
+      (previous?.app===sent.app && previous.created_at>=request.created_at) ||
+      (!request.original && !(request.quote && previous?.app===sent.app && previous.id===request.quote &&
+        previous.direction==='out' && previous.delivered && previous.intact && isStaffForm(previous.body??''))) ||
+      !tracked(ack,receipt) || !tracked(sent,marker) || ack.created_at<=request.created_at ||
+      sent.created_at<=ack.created_at || sent.created_at<=marker.received ||
+      +sent.created_at-+request.created_at>=86400_000 ||
+      (after?.app===sent.app && (after.created_at<=sent.created_at || after.created_at<=marker.sent_at))) return
+  return marker
 }
 
 // For the overview only. Never change eligibility, resolve an application,
@@ -40,16 +74,23 @@ function latestEvidence(turns: Turn[], events: Event[]): ReplyEvidence | undefin
   return 'finished'
 }
 
-export async function channelHistory(db:Client, histories: Map<string,Turn[]>, evidence?:Map<string,ReplyEvidence>) {
+export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<string,Turn[]>, evidence?:Map<string,ReplyEvidence>) {
   if (!histories.size) return
   const b=AUTOPILOT_BUSINESSES
-  const events=await db.query(`
-    select a.id as app, e.* from recruitment.applicants a
+  const events=await db.query<Event & {recovered:boolean}>(`
+    select a.id as app, a.channel, e.* from recruitment.applicants a
     cross join lateral (
       (select m.id, m.direction, m.created_at, m.body,
         coalesce(m.status in ('sent','delivered','read') and m.type='text',false) as delivered,
         coalesce((${verifiedAdTextSql}),false) as recovered,
         m.status='failed' as failed,
+        coalesce(m.raw->>'imported','false')<>'true' as intact,
+        case when m.type='text' and m.raw->>'type'='text' and m.ad_id is null and m.raw->>'id'=m.id
+          and m.raw->>'from'=m.wa_id and m.raw#>>'{text,body}'=m.body and m.raw#>>'{_inbox,contentSource}'='webhook'
+          and coalesce(m.raw->>'imported','false')<>'true'
+          and not (m.raw ?| array['referral','audio','image','video','document','contacts','location','sticker','revoke'])
+          and m.raw->'context'=jsonb_build_object('id',m.raw#>>'{context,id}','from',m.raw#>>'{context,from}')
+          then m.raw#>>'{context,id}' end as quote,
         m.type='text' and m.raw->>'type'='text' and m.ad_id is null and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id
           and m.raw#>>'{text,body}'=m.body and m.raw#>>'{_inbox,contentSource}'='webhook'
           and coalesce(m.raw->>'imported','false')<>'true'
@@ -59,6 +100,12 @@ export async function channelHistory(db:Client, histories: Map<string,Turn[]>, e
         order by m.created_at desc,m.id desc limit 32)
       union all
       (select mid,direction,created_at,body,true,false,false,
+        coalesce(raw->>'imported','false')<>'true' and raw#>'{message,is_deleted}' is null
+          and raw#>'{message,attachments}' is null,
+        case when raw#>>'{message,mid}'=mid and raw#>>'{sender,id}'=psid and raw#>>'{message,text}'=body
+          and coalesce(raw->>'imported','false')<>'true' and raw->'referral' is null
+          and not ((raw->'message') ?| array['attachments','referral','is_deleted'])
+          then raw#>>'{message,reply_to,mid}' end,
         raw#>>'{message,mid}'=mid and raw#>>'{sender,id}'=psid and raw#>>'{message,text}'=body
           and coalesce(raw->>'imported','false')<>'true' and raw->'referral' is null
           and not ((raw->'message') ?| array['attachments','reply_to','referral','is_deleted'])
@@ -68,7 +115,8 @@ export async function channelHistory(db:Client, histories: Map<string,Turn[]>, e
     ) e where a.id=any($1::uuid[]) order by a.id,e.created_at,e.id`,
     [[...histories.keys()],b.made_by_moris.phoneNumberId,b.destockage.phoneNumberId,b.made_by_moris.pageId,b.destockage.pageId])
   let inbound:Turn|undefined, app='',lastTime=0
-  for (const m of events.rows) {
+  const verified=new Set<Turn>()
+  for (const [i,m] of events.rows.entries()) {
     if (app!==m.app) { inbound=undefined; app=m.app; lastTime=0 }
     const when=m.created_at.getTime()
     if (m.direction==='in') {
@@ -76,11 +124,26 @@ export async function channelHistory(db:Client, histories: Map<string,Turn[]>, e
       if (inbound && m.recovered && recruitmentGreetingLanguage(inbound.body) &&
           !inbound.status && inbound.reason==='Check the original message and any attachments.') inbound.reason=null
     } else if (inbound && m.direction==='out' && m.id!==inbound.outbound_id) {
+      const marker=inbound.reply===legacyReceipt && verifiedFollowUp(histories.get(app)!,inbound,events.rows,i)
+      if (marker) {
+        verified.add(marker)
+        inbound=marker
+        lastTime=when
+        continue
+      }
+      if (inbound.team && histories.get(app)?.some(t=>isFollowUpTurn(t) && t.outbound_id===m.id)) {
+        lastTime=when
+        continue
+      }
       const safe=m.delivered && when>lastTime && when-inbound.received.getTime()<86400000 &&
         !inbound.team && (!inbound.status || inbound.status==='sent')
       inbound.team={id:m.id,at:m.created_at,form:!!safe && isStaffForm(m.body??''),delivered:!!m.delivered}
     }
     lastTime=when
+  }
+  for (const turns of histories.values()) for (const t of turns) {
+    if (t.inbound_id.startsWith('followup:') && !verified.has(t) && !t.resolved && !t.reason && t.status!=='sending')
+      t.reason='Check the original application and follow-up in the conversation before replying.'
   }
   if (evidence) {
     const latest = new Map<string,Event[]>()
@@ -95,4 +158,5 @@ export async function channelHistory(db:Client, histories: Map<string,Turn[]>, e
       if (state) evidence.set(id,state)
     }
   }
+  return verified
 }
