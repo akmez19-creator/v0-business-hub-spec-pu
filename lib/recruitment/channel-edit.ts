@@ -56,7 +56,6 @@ export function editQuestion(turns:Turn[]) {
   const previous=earlier?.status==='sent' && earlier.sent_at && earlier.sent_at<prior.received && earlier.reply
   const facts=intakeFacts(previous ? [{role:'team',text:previous},{role:'applicant',text:prior.body}] : [])
   if (facts.vehicle==='none' || facts.licence==='invalid') return null
-  if (kind==='vehicle-home' && facts.home && facts.home!=='Pailles') return null
   if (kind==='part-time') {
     if (facts.availability==='full') return null
     if (facts.vehicle && facts.home)
@@ -108,4 +107,45 @@ export function verifiedEdit(turns:Turn[],events:EditEvent[],tail:number):string
       edit.original || edit.registered || edit.plainExchange || (edit.body!==null && edit.body!=='') ||
       !edit.editedBody || !editKind(prompt.body,target.body,edit.editedBody)) return
   return edit.editedBody
+}
+
+// A split application can contain two incoming rows before a single
+// tracked question. Verify the entire thread without pretending either
+// row was answered separately. Only fixed non-booking prompts qualify.
+export function splitEditHistory(turns:Turn[],events:(EditEvent & {receiptOpening?:boolean})[],tail:number) {
+  const [edit,original,prior]=turns
+  const kind=prior?.reply && editKind(prior.reply,original.body,events[tail].editedBody??'')
+  if (!kind || kind==='reader' || turns.length<4 || turns.length>12) return false
+  const prefix=events.slice(0,tail-1)
+  let cursor=prefix.length-1
+  const seen=new Set([edit.inbound_id,original.inbound_id])
+  for (let i=2;i<turns.length;i++) {
+    const t=turns[i],first=i===turns.length-1, next=turns[i-1]
+    if (t.status) {
+      const reply=prefix[cursor--]
+      if (!reply || reply.direction!=='out' || !reply.delivered || !reply.nativeText || !reply.plainExchange ||
+          reply.id!==t.outbound_id || reply.body!==t.reply || !t.claimed || !t.sent_at ||
+          !(t.received<t.claimed && t.claimed<=reply.created_at && reply.created_at<=t.sent_at && t.sent_at<next.received) ||
+          !t.reply || !/\b(?:licen[cs]e|own vehicle|town or village|full.time|part.time)\b/i.test(t.reply) ||
+          /\b(?:order|product|buy|refund|complaint|interview|appointment|payment|confirm|cancel)\b/i.test(t.reply)) return false
+    } else if (!(t.received<next.received && +next.received-+t.received<=60000)) return false
+    const e=prefix[cursor--]
+    if (!e || e.direction!=='in' || !e.reviewable || t.body!==e.body || t.inbound_id!==e.id ||
+        +t.received!==+e.created_at || !t.body || t.body.length>240 || /[<>@#]|https?:|\d{5}/i.test(t.body) ||
+        protectedInput(t.body)) return false
+    if (first) {
+      const ad=/^hello! can i get more info on this\?(?: and is it part time\?)?$/i.test(t.body)
+      const direct=/^hi\. i['’]m interested for this driver job\. i have my own car\.$/i.test(t.body)
+      if (!((ad && e.registered && (e.nativeText || e.receiptOpening)) ||
+          (direct && e.nativeText && (e.registered || (e.original && e.plainExchange))))) return false
+    } else if (!e.nativeText || !e.original || !e.plainExchange || e.registered) return false
+  }
+  if (prefix[cursor]?.app===events[tail].app) return false
+  return prefix.slice(cursor+1).every((e,i,rows)=>{
+    if (seen.has(e.id) || !e.id || e.id.startsWith('local-')) return false
+    seen.add(e.id)
+    return e.app===events[tail].app && e.channel==='whatsapp' && e.available && e.intact &&
+      !e.failed && !e.verifiedMedia && !e.quote && !e.quoteSender && !e.editTarget && !e.editedBody &&
+      +edit.received-+e.created_at<7*86400000 && (i===0 || rows[i-1].created_at<e.created_at)
+  })
 }

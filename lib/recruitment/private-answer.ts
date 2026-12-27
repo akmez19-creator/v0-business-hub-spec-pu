@@ -1,3 +1,4 @@
+import { certificateEditReply } from './certificate-edit'
 import { zoneForLocality } from '../ads-region-zones'
 import type { Control, RecordRow, Turn } from './store'
 import type { Settings, Slot } from './contract'
@@ -167,6 +168,23 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
     if (!slot || !known || history.some(x=>x.acknowledged || /interview|entretien/i.test(x.reply??''))) return null
     return 'Thanks for completing the rider application.'+'\n\n'+invitation(slot,settings.location,lang)
   }
+  // Sometimes the vehicle/town prompt is repeated after the applicant
+  // answered the licence and work questions in two bubbles. Reuse those
+  // answers only after the original channel verifies the full transcript.
+  const repeatedTown=/^(?:i )?am from ([a-z ]{2,45})[.!]?$/i.exec(t.body.trim())?.[1]?.toLowerCase()
+  if (previous===repeatedIntake && history.length===7 && t.privateProof==='text' &&
+      history.every(x=>!x.acknowledged && !x.team && !x.reason) &&
+      /^yes i (?:hv|have) my own (?:vehicle|car|motorcycle)$/i.test(history[1].body.trim()) &&
+      repeatedTown && (repeatedTown==='rosehill' || zoneForLocality(repeatedTown)) && !/^(?:fuel|modern)$/.test(repeatedTown) &&
+      history[2].reply===previous && /^(?:full|part) time$/i.test(history[2].body.trim()) &&
+      !history[3].status && /^yes i have my driving licen[cs]e$/i.test(history[3].body.trim()) &&
+      history[4].reply==='Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?' &&
+      words(history[4].body)===words(t.body) && !history[5].status && /^yes i do (?:hv|have)$/i.test(history[5].body.trim()) &&
+      history[6].reply==='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?' &&
+      history[6].body==='Hello! Can I get more info on this?' && t.reviewProof==='registered') {
+    const slot=available(diary,settings)[0]
+    return slot ? 'Thanks for completing the rider application.\n\n'+invitation(slot,settings.location,'en') : null
+  }
   // A yes here can confirm only the home or the wish to continue. Reuse
   // earlier facts exclusively when the full original exchange was verified.
   if (previous===continueAfterHours || previous===roseHillPrompt) {
@@ -317,6 +335,8 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     if (!draft?.trim() || draft.length>1500 || turns.some(x=>x.reply===draft)) return null
     return {draft,count,history}
   }
+  if (t.correctedAnswer) return result(!booked && settings.faq && a.channel==='whatsapp' && count===3
+    ? certificateEditReply(history) : null)
   if (pickup) return result('At the interview, we’ll confirm where riders collect parcels. You can apply for full-time or part-time work. If you prefer part-time, which days and times would suit you? We can’t guarantee specific shifts.')
   if (t.repeatGreeting) {
     if (booked || count!==4 || history.length!==5 || a.channel!=='whatsapp' || t.privateProof!=='text') return null

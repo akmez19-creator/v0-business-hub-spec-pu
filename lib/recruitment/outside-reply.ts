@@ -6,6 +6,7 @@ import { protectedInput } from './protected-input'
 import { isDirectRiderApplication, recruitmentGreetingLanguage } from './routing'
 import { formLicencePrompt } from './licence-answer'
 import { isInterviewDocuments } from './invitations'
+import { intakeFacts } from './intake'
 
 // Derived from the original provider rows in channelHistory, never from a
 // browser, a draft or a summary. No outside text leaves this module.
@@ -98,19 +99,42 @@ function verifiedRequest(turn:Turn,request:OutsideEvent,reply:OutsideEvent) {
     !protectedInput(turn.body)
 }
 
+const intakeOpening='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
+
+// A standard job-ad greeting and the applicant's immediate second line can
+// share a single response. Never skip an earlier question or a previous chat.
+function answeredOpening(turns:Turn[],events:OutsideEvent[],tail:number) {
+  const [last,first]=turns, reply=events[tail], request=events[tail-1], greeting=events[tail-2]
+  if (reply.channel!=='whatsapp' || reply.body!==intakeOpening || turns.length!==2 ||
+      events[tail-3]?.app===reply.app || first.team || !greeting.registered ||
+      !verifiedRequest(first,greeting,reply) || !recruitmentGreetingLanguage(first.body) ||
+      !request.original || !request.plainExchange || request.registered ||
+      new Set([greeting.id,request.id,reply.id]).size!==3 ||
+      +reply.created_at-+first.received>=86400000) return false
+  const source=last.body.trim()
+  if (/^(?:more )?details (?:please|pls|plz)[.!?]?$/i.test(source)) return true
+  // A driving licence does not establish ownership. The unanswered vehicle
+  // question is relevant, provided the entire second line is a statement.
+  const match=/^(?:i )?am interested[ ,]+i have (?:a )?licen[cs]e of car and bus[ ,]+(?:i )?live at ([a-z ]{2,50})[.!]?$/i.exec(source)
+  if (!match) return false
+  const facts=intakeFacts([{role:'applicant',text:source}])
+  return facts.licence==='valid' && !facts.vehicle && facts.home?.toLowerCase()===match[1].trim().toLowerCase()
+}
+
 // Display-only evidence. Keep the external activity marker in place. Never
 // send, book, or interpret a later "yes" as consent to a staff invitation.
 export function verifiedOutsideReply(turns:Turn[],events:OutsideEvent[],tail:number):boolean {
   const [last,prior]=turns, reply=events[tail], request=events[tail-1], before=events[tail-2]
   if (!last?.team || last.team.form || !reply || !signed(reply,last) || events[tail+1]?.app===reply.app ||
       !verifiedRequest(last,request,reply) ||
-      (before?.app===reply.app && (before.direction!=='out' || before.created_at>=request.created_at)) ||
       turns.some((t,i)=>t.restricted || t.resolved || t.unsafeHistory || t.reason || t.reviewProof==='failed' ||
         ('channel' in t && t.channel!==reply.channel) || ('applicant_id' in t && t.applicant_id!==reply.app) ||
         (i && (t.received>=turns[i-1].received || (t.team && t!==prior))) ||
         (t.status ? t.status!=='sent' || !t.reply || !t.outbound_id || !t.claimed || !t.sent_at ||
           t.claimed<=t.received || t.sent_at<t.claimed || (i && t.sent_at>=turns[i-1].received)
           : t.claimed || t.outbound_id || t.reply || t.sent_at))) return false
+  if (before?.app===reply.app && before.direction==='in') return answeredOpening(turns,events,tail)
+  if (before?.app===reply.app && (before.direction!=='out' || before.created_at>=request.created_at)) return false
   const invitation=staffInvitation(reply.body!)
   if (prior?.team) {
     const opening=events[tail-3]

@@ -7,7 +7,8 @@ import { verifiedRepeatGreeting } from './repeat-greeting'
 import { verifyStaffReceipts } from './staff-receipts'
 import { privateMedia } from './private-media'
 import { finishedReactions } from './reaction-evidence'
-import { verifiedEdit } from './channel-edit'
+import { verifiedCertificateEdit } from './certificate-edit'
+import { verifiedEdit, splitEditHistory } from './channel-edit'
 import { readerPrompt } from './channel-reader'
 import { channelReviewProof } from './channel-review-proof'
 import { outsideActivity, verifiedOutsideReply } from './outside-reply'
@@ -593,19 +594,37 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         -- unsupported/error pair. Only the staff questionnaire path uses
         -- this alternative, never the applicant's answers or consent.
         coalesce(m.direction='in' and m.type='unsupported' and m.status is null
-          and m.body=$7 and m.raw->'text'=jsonb_build_object('body',m.body)
-          and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id and m.ad_id=m.raw#>>'{referral,source_id}'
-          and m.raw#>>'{referral,source_type}' in ('ad','post')
-          and exists(select from recruitment.control rc where rc.singleton and rc.settings->'adIds' ? m.ad_id)
-          and (m.raw->>'type'='text' or (m.raw->>'type'='unsupported' and
-            m.raw->'unsupported'='{"type":"unknown","raw_type":"unknown"}'::jsonb and
-            jsonb_typeof(m.raw->'errors')='array' and m.raw#>'{errors,0,code}'='131060'::jsonb and m.raw#>'{errors,1}' is null))
-          and m.raw->>'timestamp'=extract(epoch from m.created_at)::bigint::text
+          and m.body=$7 and (m.raw->'text'=jsonb_build_object('body',m.body)
+            or m.raw->'text'=jsonb_build_object('body',m.body,'preview_url',false))
           and m.created_at=date_trunc('second',m.created_at)
           and to_jsonb(m)->>'media_id' is null and to_jsonb(m)->>'error' is null
+          and ((
+            -- Use the same source check as the inbox for a recovered
+            -- registered greeting. The stored message ID, body, sender,
+            -- business and time still have to match the recruitment turn.
+            -- A duplicate webhook can carry secondary provider metadata
+            -- and a slightly later timestamp than the first placeholder.
+            (${verifiedAdTextSql})
+            and case when m.raw->>'timestamp' ~ '^[0-9]{10}$'
+              then (m.raw->>'timestamp'=extract(epoch from m.created_at)::bigint::text or
+                (m.raw#>'{errors,0,code}'='131060'::jsonb and m.raw ? 'unsupported' and
+                  (m.raw->>'timestamp')::bigint-extract(epoch from m.created_at) between 0 and 60))
+              else false end
+            and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','referral','errors','unsupported','imported'])='{}'::jsonb
+            and (not (m.raw ? 'imported') or m.raw->'imported'='false'::jsonb)
+            and (m.raw->'_inbox')-array['contentSource','receiptOnly','provisionalTimestamp']='{}'::jsonb
+            and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id') in ('string','null'))
+          ) or (
+          m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id and m.ad_id=m.raw#>>'{referral,source_id}'
+          and m.raw#>>'{referral,source_type}' in ('ad','post')
+          and exists(select from recruitment.control rc where rc.singleton and rc.settings->'adIds' ? m.ad_id)
+          and (m.raw->>'type'='unsupported' and
+            m.raw->'unsupported'='{"type":"unknown","raw_type":"unknown"}'::jsonb and
+            jsonb_typeof(m.raw->'errors')='array' and m.raw#>'{errors,0,code}'='131060'::jsonb and m.raw#>'{errors,1}' is null)
+          and m.raw->>'timestamp'=extract(epoch from m.created_at)::bigint::text
           and m.raw->'_inbox'='{"contentSource":"webhook","provisionalTimestamp":false,"receiptOnly":false}'::jsonb
           and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id')='string')
-          and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','referral','errors','unsupported'])='{}'::jsonb,
+          and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','referral','errors','unsupported'])='{}'::jsonb)),
           false) as "receiptOpening", m.raw->>'type'='unsupported' as "rawUnavailable"
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
@@ -710,8 +729,14 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       const channel=channelReviewProof(turns,events.rows,i,senders.get(app),reviewPrompt)
       if (channel) turns[0].channelProof=channel
       else if (m.editTarget && turns.length>1) {
+        const certificate=verifiedCertificateEdit(turns,events.rows,i)
+        if (certificate) {
+          turns[0].privateProof='text'
+          turns[0].correctedAnswer=certificate
+        }
         const correction=verifiedEdit(turns,events.rows,i)
-        if (correction && channelReviewProof(turns.slice(1),events.rows.slice(0,i),i-1,senders.get(app),reviewPrompt)==='plain') {
+        if (correction && (channelReviewProof(turns.slice(1),events.rows.slice(0,i),i-1,senders.get(app),reviewPrompt)==='plain' ||
+            splitEditHistory(turns,events.rows,i))) {
           turns[0].correctedAnswer=correction
           turns[0].channelProof='plain'
         }

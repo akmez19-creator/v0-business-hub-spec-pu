@@ -214,3 +214,22 @@ it('does not supersede contradictory information in the preceding reply',async()
   expect(await check(nested(licence,first,correctedLicence,'My driving licence is expired'))).toBeNull()
   expect(await check(nested(vehicle,...car,'I do not have a car'))).toBeNull()
 })
+
+it('verifies both halves of a split answer before a later vehicle spelling clarification',async()=>{
+  const s=nested(vehicle,'Ted','Tes','I live in Rose Hill')
+  const separate=event('extra',518,'Yes')
+  s.events.splice(2,0,separate)
+  s.turns.splice(3,0,turn(separate))
+  expect(await check(s)).toMatchObject({kind:'clarify',draft:'Just to check, please reply yes or no. Do you have your own vehicle?'})
+  s.latest.reason=s.latest.storedReason=CHANNEL_REVIEW
+  expect(await check(s,true)).toMatchObject({kind:'clarify'})
+  separate.body='No'
+  expect(await check(s,true)).toBeNull()
+  separate.body='Yes'
+  s.events.splice(2,0,event('other',540,'Staff response',{direction:'out',delivered:true}))
+  expect(await check(s,true)).toBeNull()
+})
+it('does not presume the original town when a different verified locality was provided',async()=>{
+  const s=nested(paired,town[0].replace('pailles','curepipe'),town[1].replace('pailles','curepipe'),'I live in Curepipe')
+  expect(await check(s)).toMatchObject({kind:'clarify'})
+})

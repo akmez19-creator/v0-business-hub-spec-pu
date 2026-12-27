@@ -486,3 +486,17 @@ it('answers a later-month question with current morality guidance and no booking
   expect(answer(exchange(offer,text+' Do not contact me'))).toBeUndefined()
   expect(answer(exchange(home,text))).toBeUndefined()
 })
+
+it('continues a verified split application without asking again for the same work preference',()=>{
+  const sent=(age:number,body:string,reply:string)=>turn(body,age,{status:'sent',reply,claimed:ago(age-1),sent_at:ago(age-4),outbound_id:String(age)})
+  const history=[
+    turn('Am from Rosehill',100,{reviewProof:'registered',privateProof:'text'}),
+    turn('Yes I hv my own vehicle',120),sent(220,'Full time',home),
+    turn('Yes I have my driving license',226),
+    sent(330,'Am from Rosehill','Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?'),
+    turn('Yes I do hv',338),sent(600,'Hello! Can I get more info on this?','Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?')]
+  expect(answer(history)).toMatch(/invited to a rider interview.*\n[\s\S]*Reply YES/)
+  expect(answer(history,applicant,[])??'').not.toMatch(/Reply YES/)
+  expect(answer(history.map((x,i)=>i===3 ? {...x,body:'No licence'}:x))).not.toEqual(answer(history))
+  expect(answer(history.map((x,i)=>i===5 ? {...x,body:'stop'}:x))).toBeUndefined()
+})
