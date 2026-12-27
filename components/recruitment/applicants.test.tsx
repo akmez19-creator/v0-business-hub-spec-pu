@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { Applicant, Desk } from '../../lib/recruitment/contract'
-import { ApplicantDetail, Applicants, when } from './applicants'
+import { ApplicantDetail, Applicants, RecruitmentOverview, when, type ReplyFilter } from './applicants'
+import { RecruitmentPanel } from './panel'
 
 const sample: Applicant = {
   id: '1', name: 'Example applicant', channel: 'messenger', business: 'MBM', details: '', stage: 'new',
@@ -22,6 +23,64 @@ const save = async () => { throw Error('Rendering must never submit an action') 
 const detail = (changes: Partial<Applicant> = {}, role: Desk['role'] = 'storekeeper') => renderToStaticMarkup(
   <ApplicantDetail person={{ ...sample, ...changes }} desk={{ ...desk, role }} back={() => {}} save={save} />,
 )
+
+describe('Recruitment overview', () => {
+  const states: Applicant['replyState'][] = ['queued', 'sending', 'answered', 'review', 'other', undefined]
+  const applicants = states.map((replyState, i) => ({
+    ...sample, id: String(i), name: 'Rider-' + i, replyState,
+    reason: i === 0 || i === 3 ? 'Follow up' : null,
+  }))
+  const base = { ...desk, applicants }
+  const overview = (source: Desk, filter: ReplyFilter = 'all') => renderToStaticMarkup(
+    <RecruitmentOverview desk={source} filter={filter} onFilter={() => { throw Error('Rendering must never submit an action') }} />,
+  )
+  const list = (filter: ReplyFilter, followUp = false) => renderToStaticMarkup(
+    <Applicants desk={base} filter={filter} followUp={followUp} open={() => {}} save={save} />,
+  ).match(/Rider-\d/g) ?? []
+  it('counts each application once and groups sending with queued without adding queued replies to staff Follow-up', () => {
+    expect(list('all')).toHaveLength(6)
+    const buckets = [list('queued'), list('answered'), list('review'), list('other')]
+    expect(buckets).toEqual([['Rider-0','Rider-1'],['Rider-2'],['Rider-3'],['Rider-4','Rider-5']])
+    expect(buckets.flat()).toEqual(list('all'))
+    expect(list('answered', true)).toEqual(['Rider-3'])
+    expect(renderToStaticMarkup(<Applicants desk={base} filter="queued" followUp={false} open={() => {}} save={save} />)).not.toContain('text-amber-200')
+    const html = overview(base, 'review')
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1)
+    expect(html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).toContain('6 All 2 Queued 1 Answered 1 Waiting for team 2 Other')
+    expect(html).toContain('Comment status unavailable')
+    expect(renderToStaticMarkup(<RecruitmentPanel />)).toContain('Refresh recruitment')
+  })
+
+  it('shows separate public comment totals and keeps hidden content, phone numbers and links out of the storekeeper view', () => {
+    const comment = { id: 'post_123', business: 'MBM', at: sample.lastAt, text: 'Apply now +230 5 000 1111', answered: false, hidden: false }
+    const jobComments = [comment, { ...comment, id: 'two', answered: true, text: 'Thanks 50001111' },
+      { ...comment, id: 'hidden', hidden: true, text: 'Moderated text' }]
+    const store = overview({ ...base, jobComments })
+    const admin = overview({ ...base, jobComments, role: 'admin' })
+    for (const html of [store, admin]) {
+      expect(html).toContain('1 waiting')
+      expect(html).toContain('1 answered')
+      expect(html).toContain('1 hidden')
+      expect(html).not.toMatch(/50001111|000 1111|Moderated text|Send on|<form/)
+    }
+    expect(store).not.toMatch(/Apply now|Thanks|Lead Desk|\/dashboard\/inbox/)
+    expect(admin).toContain('Apply now [number hidden]')
+    expect(admin).toContain('Thanks [number hidden]')
+    expect(admin).toContain('href="/dashboard/inbox?thread=comment:post_123"')
+    expect(admin.match(/Open in Lead Desk/g)).toHaveLength(2)
+  })
+
+  it('keeps the initial list short and puts waiting comments ahead of answered ones', () => {
+    const jobComments = Array.from({ length: 5 }, (_, i) => ({
+      id: String(i), business: 'DBM', at: sample.lastAt, text: 'Comment ' + i, answered: i < 4, hidden: false,
+    }))
+    const html = overview({ ...base, jobComments, role: 'admin' })
+    expect(html).toContain('Show all 5 comments')
+    expect(html.match(/Open in Lead Desk/g)).toHaveLength(3)
+    expect(html.indexOf('Comment 4')).toBeGreaterThan(0)
+    expect(html.indexOf('Comment 4')).toBeLessThan(html.indexOf('Comment 0'))
+  })
+})
 
 describe('Recruitment application controls', () => {
   it('shows the applicant’s answers separately from staff notes and the appointment',()=>{

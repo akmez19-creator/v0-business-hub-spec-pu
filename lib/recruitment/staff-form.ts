@@ -2,7 +2,7 @@ import { zoneForLocality } from '../ads-region-zones'
 import { applicationReceipt } from './application'
 import type { Settings, Slot } from './contract'
 import { intakeFacts, type IntakeFacts } from './intake'
-import { intakeQuestions, interviewLanguage } from './questions'
+import { intakeQuestions, interviewLanguage, jobQuestion } from './questions'
 
 // Recognition only. Never use an old staff message as a source of pay terms,
 // a new questionnaire, or evidence that an applicant accepted an interview.
@@ -138,8 +138,20 @@ export function staffFormFacts(text: string): IntakeFacts | null {
 
 // The caller verifies the staff message on the original channel and checks
 // ownership, freshness, application stage and previous invitations.
-export function staffFormReply({text,settings,window}:{text:string,settings:Settings,window?:Slot}): string | null {
+export function staffFormReply({text:input,settings,window,diary}:{text:string|string[],settings:Settings,window?:Slot,diary?:Slot[]}): string | null {
   if (settings.mode === 'paused' || settings.intake !== 'open' || !settings.collect) return null
+  const parts = typeof input === 'string' ? [input] : input
+  // A new bubble must start its own field. Never let "yes", an unrelated
+  // request or an unlabelled number become part of the previous answer.
+  if (parts.length>1 && (!containsStaffFormField(parts[0]) ||
+      parts.slice(1).some(part=>labelledField.exec(part.replace(/\*/g,'').trim())?.index!==0))) return null
+  const text = parts.join('\n')
+  if (parts.length===1 && diary && !containsStaffFormField(text)) {
+    // Use the approved FAQ and current diary only. The staff questionnaire
+    // supplies no applicant facts, interview offer or legacy pay terms.
+    return jobQuestion({text,previous:'',settings,diary,acknowledged:false,
+      facts:{vehicle:null,home:null,licence:null,availability:null}})
+  }
   const facts = staffFormFacts(text)
   if (!facts) return null
   const language = interviewLanguage(text,'')

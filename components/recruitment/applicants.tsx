@@ -18,7 +18,68 @@ const clock = new Intl.DateTimeFormat('en-GB', { timeZone: MAURITIUS_TZ, hour: '
 export const interviewTime = (slot: Slot) => when(slot.start) + (slot.end ? '–' + clock.format(new Date(slot.end)) : '')
 export const windowReminder = interviewDocuments.en
 export const needsAttention = (a: Applicant) => Boolean(a.reason || a.draft || a.canReply)
+export const needsStaff = (a: Applicant) => a.replyState !== 'queued' && a.replyState !== 'sending' && needsAttention(a)
 const final = (stage: Stage) => ['hired', 'declined', 'withdrawn'].includes(stage)
+
+const replies = { all: 'All', queued: 'Queued', answered: 'Answered', review: 'Waiting for team', other: 'Other' } as const
+export type ReplyFilter = keyof typeof replies
+const replyGroup = (a: Applicant) => a.replyState === 'sending' ? 'queued' : a.replyState ?? 'other'
+
+export function RecruitmentOverview({ desk, filter, onFilter }: {
+  desk: Desk, filter: ReplyFilter, onFilter: (value: ReplyFilter) => void
+}) {
+  const counts = { all: desk.applicants.length, queued: 0, answered: 0, review: 0, other: 0 }
+  for (const applicant of desk.applicants) counts[replyGroup(applicant)]++
+  return <div className={s.card}>
+    <div className={s.spread}><h2>Application replies</h2><small>Latest enquiry per applicant</small></div>
+    <div className="my-3 grid grid-cols-2 gap-2 md:grid-cols-5" role="group" aria-label="Filter applications by reply status">
+      {(Object.keys(replies) as ReplyFilter[]).map(key => <button key={key} type="button" aria-pressed={key === filter}
+        className={(key === filter ? s.primary : '') + (key === 'all' ? ' col-span-2 md:col-span-1' : '')}
+        onClick={() => onFilter(key)}>
+        <span className="flex w-full flex-col items-start text-left">
+          <strong className={'text-2xl leading-tight tabular-nums ' + (key === 'review' && counts.review && filter !== key ? 'text-amber-200' : '')}>{counts[key]}</strong>
+          <span className="text-xs">{replies[key]}</span>
+        </span>
+      </button>)}
+    </div>
+    <small>Queued includes replies being sent. Answered means a reply was sent. Other includes manual entries and records without a current reply status.</small>
+    <JobComments desk={desk} />
+  </div>
+}
+
+function JobComments({ desk }: { desk: Desk }) {
+  const [expanded, setExpanded] = useState(false)
+  const comments = desk.jobComments
+  const heading = <h3>Public job comments</h3>
+  if (!comments) return <div className="mt-4 border-t border-[var(--line)] pt-3">{heading}<small>Comment status unavailable. Refresh to check again.</small></div>
+  const waiting = comments.filter(c => !c.hidden && !c.answered)
+  const answered = comments.filter(c => !c.hidden && c.answered)
+  const hidden = comments.length - waiting.length - answered.length
+  const visible = [...waiting, ...answered]
+  return <section className="mt-4 border-t border-[var(--line)] pt-3" aria-label="Public job comments">
+    <div className={s.spread}>
+      {heading}
+      <div className={s.row}>
+        <span className="text-xs font-medium text-amber-200">{waiting.length} waiting</span>
+        <span className={s.pill}>{answered.length} answered</span>
+        {hidden > 0 && <small>{hidden} hidden</small>}
+      </div>
+    </div>
+    <small>From the latest 1,000 cached comments and replies across Pages. A comment can also lead to a private application.</small>
+    {desk.role === 'admin' && visible.length > 0 && <div className="mt-2 max-h-72 overflow-y-auto">
+      {(expanded ? visible : visible.slice(0, 3)).map(comment => <div key={comment.id} className={s.item}>
+        <div className={s.grow}>
+          <small>{comment.business} · {when(comment.at)} · <span className={comment.answered ? 'text-emerald-200' : 'text-amber-200'}>{comment.answered ? 'Answered' : 'Waiting'}</span></small>
+          <span className={s.preview}>{comment.text.replace(/(?:\+?\p{Nd}[^\p{L}\p{Nd}]*){6,}\p{Nd}/gu, '[number hidden]') || 'View the original comment'}</span>
+        </div>
+        <a className="inline-flex min-h-10 items-center text-xs font-medium text-[var(--mint)] underline underline-offset-4"
+          href={'/dashboard/inbox?thread=comment:' + encodeURIComponent(comment.id)}>Open in Lead Desk</a>
+      </div>)}
+    </div>}
+    {desk.role === 'admin' && visible.length > 3 && <button type="button" className="mt-2" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer comments' : 'Show all ' + visible.length + ' comments'}</button>}
+  </section>
+}
 
 function ApplicationForm({ person, save }: { person?: Applicant, save: Save }) {
   return <details>
@@ -44,16 +105,16 @@ function ApplicationForm({ person, save }: { person?: Applicant, save: Save }) {
   </details>
 }
 
-export function Applicants({ desk, followUp, save, open }: Props & { followUp: boolean, open: (id: string) => void }) {
+export function Applicants({ desk, followUp, save, open, filter = 'all' }: Props & { followUp: boolean, open: (id: string) => void, filter?: ReplyFilter }) {
   const [search, setSearch] = useState('')
   const [stage, setStage] = useState('')
   const query = search.trim().toLowerCase()
-  const rows = desk.applicants.filter(person => (!followUp || needsAttention(person)) && (!stage || person.stage === stage) &&
+  const rows = desk.applicants.filter(person => (followUp ? needsStaff(person) : filter === 'all' || replyGroup(person) === filter) && (!stage || person.stage === stage) &&
     (!query || [person.name, person.details, person.business, person.owner, person.intake?.home].join(' ').toLowerCase().includes(query)))
   return <div className={s.stack}>
     <div className={s.card}>
       <div className={s.spread}>
-        <h2>{followUp ? 'Waiting for staff' : 'All applications'} · {rows.length}</h2>
+        <h2>{followUp ? 'Waiting for staff' : filter === 'all' ? 'All applications' : replies[filter]} · {rows.length}</h2>
         <small>Times in Mauritius</small>
       </div>
       {!followUp && <ApplicationForm save={save} />}
@@ -69,14 +130,15 @@ export function Applicants({ desk, followUp, save, open }: Props & { followUp: b
       {rows.map(a => <button key={a.id} className={s.person} onClick={() => open(a.id)}>
         <span className={s.grow}>
           <strong>{a.name}</strong>
-          <small>{a.business} · {channel[a.channel]} · {when(a.lastAt)}{a.owner && ' · ' + a.owner}</small>
+          <small>{a.business} · {channel[a.channel]} · {when(a.lastAt)}{a.owner && ' · ' + a.owner}
+            {!followUp && a.replyState && ' · ' + (a.replyState === 'sending' ? 'Sending' : replies[replyGroup(a)])}</small>
           <span className={s.preview}>{a.reason || a.messages.at(-1)?.text || a.details}</span>
         </span>
         <span className={s.pill}>{stages[a.stage]}</span>
-        {needsAttention(a) && <span className="text-xs text-amber-200">{a.draft ? 'Review draft' : 'Follow up'}</span>}
+        {needsAttention(a) && (followUp || !a.replyState || a.replyState === 'review') && <span className="text-xs text-amber-200">{a.draft ? 'Review draft' : 'Follow up'}</span>}
         <ChevronRight aria-hidden size={17} />
       </button>)}
-    </div> : <p className={s.hint}>{stage || query ? 'No matching applications.' : followUp ? 'No replies waiting for review.' : 'No applications yet. New rider enquiries will appear here.'}</p>}
+    </div> : <p className={s.hint}>{stage || query || filter !== 'all' ? 'No matching applications.' : followUp ? 'No replies waiting for review.' : 'No applications yet. New rider enquiries will appear here.'}</p>}
   </div>
 }
 

@@ -10,6 +10,7 @@ import { applicantFacts, conversation } from './conversation'
 import { HOURLY_REPLY_LIMIT, WAITING, maxWait } from './pending'
 import { channelHistory } from './channel-history'
 import { staffFormReply } from './staff-form'
+import { routineReply } from './follow-up-replies'
 import { jobQuestion } from './questions'
 import { alternateDateReply } from './invitations'
 import type { Reading } from './understand'
@@ -117,10 +118,22 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const slot = diary.find(s=>bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const window = diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
+  const routine=()=>a.stage==='new' && !a.slot_id && !a.details && !reading && !t.acknowledged &&
+    !turns.some(x=>x.reply && /interview|entretien/i.test(x.reply)) && !previous?.resolved
+    ? routineReply({bodies:pending.map(x=>x.body),previous:previous?.reply??null,staffForm:!!previous?.team?.form,
+      facts:applicantFacts(turns),settings,acknowledged:t.acknowledged,hasNotes:!!a.details}) : null
   if (previous?.team) {
-    const eligible=previous.team.form && !previous.resolved && !t.acknowledged && a.stage==='new' &&
-      !a.slot_id && !a.details && !reading && pending.length===1 && !turns.some(x=>x.reply && /interview|entretien/i.test(x.reply))
-    const draft=eligible ? staffFormReply({text:t.body,settings,window}) : null
+    // Only the verified questionnaire can start a new intake. Preserve the
+    // same seven-day history and eight-message channel check as the sender.
+    const form=previous.team
+    const eligible=form.form && form.delivered && form.at>previous.received &&
+      t.received.getTime()-previous.received.getTime()<7*86400_000 &&
+      !previous.resolved && !t.acknowledged && a.stage==='new' && !a.slot_id && !a.details && !reading &&
+      !turns.some(x=>x.reply && /interview|entretien/i.test(x.reply)) &&
+      pending.length>0 && pending.length<=8 && t.received.getTime()-pending[0].received.getTime()<=60_000 &&
+      pending.every((x,i)=>!x.team && !x.claimed && !x.sent_at && !x.outbound_id &&
+        x.received>(i ? pending[i-1].received : form.at))
+    const draft=eligible ? staffFormReply({text:pending.map(x=>x.body),settings,window,diary}) ?? routine() : null
     return {open:true,draft,automatic:!!draft && settings.mode==='automatic',
       reason:draft?null:'Review the reply to the team’s message before continuing.'}
   }
@@ -144,6 +157,8 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
     const draft=jobQuestion({text,previous:previous?.reply??'',facts,settings,diary,booked,acknowledged:t.acknowledged,reading})
     if (draft) return {open:true,draft,automatic:settings.mode==='automatic',reason:null}
   }
+  const extra=routine()
+  if (extra) return {open:true,draft:extra,automatic:settings.mode==='automatic',reason:null,routine:true}
   const result=planRecruitmentReply({text,settings,stage:a.stage,slot:a.stage==='shortlisted'?slot:null,
     facts,
     name:a.name, details:a.details, lastReply:previous?.reply, acknowledged:t.acknowledged,reading,window,
@@ -173,7 +188,15 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       if (t.team?.form) messages.push({direction:'out',at:t.team.at.toISOString(),text:'The team sent the rider application form outside Recruitment.'})
     }
     const mine=a.owner_id===actor.id
-    return {id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
+    // A team form can be a real reply even when the AI did not send it.
+    // Keep failures and questions referred to staff visible in Follow-up.
+    const replyState:Applicant['replyState']=!last ? 'other'
+      : reason===WAITING ? 'queued'
+      : last.status==='sending' && !reason ? 'sending'
+      : !last.resolved && (reason || p.draft || p.open || last.status==='failed' || last.status==='unknown') ? 'review'
+      : (last.status==='sent' && last.sent_at && last.outbound_id) || (last.team?.delivered && last.team.form) ? 'answered'
+      : 'other'
+    return {replyState,id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
       details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:last?.status??null,
       lastAt:(last?.team?.at??last?.received??a.updated_at).toISOString(),draft:p.draft,reason,
       canReply:p.open && (!a.owner_id || mine)}
