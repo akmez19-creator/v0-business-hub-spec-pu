@@ -1,8 +1,8 @@
 import { redirect } from 'next/navigation'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
-import { ContractorsOverview } from '@/components/deliveries/contractors-overview'
+import { ContractorsOverview, type ContractorForOverview } from '@/components/deliveries/contractors-overview'
 import { AddContractorDialog } from '@/components/admin/add-contractor-dialog'
-import type { Contractor, Rider } from '@/lib/types'
+import type { Rider } from '@/lib/types'
 
 export default async function ContractorsManagementPage() {
   const supabase = await createClient()
@@ -114,7 +114,7 @@ export default async function ContractorsManagementPage() {
   }
 
   // Calculate performance for each contractor
-  const contractorPerformance = (contractors || []).map((contractor: Contractor) => {
+  const contractorPerformance = (contractors || []).map((contractor: ContractorForOverview) => {
     const contractorRiders = ridersByContractor.get(contractor.id) || []
     const riderIds = contractorRiders.map(r => r.id)
     

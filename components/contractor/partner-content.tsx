@@ -49,6 +49,7 @@ interface PartnerDelivery {
   driver?: string
   status?: string
   rider_id?: string | null
+  locality?: string | null
   region?: string
   notes?: string
   riders?: { name: string } | null

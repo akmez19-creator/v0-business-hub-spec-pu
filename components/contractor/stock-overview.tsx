@@ -88,15 +88,13 @@ export function StockOverview({ deliveries, partnerDeliveries, riders, initialGe
     // Add a special 'unassigned' bucket for deliveries without a rider
     map.set('unassigned', [])
 
-    const RETURN_TYPES = ['exchange', 'trade_in', 'refund'] as const
-
     for (const d of deliveries) {
       if (!d.products) continue
       const riderId = d.rider_id || 'unassigned'
       const lines = map.get(riderId) || []
 
       // Determine the category for the delivered product
-      const salesType = (d.sales_type || 'sale') as string
+      const salesType = d.sales_type || 'sale'
 
       for (const product of parseProducts(d.products)) {
         lines.push({
@@ -124,7 +122,7 @@ export function StockOverview({ deliveries, partnerDeliveries, riders, initialGe
       }
 
       // Exchange/Trade-In/Refund: when delivered, the return_product comes back
-      if (d.status === 'delivered' && RETURN_TYPES.includes(salesType as any)) {
+      if (d.status === 'delivered' && (salesType === 'exchange' || salesType === 'trade_in' || salesType === 'refund')) {
         const returnProduct = (d.return_product || '').trim()
         if (returnProduct) {
           lines.push({
@@ -133,12 +131,12 @@ export function StockOverview({ deliveries, partnerDeliveries, riders, initialGe
             source: 'main',
             region: d.region || 'Unknown',
             customerOrSupplier: d.customer_name,
-            category: salesType as 'exchange' | 'trade_in' | 'refund',
+            category: salesType,
           })
         }
       }
 
-      map.set(d.rider_id, lines)
+      map.set(riderId, lines)
     }
 
     for (const d of partnerDeliveries) {
@@ -152,7 +150,7 @@ export function StockOverview({ deliveries, partnerDeliveries, riders, initialGe
         customerOrSupplier: d.supplier || 'Partner',
         category: 'delivery',
       })
-      map.set(riderId, lines)
+      map.set(d.rider_id, lines)
     }
     return map
   }, [deliveries, partnerDeliveries, riders])

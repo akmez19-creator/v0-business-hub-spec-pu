@@ -24,17 +24,9 @@ export default async function AdminDeductionsPage() {
     .select('id, name')
     .order('name')
 
-  const { data: riders } = await adminDb
-    .from('riders')
-    .select('id, name')
-    .order('name')
-
   return (
     <div className="container mx-auto py-6">
-      <AdminDeductionsContent 
-        contractors={contractors || []} 
-        riders={riders || []} 
-      />
+      <AdminDeductionsContent contractors={contractors || []} />
     </div>
   )
 }

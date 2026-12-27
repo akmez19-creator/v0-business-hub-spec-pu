@@ -52,7 +52,7 @@ interface Rider {
   contractors: { id: string; name: string } | null
 }
 
-interface RiderStock {
+export interface RiderStock {
   id: string
   rider_id: string
   stock_date: string

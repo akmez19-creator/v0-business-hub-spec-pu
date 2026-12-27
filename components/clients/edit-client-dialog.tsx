@@ -25,6 +25,13 @@ import {
 import { updateClient } from '@/lib/client-actions'
 import type { Client } from '@/lib/types'
 
+const sourceOptions = [
+  { value: 'manual', label: 'Manual' },
+  { value: 'import', label: 'Import' },
+  { value: 'website', label: 'Website' },
+  { value: 'facebook', label: 'Facebook' },
+] satisfies { value: Client['source']; label: string }[]
+
 interface EditClientDialogProps {
   client: Client
   open: boolean
@@ -50,7 +57,7 @@ export function EditClientDialog({ client, open, onOpenChange, onSuccess }: Edit
 
     try {
       const result = await updateClient(client.id, formData)
-      if (result.success) {
+      if (result.data) {
         onSuccess()
         onOpenChange(false)
       }
@@ -122,16 +129,18 @@ export function EditClientDialog({ client, open, onOpenChange, onSuccess }: Edit
                 <Label htmlFor="edit-source">Source</Label>
                 <Select
                   value={formData.source}
-                  onValueChange={(value) => setFormData({ ...formData, source: value })}
+                  onValueChange={(value) => {
+                    const selected = sourceOptions.find(option => option.value === value)
+                    if (selected) setFormData({ ...formData, source: selected.value })
+                  }}
                 >
                   <SelectTrigger id="edit-source">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="manual">Manual</SelectItem>
-                    <SelectItem value="import">Import</SelectItem>
-                    <SelectItem value="website">Website</SelectItem>
-                    <SelectItem value="facebook">Facebook</SelectItem>
+                    {sourceOptions.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>{label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

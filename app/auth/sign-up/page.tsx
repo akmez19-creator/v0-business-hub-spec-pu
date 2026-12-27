@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select' // Used for contractor selection
-import { AlertCircle, Loader2, Package, Sparkles, UserPlus, Bike, Building2, Users, Briefcase, ShieldCheck, Store } from 'lucide-react'
+import { AlertCircle, Loader2, Package, Sparkles, UserPlus, Bike, Building2, Users, Briefcase, ShieldCheck, Store, type LucideIcon } from 'lucide-react'
 import type { Profile, UserRole } from '@/lib/types'
 import { ROLE_LABELS } from '@/lib/types'
 
@@ -20,7 +20,7 @@ import { ROLE_LABELS } from '@/lib/types'
 const PRIVILEGED_ROLES = new Set<UserRole>(['admin', 'manager', 'supplier'])
 
 // Role icon mappings for all user types
-const roleIcons: Record<UserRole, React.ElementType> = {
+const roleIcons: Record<UserRole, LucideIcon> = {
   admin: ShieldCheck,
   manager: Briefcase,
   marketing_agent: Users,

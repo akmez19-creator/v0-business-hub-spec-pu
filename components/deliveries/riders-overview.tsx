@@ -13,7 +13,6 @@ import { AddRiderDialog } from '@/components/admin/add-rider-dialog'
 import type { Rider, Contractor } from '@/lib/types'
 
 interface RiderWithStats extends Rider {
-  profile_id?: string | null
   stats: {
     total: number
     delivered: number
@@ -26,7 +25,7 @@ interface RiderWithStats extends Rider {
 
 interface Props {
   riders: RiderWithStats[]
-  contractors: Contractor[]
+  contractors: Pick<Contractor, 'id' | 'name'>[]
   monthName: string
 }
 

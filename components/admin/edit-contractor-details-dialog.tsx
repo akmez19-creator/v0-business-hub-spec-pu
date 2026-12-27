@@ -20,7 +20,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Pencil, Loader2 } from 'lucide-react'
 import { updateContractorDetails } from '@/lib/executive-actions'
 
-interface Contractor {
+export interface ContractorDetails {
   id: string
   name: string
   first_name: string | null
@@ -49,7 +49,7 @@ interface Contractor {
 }
 
 interface Props {
-  contractor: Contractor
+  contractor: ContractorDetails
 }
 
 export function EditContractorDetailsDialog({ contractor }: Props) {

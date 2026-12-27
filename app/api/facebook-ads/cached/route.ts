@@ -31,7 +31,7 @@ type FbCampaignRow = {
 }
 
 /** Newest significant edit across a campaign's ad sets, as ISO, or null when Facebook reports none. */
-export function lastSignificantEdit(campaign: Pick<FbCampaignRow, 'adsets'>): string | null {
+function lastSignificantEdit(campaign: Pick<FbCampaignRow, 'adsets'>): string | null {
   const ts = Math.max(0, ...(campaign.adsets?.data || []).map((s) => s.learning_stage_info?.last_sig_edit_ts || 0))
   return ts ? new Date(ts * 1000).toISOString() : null
 }

@@ -41,7 +41,7 @@ export default async function SalesReportPage() {
   // Get top products
   const productCounts = new Map<string, { count: number, revenue: number }>()
   deliveries?.forEach(d => {
-    const products = d.products?.split(',').map(p => p.trim()) || []
+    const products = typeof d.products === 'string' ? d.products.split(',').map(p => p.trim()) : []
     products.forEach(product => {
       if (product) {
         const current = productCounts.get(product) || { count: 0, revenue: 0 }

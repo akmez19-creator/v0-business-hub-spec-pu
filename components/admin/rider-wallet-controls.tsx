@@ -56,7 +56,7 @@ export function RiderWalletControls({
     setError(null)
     startTransition(async () => {
       const result = await recordAdminRiderPayout(riderId, amount, payDesc || undefined)
-      if (result.error) { setError(result.error) }
+      if ('error' in result && result.error) { setError(result.error) }
       else {
         setActionDone('Payment recorded')
         setPayAmount('')
@@ -73,7 +73,7 @@ export function RiderWalletControls({
     setError(null)
     startTransition(async () => {
       const result = await recordAdminRiderAdvance(riderId, amount, advanceDesc || undefined)
-      if (result.error) { setError(result.error) }
+      if ('error' in result && result.error) { setError(result.error) }
       else {
         setActionDone('Advance recorded')
         setAdvanceAmount('')
@@ -90,7 +90,7 @@ export function RiderWalletControls({
     setError(null)
     startTransition(async () => {
       const result = await recordAdminRiderDeduction(riderId, amount, deductDesc || undefined)
-      if (result.error) { setError(result.error) }
+      if ('error' in result && result.error) { setError(result.error) }
       else {
         setActionDone('Deduction recorded')
         setDeductAmount('')

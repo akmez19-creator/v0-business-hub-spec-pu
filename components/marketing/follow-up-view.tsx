@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { 
+  type LucideIcon,
   Phone, 
   MessageSquare, 
   Clock, 
@@ -35,7 +36,7 @@ interface FollowUpViewProps {
   deliveries: Delivery[]
 }
 
-const statusConfig: Record<string, { label: string, color: string, icon: React.ElementType }> = {
+const statusConfig: Record<string, { label: string, color: string, icon: LucideIcon }> = {
   pending: { label: 'Pending', color: 'text-amber-500 bg-amber-500/10', icon: Clock },
   assigned: { label: 'Assigned', color: 'text-blue-500 bg-blue-500/10', icon: AlertCircle },
   in_transit: { label: 'In Transit', color: 'text-purple-500 bg-purple-500/10', icon: Clock },

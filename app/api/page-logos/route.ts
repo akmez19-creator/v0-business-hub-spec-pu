@@ -9,7 +9,7 @@ import { NextResponse } from 'next/server'
 // every single time. Each page now keeps its own saved logo, and the seeded
 // DEFAULT_KEY row holds the old global logo as a fallback for pages that have
 // never had one set.
-export const DEFAULT_KEY = '__default__'
+const DEFAULT_KEY = '__default__'
 
 export type PageLogo = {
   page_id: string

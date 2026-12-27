@@ -342,7 +342,7 @@ export function AssignContent({ deliveries, riders, contractorId, riderIds, avai
     setPartnerAutoError(null)
     try {
       const result = await autoAssignPartnerByDefaults(contractorId)
-      if (result.success) {
+      if ('success' in result && result.success) {
         setPartnerAutoResult({ matched: result.matched || 0, unmatched: result.unmatched || 0, unmatchedLocalities: result.unmatchedLocalities })
         router.refresh()
         setTimeout(() => setPartnerAutoResult(null), result.unmatched ? 8000 : 4000)
@@ -364,7 +364,7 @@ export function AssignContent({ deliveries, riders, contractorId, riderIds, avai
     setPartnerShowSyncConfirm(false)
     try {
       const result = await syncPartnerDefaults(contractorId)
-      if (result.success) {
+      if ('success' in result && result.success) {
         setPartnerAutoResult({ matched: result.matched || 0, unmatched: result.unmatched || 0, unmatchedLocalities: result.unmatchedLocalities })
         router.refresh()
         setTimeout(() => setPartnerAutoResult(null), result.unmatched ? 8000 : 4000)
@@ -385,7 +385,7 @@ export function AssignContent({ deliveries, riders, contractorId, riderIds, avai
     setAutoAssignError(null)
     try {
       const result = await autoAssignByDefaults(contractorId, riderIds, selectedDate)
-      if (result.success) {
+      if ('success' in result && result.success) {
         setAutoAssignResult({ matched: result.matched || 0, unmatched: result.unmatched || 0, unmatchedLocalities: result.unmatchedLocalities })
         router.refresh()
         setTimeout(() => setAutoAssignResult(null), result.unmatched ? 8000 : 4000)
@@ -409,7 +409,7 @@ export function AssignContent({ deliveries, riders, contractorId, riderIds, avai
     setShowSyncConfirm(false)
     try {
       const result = await syncDefaultsToAll(contractorId, riderIds, selectedDate)
-      if (result.success) {
+      if ('success' in result && result.success) {
         setAutoAssignResult({ matched: result.matched || 0, unmatched: result.unmatched || 0, unmatchedLocalities: result.unmatchedLocalities })
         router.refresh()
         setTimeout(() => setAutoAssignResult(null), result.unmatched ? 8000 : 4000)

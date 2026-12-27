@@ -49,7 +49,7 @@ export function AddClientDialog({ open, onOpenChange, onSuccess }: AddClientDial
     const result = await createClient(formData)
     setLoading(false)
 
-    if (result.success) {
+    if (result.data) {
       setFormData({
         name: '',
         phone: '',

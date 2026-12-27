@@ -35,7 +35,7 @@ import {
 
 interface Props {
   rider: Rider & { profile_id?: string | null }
-  contractors: Contractor[]
+  contractors: Pick<Contractor, 'id' | 'name'>[]
   trigger?: React.ReactNode
 }
 

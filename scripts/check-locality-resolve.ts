@@ -66,7 +66,7 @@ for (const c of CASES) {
   if (c.mode === 'ask') ok = booked === null && r !== null
   else if (c.expect === null) ok = booked === null
   else if (c.orAsk && booked === null) ok = true
-  else ok = (booked?.toLowerCase() === c.expect.toLowerCase() || (c.orAsk && booked === 'Phoenix')) && (c.via !== 'hint' || Boolean(r?.hintId))
+  else ok = (booked?.toLowerCase() === c.expect.toLowerCase() || (c.orAsk === true && booked === 'Phoenix')) && (c.via !== 'hint' || Boolean(r?.hintId))
   ok ? pass++ : fail++
   console.log(`${ok ? 'ok  ' : 'FAIL'} "${c.text}" -> ${JSON.stringify(r)}`)
 }

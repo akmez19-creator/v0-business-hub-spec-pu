@@ -256,7 +256,7 @@ export const MAURITIUS_REGIONS: Record<string, { lat: number; lng: number }> = {
   'Castel': { lat: -20.300630, lng: 57.513790 },
   'Chebel': { lat: -20.203060, lng: 57.458060 },
   'Cinq Arpents': { lat: -20.268060, lng: 57.523890 },
-  'Cite Anoushka': { lat: -20.26500, lng: 57.48500 },
+  'Cite Anoushka': { lat: -20.319100, lng: 57.570200 },
   'Cite Atlee': { lat: -20.332680, lng: 57.522490 },
   'Cite Barkly': { lat: -20.220280, lng: 57.449440 },
   'Cite Joachim': { lat: -20.329740, lng: 57.520690 },
@@ -299,7 +299,7 @@ export const MAURITIUS_REGIONS: Record<string, { lat: number; lng: number }> = {
   'Malherbes': { lat: -20.309170, lng: 57.524720 },
   'Mare Gravier': { lat: -20.215490, lng: 57.472270 },
   'Mesnil': { lat: -20.290300, lng: 57.511700 },
-  'Midlands': { lat: -20.33870, lng: 57.56770 },
+  'Midlands': { lat: -20.319100, lng: 57.570200 },
   'Modern': { lat: -20.296667, lng: 57.483611 },
   'Mont Roches': { lat: -20.233880, lng: 57.446350 },
   'Morc Pousson': { lat: -20.303366, lng: 57.527788 },
@@ -320,7 +320,7 @@ export const MAURITIUS_REGIONS: Record<string, { lat: number; lng: number }> = {
   'Rose Hill': { lat: -20.243478, lng: 57.469855 },
   'Sadally': { lat: -20.291111, lng: 57.488889 },
   'Saint Martin Beau Bassin': { lat: -20.223030, lng: 57.468383 },
-  'Seizieme Mille': { lat: -20.34000, lng: 57.52000 },
+  'Seizieme Mille': { lat: -20.342940, lng: 57.547120 },
   'Sodnac': { lat: -20.271435, lng: 57.491391 },
   'Solferino No. 1': { lat: -20.288570, lng: 57.478530 },
   'Solferino No. 2': { lat: -20.288570, lng: 57.478530 },
@@ -535,10 +535,6 @@ export const MAURITIUS_REGIONS: Record<string, { lat: number; lng: number }> = {
   'Surinam': { lat: -20.513505, lng: 57.510821 },
   'Tyack': { lat: -20.476110, lng: 57.551940 },
   'Union Ducray': { lat: -20.456390, lng: 57.576940 },
-  'Midlands': { lat: -20.319100, lng: 57.570200 },
-  'Seizieme Mille': { lat: -20.342940, lng: 57.547120 },
-  'Cite Anoushka': { lat: -20.319100, lng: 57.570200 },
-  'Batimarais': { lat: -20.472697, lng: 57.618408 },
 
   }
 
