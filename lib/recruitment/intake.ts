@@ -8,6 +8,10 @@ export type IntakeFacts = {
   availability: 'full' | 'part' | null
 }
 type Message = { role: 'applicant' | 'team'; text: string }
+export const roseHillPrompt='Just to check, do you mean Rose Hill as your home town?'
+export function confirmsRoseHill(place:string, prompt:string, answer:string) {
+  return prompt===roseHillPrompt && /^r ?hill[.!]*$/i.test(place.trim()) && /^yes[.!]*$/i.test(answer.trim())
+}
 const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   .replace(/[^a-z0-9]+/g, ' ').trim().replace(/\bw[iy]+\b/g, 'wi')
 
@@ -245,7 +249,7 @@ export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): I
   let pending: Question[] = []
   let lastPrompt=''
   let allowTown = true
-  for (const { role, text } of messages) {
+  for (const [index,{ role, text }] of messages.entries()) {
     if (role === 'team') {
       lastPrompt=text
       pending = questions(text)
@@ -263,7 +267,11 @@ export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): I
       allowTown=false
       continue
     }
-    const confirmation=intakeConfirmation(lastPrompt,text)
+    // Keep a confirmed home for later questions. The abbreviation alone
+    // and a yes to any other prompt supply no locality.
+    const source=messages[index-2]
+    const confirmation:Partial<IntakeFacts>|null=source?.role==='applicant' && confirmsRoseHill(source.text,lastPrompt,text)
+      ? {home:'Rose Hill'} : intakeConfirmation(lastPrompt,text)
     lastPrompt=''
     if (confirmation) {
       if (confirmation.vehicle) facts.vehicle=facts.vehicle==='none' ? null : 'own'

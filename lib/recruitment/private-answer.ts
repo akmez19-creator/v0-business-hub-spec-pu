@@ -2,9 +2,9 @@ import type { Control, RecordRow, Turn } from './store'
 import type { Settings, Slot } from './contract'
 import { applicantFacts } from './conversation'
 import { acceptedWindow, interviewConfirmation, invitation, offeredInterview, windowText, type Lang } from './invitations'
-import { directTopic, intakeQuestions, jobQuestion } from './questions'
+import { directTopic, intakeQuestions, jobQuestion, payAnswer } from './questions'
 import { termsAcknowledgement } from './terms'
-import { isIntakePrompt, type IntakeFacts } from './intake'
+import { confirmsRoseHill, isIntakePrompt, roseHillPrompt, type IntakeFacts } from './intake'
 import { formLicencePrompt } from './licence-answer'
 import { licenceFormFacts } from './licence-form'
 import { staffFormReply } from './staff-form'
@@ -37,6 +37,11 @@ function visitReply(text:string,previous:string,settings:Settings,diary:Slot[]) 
   const current=open.find(slot=>slot.id===old.slot.id)
   const later=open.find(slot=>Date.parse(slot.start)>Date.parse(old.slot.start))
   const offer=(intro:string,slot:Slot)=>intro+'\n\n'+invitation(slot,settings.location,'en')
+  // They may be saying yes to owning a vehicle. Ask for standalone
+  // consent to the same open invitation, never move or book it here.
+  if (current && /^yes[.!]*\s+i own (?:a |my )(?:car|motorcycle|van)(?:[.!]*\s+and (?:a )?goods vehicle too)?[.!]*$/i.test(text.trim()) &&
+      INTAKE_RECEIPTS.some(receipt=>previous===receipt+'\n\n'+invitation(current,settings.location,'en')))
+    return offer('Thanks for confirming your vehicle. No visit is booked yet. To confirm the interview, please reply YES on its own.',current)
   if (/^why no free you already booked me in batch \d{1,2} [a-z]+ \d{4}$/.test(s))
     return 'I’m sorry for the confusion. I can’t verify an earlier booking from this chat. No appointment has been changed.'+
       (current?' The open interview is '+windowText(current,'en')+' (Mauritius time).':'')
@@ -65,8 +70,18 @@ function visitReply(text:string,previous:string,settings:Settings,diary:Slot[]) 
   return null
 }
 
+const specificHours=/^(?:full|part)[ -]?time (?:my free time|i am available) from (?:[01]?\d|2[0-3]):[0-5]\d to (?:[01]?\d|2[0-3]):[0-5]\d(?: and (?:[01]?\d|2[0-3]):[0-5]\d to (?:[01]?\d|2[0-3]):[0-5]\d)?[.! ]*$/i
+const continueAfterHours='Thanks for sharing your availability. The working hours haven’t been confirmed, so I can’t guarantee those shifts. Would you like to continue your rider application?'
+
 function intakeReply(text:string,previous:string,history:Turn[],settings:Settings,diary:Slot[]) {
   const s=words(text), t=history[0]
+  // A town followed by a second locality in parentheses needs a
+  // clarification. Don't choose between them or infer a delivery area.
+  if (/do you have your own vehicle\? which town or village do you live in\?$/i.test(previous) &&
+      /^(?:yes )?my own (?:car|vehicle|motorbike)[.,\s]+(?:i )?live\s+in\s+(?:z|the)\s+(?:south|north|east|west|centre)\s+[\p{L} '-]{2,35}\s*\(-?[\p{L} '-]{2,35}\)[.! ]*$/iu.test(text.trim()) &&
+      !/\b(?:no|not|dont|don t|without|instead|wrong|correction|interview|cancel|sales?|parcels?|ordered|orders?|pay|rate|hours?|salary)\b/.test(s) &&
+      !/\b(?:interview|appointment|entretien|reply yes|booked|confirmed for)\b/i.test(previous))
+    return 'Thanks for confirming your vehicle. I see two place names. Which town or village should I use as your home?'
   if (text.length>320 || !/^[\p{Script=Latin}\d\s.!,'’:\-]+$/u.test(text) ||
       /\b(?:interview|appointment|entretien|reply yes|booked|confirmed for)\b/i.test(previous)) return null
   const known=t.reviewProof==='direct' || t.reviewProof==='registered'
@@ -79,6 +94,17 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
     const slot=available(diary,settings)[0]
     if (!slot || !known || history.some(x=>x.acknowledged || /interview|entretien/i.test(x.reply??''))) return null
     return 'Thanks for completing the rider application.'+'\n\n'+invitation(slot,settings.location,lang)
+  }
+  // A yes here can confirm only the home or the wish to continue. Reuse
+  // earlier facts exclusively when the full original exchange was verified.
+  if (previous===continueAfterHours || previous===roseHillPrompt) {
+    const source=history[1]
+    if (!known || source?.status!=='sent' || source.reply!==previous || source.team ||
+        history.some(x=>x.reason || x.acknowledged || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??''))) return null
+    if (previous===continueAfterHours) {
+      if (!specificHours.test(source.body.trim()) || !/^(?:sure|yes)[.!]*$/i.test(text.trim())) return null
+    } else if (!confirmsRoseHill(source.body,previous,text) || applicantFacts(history).home!=='Rose Hill') return null
+    return nextQuestion({})
   }
   if (previous===formLicencePrompt && interest.test(s)) {
     const i=history.findIndex(x=>x.status==='sent' || x.team)
@@ -99,7 +125,7 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
   if (/which town or village do you live in\?$/i.test(previous) && /^(?:the )?same (?:town|village|place)$/.test(s))
     return 'Could you type the name of your home town or village so I can record it correctly?'
   if (/which town or village do you live in\?$/i.test(previous) && /^r ?hill$/.test(s))
-    return 'Just to check, do you mean Rose Hill as your home town?'
+    return roseHillPrompt
   if (/do you have your own vehicle\? which town or village do you live in\?$/i.test(previous) &&
       /^yes i (?:do )?(?:hv|have)(?: my own (?:vehicle|car|motorbike))? (?:i )?am from rose ?hill$/.test(s))
     return 'Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?'
@@ -120,8 +146,8 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
   if (/do you have a valid driving licence\?$/i.test(previous) && previous.split('?').length===2 && interest.test(s))
     return nextQuestion({licence:'valid'})
   if (/full-time or part-time work\?$/i.test(previous) &&
-      /^(?:full|part)[ -]?time (?:my free time|i am available) from (?:[01]?\d|2[0-3]):[0-5]\d to (?:[01]?\d|2[0-3]):[0-5]\d(?: and (?:[01]?\d|2[0-3]):[0-5]\d to (?:[01]?\d|2[0-3]):[0-5]\d)?[.! ]*$/i.test(text.trim()))
-    return 'Thanks for sharing your availability. The working hours haven’t been confirmed, so I can’t guarantee those shifts. Would you like to continue your rider application?'
+      specificHours.test(text.trim()))
+    return continueAfterHours
   if (/do you have your own vehicle\?$/i.test(previous) &&
       /^my name is [a-z ]{2,60} i reside at [a-z ]{2,50} i own a private car and i hold a valid driving licen[cs]e for (?:private )?car if i am not mistaken in your advertisement you are looking for owners of private car or motorcycle$/.test(s))
     return 'Yes, we’re recruiting riders with their own vehicle. Thanks for confirming your car and licence. Are you looking for full-time or part-time work?'
@@ -189,6 +215,7 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     if (reply && !window && INTAKE_RECEIPTS.some(r=>reply.startsWith(r))) return null
     return result(reply)
   }
+  if (!booked && previous===roseHillPrompt) return result(intakeReply(text,previous,history,settings,diary))
   if (!previous || /\b(?:orders?|products?|complaint|refund|purchase|withdrawn|stop|cancelled)\b/i.test(previous) ||
       (!topic.test(previous) && !isIntakePrompt(previous) && !isWorkRegionAcknowledgement(previous) &&
       !previous.endsWith('What day and time would be better for you?'))) return null
@@ -223,6 +250,28 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
   // exact open offer must go through the existing reservation transaction.
   if (acceptedWindow(text,previous,diary,settings.location) ||
       (count===2 && /^ok$/i.test(pending[0].trim()) && acceptedWindow(pending[1],previous,diary,settings.location))) return null
+  // A question naming both work patterns isn't a choice between them.
+  if (settings.faq && /are you looking for full-time or part-time work\?$/i.test(previous) &&
+      !history.some(x=>x.acknowledged || x.team || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??'')) &&
+      text.length<=160 && /^[a-z .,?!\r\n]+$/i.test(text)) {
+    const request=words(text).replace(/ (?:please|pls|plz)$/,'')
+    if (/^(?:what are the )?(?:working )?hours for (?:full time and part time|part time and full time)$/.test(request))
+      return result('I don’t have confirmed working hours for full-time or part-time riders yet. Which days and times would suit you?')
+    if (/^(?:yes i have everything )?(?:how much is|what is) the (?:salary|pay|rate) for (?:full time and part time|part time and full time)$/.test(request)) {
+      const rate=payAnswer(settings.rate,'own','en')
+      if (rate) return result(rate+' I don’t have a confirmed salary or separate rates for full-time and part-time work. Which would you prefer?')
+    }
+  }
+  // An applicant can supply their vehicle or licence immediately after
+  // asking about pay. Only strip whole, standalone positive statements
+  // and only for this one FAQ. The answer never records a new fact.
+  if (pending.length>=2 && pending.length<=3 && (t.reviewProof==='registered' || t.reviewProof==='direct') &&
+      !history.some(x=>x.acknowledged || x.team || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??'')) &&
+      !pending.some(x=>x.length>110 || !/^[a-z .!?]+$/i.test(x))) {
+    const question=pending.filter(x=>!/^(?:i (?:have|own) (?:my own|a) (?:car|vehicle|van|motorcycle)|i have a valid driving licen[cs]e)[.!]*$/i.test(x.trim()))
+    if (question.length===1 && /^(?:what (?:is|are) the )?(?:salary|pay|rate) and (?:the )?(?:working )?hours$/.test(words(question[0])))
+      return result(privateFaq(question[0],previous,settings,diary))
+  }
   const faq=privateFaq(text,previous,settings,diary)
   if (faq) {
     if (/^(?:yes+ )?what (?:kind|type) of deliver/.test(words(text)) && /own vehicle\?$/.test(previous))

@@ -112,3 +112,22 @@ it.each([{unsafeHistory:true},{restricted:true},{acknowledged:true},{team:{form:
   Object.assign(h[0],change)
   expect(act(h)).toBeNull()
 })
+
+it('answers short hours questions paired with a registered greeting after rechecking both native messages',()=>{
+  const h=(body:string):Turn[]=>[
+    {...applicant(150,body),reviewProof:'registered',reason:CHECKED},
+    applicant(161,'Hello! Can I get more info on this?'),
+  ]
+  const turns=h('Hours working plz?')
+  const draft=contextualAction(a,turns,c,[])
+  expect(draft?.kind).toBe('answer')
+  expect(draft && 'draft' in draft && draft.draft).toContain('don’t have confirmed working hours')
+  expect(contextualAction(a,[{...turns[0],reason:FOLLOWUP},turns[1]],c,[],true)?.kind).toBe('answer')
+  for(const proof of ['direct','failed',undefined] as const) {
+    expect(contextualAction(a,[{...turns[0],reviewProof:proof},turns[1]],c,[])).toBeNull()
+  }
+  expect(contextualAction(a,turns,{...c,settings:{...c.settings,faq:false}},[])).toBeNull()
+  for (const body of ['Hours working plz? My order','I want to stop','My delivery?','Hours working plz? YES']) {
+    expect(contextualAction(a,h(body),c,[])?.kind).not.toBe('answer')
+  }
+})

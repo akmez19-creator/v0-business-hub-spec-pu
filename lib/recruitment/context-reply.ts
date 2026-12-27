@@ -109,6 +109,12 @@ export function contextualAction(a:RecordRow,turns:Turn[],c:Control,diary:Slot[]
   // A registered ad's single standard greeting already has a deterministic
   // first response with its own live source check.
   if (history.length===1 && recruitmentGreetingLanguage(t.body)) return null
+  // Answer the question, not the generic ad greeting. Require both
+  // original messages, an exact registered source and no prior exchange.
+  if (intake && c.settings.faq && !previous && history.length===2 && pending.length===2 &&
+      t.reviewProof==='registered' && recruitmentGreetingLanguage(pending[0].body)==='en' &&
+      /^(?:working hours|hours working|what are the working hours)(?: please| pls| plz)?[?.!]*$/i.test(t.body.trim()))
+    return {kind:'answer' as const,history,draft:'I don’t have confirmed working hours for riders yet. Are you looking for full-time or part-time work?'}
   if (previous?.reply && !previous.team) {
     const answer=t.body.trim()
     if (intake && pending.length===1 && a.stage==='new' && !a.slot_id &&

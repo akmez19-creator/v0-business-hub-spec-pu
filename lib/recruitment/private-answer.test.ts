@@ -218,3 +218,95 @@ it('clarifies home rather than guessing from a region or relative location',()=>
     expect(answer(exchange(home,value))).toMatch(/town or village/)
   expect(answer(exchange(offer,'Same town'))).toBeUndefined()
 })
+
+const hoursAnswer='Part time my free time from 08:00 to 12:00'
+const hoursPrompt='Thanks for sharing your availability. The working hours haven’t been confirmed, so I can’t guarantee those shifts. Would you like to continue your rider application?'
+const townCheck='Just to check, do you mean Rose Hill as your home town?'
+const sent=(age:number,body:string,reply:string)=>turn(body,age,{status:'sent',reply,claimed:ago(age-5),sent_at:ago(age-10),outbound_id:'sent-'+age})
+const followup=(body:string,previous:string,text:string)=>[
+  turn(text,160,{privateProof:'text',reviewProof:'direct',reason:CHECKED}),sent(240,body,previous),
+]
+it('offers the next open visit only after the hours follow-up and a verified complete intake',()=>{
+  const history=[...followup(hoursAnswer,hoursPrompt,'Sure'),
+    sent(320,'Yes valid driving licence.... What are you proposing?? For full time or part time',
+      'I don’t have confirmed working hours for full-time or part-time riders yet. Are you looking for full-time or part-time work?'),
+    sent(450,'Yes car Curepipe',licenceAndWork),sent(580,'I want to apply as a rider',home)]
+  const slots=[{...slot,paused:true},later]
+  const draft=answer(history,applicant,slots)
+  expect(offeredInterview(draft!,slots,settings.location)?.slot.id).toBe(later.id)
+  expect(draft).not.toMatch(/interview is confirmed|booked|Curepipe|08:00|guarantee/i)
+  expect(answer(history,applicant,[])).toBeUndefined()
+  expect(answer(history,booked)).toBeUndefined()
+  expect(answer(history.slice(0,2))).toContain('own vehicle?')
+  history[0].reason=PRIVATE_REVIEW
+  expect(privateAnswer(applicant,history,control,slots,true)?.draft).toBe(draft)
+  history[2].reply=offer
+  expect(privateAnswer(applicant,history,control,slots,true)).toBeNull()
+})
+it('keeps the confirmed home and asks only for the missing vehicle after RHill',()=>{
+  const history=[...followup('RHill',townCheck,'Yes'),
+    sent(320,'Have a valid driving license. Full time','Thanks for the details. Which town or village do you live in?')]
+  expect(answer(history)).toBe('Thanks for confirming. Do you have your own vehicle?')
+  history[0].reason=PRIVATE_REVIEW
+  expect(privateAnswer(applicant,history,control,diary,true)?.draft).toBe('Thanks for confirming. Do you have your own vehicle?')
+  history.push(sent(400,'I live in Curepipe',licenceAndWork))
+  expect(privateAnswer(applicant,history,control,diary,true)).toBeNull()
+})
+it.each([[hoursAnswer,hoursPrompt,'Sure'],['R Hill',townCheck,'Yes']])('ties a short continuation to one verified question · %#',(body,question,yes)=>{
+  const valid=()=>followup(body,question,yes)
+  for(const text of [yes+'?',yes+' if possible','No','Ok',yes+' but not available',yes+'\nI want two','Stop'])
+    expect(answer(followup(body,question,text))).toBeUndefined()
+  expect(answer(followup('Something else',question,yes))).toBeUndefined()
+  expect(answer(followup(body,'Could you come on Monday? '+question,yes))).toBeUndefined()
+  for (const patch of [{reviewProof:undefined},{privateProof:undefined},{reviewProof:'failed'},{acknowledged:true}]) {
+    const history=valid()
+    Object.assign(history[0],patch)
+    expect(answer(history)).toBeUndefined()
+  }
+  const extra=valid()
+  extra.splice(1,0,turn('Sure',180))
+  expect(answer(extra)).toBeUndefined()
+})
+
+it('clarifies a paired location and keeps two place names out of the reply',()=>{
+  const text='Yes my own car. \nLive  in the south \nExample (-Other town)'
+  expect(answer(exchange(home,text))).toContain('Which town or village should I use')
+  expect(answer(exchange(home,text))).not.toMatch(/Example|Other town|Reply YES/)
+  for (const other of ['My car is for sale','Yes my own car. \nLive  in the south \nExample (-Other town) but not interested',text+'?',text+' cancel']) {
+    expect(answer(exchange(home,other))).toBeUndefined()
+  }
+})
+it('answers a verified pay question split from application facts, without using facts to book',()=>{
+  const split=(...parts:string[])=>{
+    const turns=exchange(home,'Salary and working hours?',...parts)
+    turns[0].reviewProof='registered'
+    return turns
+  }
+  const h=split('I have my own car','I have a valid driving licence')
+  expect(answer(h)).toMatch(/Rs 95.*don’t have confirmed working hours/)
+  expect(answer(h)).not.toContain('Reply YES')
+  h[0].reviewProof=undefined
+  expect(answer(h)).toBeUndefined()
+  for (const body of ['Yes','Stop','Need 2','My order','I have a car?','What time is the interview?','I have a car, but no licence']) {
+    expect(answer(split('I have my own car',body))).toBeUndefined()
+  }
+})
+it('keeps vehicle details after an invitation separate from consent and checks the same live slot again',()=>{
+  const h=exchange(offer,'Yes','I own a car','And goods vehicle too')
+  const text=answer(h)
+  expect(text).toContain('No visit is booked yet')
+  expect(offeredInterview(text!,diary,settings.location)?.slot.id).toBe(slot.id)
+  expect(answer(h,applicant,[{...slot,paused:true},later])).toBeUndefined()
+  expect(answer(exchange(offer,'Yes','I own a car','I cannot come'))).toBeUndefined()
+  expect(answer(exchange(offer,'Yes'))).toBeUndefined()
+})
+it('answers both-work-pattern questions without choosing a preference or assuming a licence',()=>{
+  const prior='Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?'
+  const pay=exchange(prior,'Yes I have everything','How much is the salary for part time','And full time')
+  expect(answer(pay)).toMatch(/Rs 95.*don’t have a confirmed salary.*prefer/)
+  expect(answer(pay,applicant,diary,{...control,settings:{...settings,faq:false}})).toBeUndefined()
+  expect(answer(exchange(prior,'Hours for full time and part time please'))).toMatch(/don’t have confirmed working hours/)
+  for(const suffix of ['My order','I want two','Yes','Stop','Book me']) {
+    expect(answer(exchange(prior,'Hours for full time and part time please',suffix))).toBeUndefined()
+  }
+})
