@@ -335,3 +335,45 @@ describe('Recruitment and the Lead Desk', () => {
     expect(stopSalesAssist(manual)).toBe(manual)
   })
 })
+
+describe('Hiring ad checks in Lead Desk', () => {
+  const received = {...wa, recruitment:false, recruitmentAnswered:false, lastSnippet:'What are the shifts?'}
+  const check = {...received, jobAdReview:true}
+  const job = {...received, waId:'23050000001', jobAdFollowup:true, lastSnippet:'When is the interview?'}
+  const order = {...received, waId:'23050000002', lastSnippet:'Please change my delivery date'}
+  it('shows all three counts without putting the two job chats into customer replies', () => {
+    const fallback={'/api/inbox/whatsapp':{contacts:[check,job,order]}}
+    const html=renderToStaticMarkup(createElement(SWRConfig,{value:{fallback}}, createElement(LeadsChannel)))
+    const labels=html.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')
+    expect(labels).toContain('Customer replies · 24h 1')
+    expect(labels).toContain('Recruitment 1 waiting')
+    expect(labels).toContain('Job ad checks 1')
+    expect(labels).toContain(order.lastSnippet)
+    expect(labels).not.toContain(check.lastSnippet)
+    expect(labels).not.toContain(job.lastSnippet)
+  })
+  it('makes each private thread reachable once in its queue and keeps All and search',()=>{
+    const rows=[order,job,check].map(fromWhatsApp)
+    for (const [i,q] of (['needs-reply-24h','recruitment','job-review'] as QueueView[]).entries()) {
+      expect(newestConversations(rows,q,now)).toEqual([rows[i]])
+      for (const [j,r] of rows.entries()) expect(visibleSelection(r,null,undefined,q)).toBe(i===j?r:null)
+      expect(visibleSelection(rows[i],null,rows,'needs-reply-24h')).toBe(rows[i])
+    }
+    expect(newestConversations(rows,'all',now)).toHaveLength(3)
+    expect(filterThreads(rows,{channel:'all',ad:'all',query:'shifts',unreadOnly:false})).toEqual([rows[2]])
+    expect(rows[2].recruitment).toBeUndefined()
+    expect(rows[1].recruitment).toBeUndefined()
+  })
+  it('keeps orders, mixed issues, conflicting hints and product matches with customers',()=>{
+    for (const c of [{...check,productId:'active'},{...check,orderOnFileAt:iso(3)},
+      {...check,jobAdFollowup:true},{...check,recruitment:true,recruitmentCustomerReview:true}]) {
+      const r=fromWhatsApp(c)
+      expect(newestConversations([r],'needs-reply-24h',now)).toEqual([r])
+      expect(newestConversations([r],'job-review',now)).toEqual([])
+      expect(newestConversations([r],'recruitment',now)).toEqual([])
+    }
+    const answered=fromWhatsApp({...check,lastFromCustomer:false})
+    expect(newestConversations([answered],'job-review',now)).toEqual([])
+    expect(newestConversations([{...fromWhatsApp(check),done:{at:iso(0)}}],'job-review',now)).toEqual([])
+  })
+})

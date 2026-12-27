@@ -68,7 +68,7 @@ import { containsExchangeTemplate, isOrderConfirmationMessage, moveConfirmedDay 
 import { applyAssistResult, completeSend, editOrderField, newLeadSession, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, stopSalesAssist, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
 import { STAFF_CONVERSATION_EVENT, staffConversationIdentity, staffConversationThread } from './staff-conversation'
 import type { CommentItem } from './comments-channel'
-import { clientSilentWithin, groupCustomerReplies, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, jobCommentWaiting, manualCustomerReview, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, visibleSelection, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
+import { clientSilentWithin, groupCustomerReplies, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, jobAdList, jobReviewWaiting, jobCommentWaiting, manualCustomerReview, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, visibleSelection, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
 import { whatsappDraftBlock, whatsappDraftNotice, type DraftContextStatus } from './draft-readiness-client'
 import { isReadableAttachmentType } from '@/lib/inbox/attachment-kinds'
 import type { DeliveryConversation } from '@/lib/inbox/delivery-conversation'
@@ -94,6 +94,7 @@ const QUEUE_VIEWS: { value: QueueView; label: string }[] = [
   { value: 'all', label: 'All conversations' },
   { value: 'recruitment', label: 'Recruitment · private chats waiting · any age' },
   { value: 'job-comments', label: 'Job comments · any age' },
+  { value: 'job-review', label: 'Job ad checks · private messages' },
   { value: 'needs-action', label: 'All waiting · any age' },
   { value: 'client-silent', label: 'No reply from client · any age' },
   { value: 'closed', label: 'Closed · confirmed, not interested, ok/thanks' },
@@ -176,9 +177,10 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const [directKey, setDirectKey] = useState<string | null>(null)
   const jobView = queueView === 'job-comments'
   const recruitmentView = queueView === 'recruitment'
-  const pageOnly = jobView || recruitmentView
+  const jobCheckView = queueView === 'job-review'
+  const pageOnly = jobView || recruitmentView || jobCheckView
   const switchQueue = (view: QueueView, keepQuery = false) => {
-    if (!keepQuery && jobView !== (view === 'job-comments')) setQuery('')
+    if (!keepQuery && (jobView !== (view === 'job-comments') || jobCheckView !== (view === 'job-review'))) setQuery('')
     setShowAiAnswering(false)
     setDirectKey(null)
     setQueueView(view)
@@ -448,11 +450,12 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
         setDirectKey(isClientThread(thread) ? null : thread.key)
         if (isJobComment(thread)) setQueueView('job-comments')
         else if (privateRecruitmentWaiting(thread)) setQueueView('recruitment')
+        else if (jobReviewWaiting(thread)) setQueueView('job-review')
         selectedSnapshot.current = thread
         setSelectedKey(thread.key)
         setMobilePane('conversation')
       } else {
-        toast({ title: 'Conversation not in the loaded list', description: 'Only the newest 300 threads are loaded. Search the customer by name or number to open it.' })
+        toast({ title: 'Conversation not in the loaded list', description: 'The list includes recent chats and a selection of older conversations. Check the original channel for older messages.' })
       }
       window.history.replaceState(null, '', '/dashboard/inbox')
       return
@@ -516,6 +519,10 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // Match the whole Page count even when sales filters would hide a job
   // enquiry. Keep those filters intact for the return to the customer queue.
   const applicants = useMemo(() => pageScoped.filter(privateRecruitmentWaiting), [pageScoped])
+  const jobChecks = useMemo(() => pageScoped.filter(jobReviewWaiting), [pageScoped])
+  const matchingJobChecks = useMemo(() => filterThreads(jobChecks, {
+    channel: 'all', ad: 'all', query, unreadOnly: false,
+  }), [jobChecks, query])
   const matchingJobComments = useMemo(() => filterThreads(jobComments, {
     channel: 'comment', ad: 'all', query, unreadOnly: false, jobComments: true,
   }), [jobComments, query])
@@ -551,6 +558,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       }
       if (queueView === 'recruitment') return newestConversations(matchingApplicants, queueView)
       if (queueView === 'job-comments') return newestConversations(matchingJobComments, queueView)
+      if (queueView === 'job-review') return newestConversations(matchingJobChecks, queueView)
       const ordered = newestConversations(
         filterThreads(pageScoped, {
           channel: channel,
@@ -568,7 +576,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       if (!aiLive || queueView !== 'needs-reply-24h') return ordered
       return ordered.filter((row) => aiAnswers(row) === showAiAnswering)
     },
-    [deliveryFocus, all, matchingJobComments, matchingApplicants, pageScoped, channel, query, product, campaign, liveOnly, queueView, aiLive, aiAnswers, showAiAnswering],
+    [deliveryFocus, all, matchingJobComments, matchingJobChecks, matchingApplicants, pageScoped, channel, query, product, campaign, liveOnly, queueView, aiLive, aiAnswers, showAiAnswering],
   )
 
   const { rows, contextCount } = useMemo(() => groupCustomerReplies(
@@ -694,7 +702,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // Drafting only waits for states that clear on their own. Content the AI
   // cannot read no longer pauses it: the agent could never fix that by looking,
   // so the draft is written and the gap is reported instead.
-  const aiBlockedReason = selected?.jobAdComment
+  const aiBlockedReason = selected && jobAdList(selected)
+    ? 'This chat followed a hiring ad. Check the latest messages before replying.'
+    : selected?.jobAdComment
     ? 'Job comment · Reply manually. This message goes to their private inbox.'
     : selected && manualCustomerReview(selected)
     ? 'This applicant also needs customer support. Check their messages and reply manually.'
@@ -807,7 +817,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   useEffect(() => { sessionsRef.current = sessions }, [sessions])
   const recruitmentKeys = useRef(new Set<string>())
   useEffect(() => {
-    const keys = new Set(all.filter(row => !isClientThread(row)).map(row => row.key))
+    const keys = new Set(all.filter(row => !isClientThread(row) || jobAdList(row)).map(row => row.key))
     recruitmentKeys.current = keys
     if (!keys.size) return
     for (const key of keys) {
@@ -1192,6 +1202,19 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             ) : null}
           </div>
 
+          {!deliveryFocus && (jobChecks.length > 0 || jobCheckView) && (
+            <button type="button" onClick={() => switchQueue('job-review', Boolean(query.trim()))}
+              aria-pressed={jobCheckView}
+              className={'flex w-full min-w-0 items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold ' +
+                (jobCheckView ? QUEUE_CHIP_ON : QUEUE_CHIP_IDLE)}>
+              <span className="flex min-w-0 items-center gap-1.5"><Info className="h-3.5 w-3.5" aria-hidden="true" />
+                Job ad checks</span>
+              <span className={QUEUE_COUNT}>{query.trim() ? matchingJobChecks.length + ' of ' : ''}{jobChecks.length}</span>
+            </button>
+          )}
+          {!deliveryFocus && jobCheckView && <p className="text-xs leading-relaxed text-muted-foreground">
+            These WhatsApp messages followed a verified hiring ad. Their intent is unclear. Check the conversation before replying.
+          </p>}
           {!deliveryFocus && !pageOnly && viewer?.canReviewMessenger ? (
             <MessengerReview active={active} onOpen={row => {
               // Never add a recovered conversation to the automatic draft/send
@@ -1242,9 +1265,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             <Input
               value={query}
               onChange={(e) => { setDirectKey(null); setDeliveryFocus(null); setQuery(e.target.value) }}
-              placeholder={jobView ? 'Search job comments...' : recruitmentView ? 'Search applicants or messages...' : 'Search name, message, product...'}
+              placeholder={jobCheckView ? 'Search job ad checks...' : jobView ? 'Search job comments...' : recruitmentView ? 'Search applicants or messages...' : 'Search name, message, product...'}
               className="h-10 pl-9 lg:h-9"
-              aria-label={jobView ? 'Search job comments' : recruitmentView ? 'Search recruitment chats' : 'Search leads'}
+              aria-label={jobCheckView ? 'Search job ad checks' : jobView ? 'Search job comments' : recruitmentView ? 'Search recruitment chats' : 'Search leads'}
             />
           </div>
 
@@ -1402,7 +1425,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             <p className="p-6 text-sm text-muted-foreground">Loading leads...</p>
           ) : deliveryFocus && rows.length === 0 ? null : rows.length === 0 ? (
             <p className="p-6 text-sm leading-relaxed text-muted-foreground text-pretty">
-              {jobView ? cError ? 'Job comments could not load. Refresh to retry.' : query.trim() ? 'No loaded job comments match this search.' : 'No job comments on the selected Pages.'
+              {jobCheckView ? wError ? 'WhatsApp could not load. Refresh to retry.'
+                : query.trim() ? 'No job ad checks match this search.' : 'No job ad checks are waiting in the loaded chats.'
+                : jobView ? cError ? 'Job comments could not load. Refresh to retry.' : query.trim() ? 'No loaded job comments match this search.' : 'No job comments on the selected Pages.'
                 : recruitmentView ? mError || wError ? 'Some recruitment chats could not load. Refresh to retry.'
                   : query.trim() ? 'No waiting recruitment chats match this search.' : 'No private recruitment chats are waiting in the loaded conversations.'
                 : errors.length ? 'Some conversations could not load. Refresh to retry.'
@@ -1424,7 +1449,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
               {rows.map((r, index) => {
                 const Icon = CHANNEL_ICON[r.channel]
                 const active = r.key === selectedKey
-                const jobLabel = isClientThread(r) ? null : manualCustomerReview(r) ? 'Customer support' : leadWaiting(r) ? 'Recruitment · waiting'
+                const jobLabel = jobAdList(r) === 'job-review' ? 'Check job ad' : jobAdList(r) === 'recruitment' ? 'Recruitment · waiting'
+                  : isClientThread(r) ? null : manualCustomerReview(r) ? 'Customer support' : leadWaiting(r) ? 'Recruitment · waiting'
                   : r.commentHidden ? 'Recruitment · hidden' : r.mark ? 'Recruitment · marked' : 'Recruitment · answered'
                 return (
                   <li key={r.key}>

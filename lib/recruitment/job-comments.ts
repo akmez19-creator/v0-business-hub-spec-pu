@@ -9,6 +9,18 @@ import { classifyRecruitment, isRecruitmentAdName, isRecruitmentApplyPrompt, rec
 type Comment = Pick<CommentItem, 'pageId' | 'adId' | 'adName' | 'postId' | 'productId' | 'message' | 'replies' | 'fromPage' | 'createdTime' | 'repliedAt'>
 const pages = new Set<string>(Object.values(AUTOPILOT_BUSINESSES).map(b => b.pageId))
 
+// These short comments rely on the registered ad or post for context.
+// Keep typos local to complete phrases so an unrelated public comment
+// cannot become a job lead just because it contains a vehicle name.
+function registeredJobReply(s:string) {
+  if (/^bonjou ?r j ?ai ma (?:moto|noto)$/.test(s)) return true
+  const reply=s.replace(/^(?:hi|hello)(?: there)? /,'').replace(/ (?:please|pls|plz|thanks|thks|thank you)$/,'')
+  if (/^(?:please |kindly )?inbox (?:me )?(?:your|the) (?:work )?conditions$/.test(reply)) return true
+  const interest=reply.replace(/^(?:i am|i m|im|am) /,'')
+  return /^interested (?:more )?(?:details?|info(?:rmation)?)$/.test(interest) ||
+    /^(?:interested|interesting) i have my (?:own )?(?:car|motorcycle|motorbike|scooter|van|vehicle|bike)$/.test(interest)
+}
+
 // An ad identifies the subject of a short "Details please". It is never
 // sufficient evidence that every person under that post wants a job.
 function clearJobText(text: string, registered: boolean) {
@@ -21,6 +33,7 @@ function clearJobText(text: string, registered: boolean) {
   if (intent === 'mixed') return false
   if (intent === 'job' || recruitmentGreetingLanguage(text)) return true
   if (classifyRecruitment({ text, jobAd: true, recentJob: false }) !== 'job') return false
+  if (registered && /^[\p{Script=Latin}\p{M}\s.,!?'’]+$/u.test(text) && registeredJobReply(s)) return true
   const short = s.replace(/^(?:hi|hello|salut|bonjour|bonsoir|bonzour|bonzur|bnjr) (?:made by moris )?/, '')
     .replace(/^(?:please |kindly )/, '').replace(/ (?:pl[sz]|please|svp|merci|s il vous plait)$/, '')
   if (/^(?:(?:can|could|may) i (?:get|have) |(?:give|send) me |puis je avoir )?(?:some |more |plus de )?(?:details?|info(?:rmation)?s?|renseignements?)$/.test(short)) return true
