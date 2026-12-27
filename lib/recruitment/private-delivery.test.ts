@@ -210,3 +210,17 @@ it.each([['Ok','finished'],['Ok thanks','finished'],['Ok, what about pay?','revi
     expect(mocks.send).not.toHaveBeenCalled()
     await unchanged()
   })
+
+it.each([
+  ['RHill','Just to check, do you mean Rose Hill as your home town?','Yes'],
+  ['Part time my free time from 08:00 to 12:00','Thanks for sharing your availability. The working hours haven’t been confirmed, so I can’t guarantee those shifts. Would you like to continue your rider application?','Sure'],
+])('continues our own verified question exactly once without booking · %#',async (original,question,text)=>{
+  await setup(question,text)
+  await pg.query("update whatsapp_messages set body=$1,raw=jsonb_set(raw,'{text,body}',to_jsonb($1::text)) where id='request'",[original])
+  await pg.query("update recruitment.turns set body=$1 where inbound_id='request'",[original])
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,'Thanks for confirming. Do you have your own vehicle?')
+  expect(await sweep()).toEqual([])
+  await unchanged()
+})

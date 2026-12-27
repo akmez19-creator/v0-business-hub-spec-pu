@@ -9,7 +9,7 @@ import { withWorkRegionPrompt } from './work-regions'
 
 // Display only. A quiet chat must never change the application, resolve a
 // turn, grant interview consent or prevent a later reply to the same offer.
-const thankYou = (text:string) => isRecruitmentThanks(text) || /^(?:thnks|thanks a lot|ok alr|dacor|daccord)[.!]*$/iu.test(text)
+const thankYou = (text:string) => isRecruitmentThanks(text) || /^(?:thnks|thanks a lot|noted,? (?:thanks|thank you)|ok alr|dacor|daccord)[.!]*$/iu.test(text)
 const attendance = /^(?:i(?:['’]ll| will) be there|je serai l[àa]|mo pou vini)[.! ]*(?:🙏[🏻-🏿]?\uFE0F?)?$/iu
 const later = /^(?:i(?:['’]ll| will) |will )let you know[.!]*$/iu
 
