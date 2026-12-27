@@ -13,9 +13,9 @@ const copied=LEGACY_STAFF_FORM.replace(/ - (Full name|Age|Residential area|Conta
 const bullets='- Applicant\n-40\n-town\n-50000000\nprivate car only\n-yes\n- toyota vitz\n-non\n-employer\n-part-time only\n-now'
 it.each([[list],[[list.join('\n')]],[[copied]],[[bullets]]])('acknowledges a verified form without reproducing any fields or terms',bodies=>{
   const reply=routineReply({...input,bodies})!
-  expect(reply).toContain('team will review')
+  expect(reply).toMatch(/application details.*\?$/)
   expect(reply).not.toMatch(/Example|5000|Curepipe|Toyota|time|interview|75|salary/i)
-  expect(reviewAfterReply(reply)).toContain('No interview booked')
+  expect(reviewAfterReply(reply)).toBeNull()
 })
 it('keeps staff and collection controls and requires the verified questionnaire for split or quoted replies',()=>{
   const sample={...input,bodies:list}

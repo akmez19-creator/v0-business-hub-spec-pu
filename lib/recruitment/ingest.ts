@@ -6,7 +6,7 @@ import { acceptedWindow } from './invitations'
 import { verifiedAdTextSql } from './ad-text'
 import { pendingReplies } from './pending'
 import { isStaffForm } from './staff-form'
-import { isIntakePrompt } from './intake'
+import { intakeFacts, isIntakePrompt } from './intake'
 import type { Slot } from './contract'
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
 
@@ -54,6 +54,25 @@ select i.*,exists(select from recruitment.turns t where t.channel=i.channel
 from incoming i where not exists(select from recruitment.turns t where t.channel=i.channel and t.inbound_id=i.id)
 order by i.created_at,i.id`
 
+// Only allow two complementary, short answers to the same paired intake
+// prompt. An invitation, a correction or a new question cannot use this path.
+function splitIntake(prompt:string, first:string, second:string) {
+  if (!isIntakePrompt(prompt) || prompt.split('?').length!==3 ||
+      [first,second].some(s=>!s || s.length>80 || !/^[\p{L} '-]+[.!]?$/u.test(s) ||
+        classifyRecruitment({text:s,recentJob:true})!=='job')) return false
+  const parts=[first,second].map(s=>s.toLowerCase().replace(/[.!]$/,'').trim())
+  const facts=intakeFacts([{role:'team',text:prompt},{role:'applicant',text:first},{role:'applicant',text:second}])
+  if (/driving licen[cs]e\?/i.test(prompt) && /full-time or part-time work\?/i.test(prompt)) {
+    return facts.licence==='valid' && !!facts.availability &&
+      parts.some(s=>/^(?:yes )?(?:i (?:do )?have(?: a (?:valid )?(?:driving )?licen[cs]e)?|valid (?:driving )?licen[cs]e)$/.test(s)) &&
+      parts.some(s=>/^(?:part|full)[ -]?time$/.test(s))
+  }
+  return /own vehicle\?/i.test(prompt) && /which town or village do you live in\?/i.test(prompt) &&
+    facts.vehicle==='own' && !!facts.home &&
+    parts.some(s=>/^(?:yes )?(?:i (?:have|own) (?:a |my )?)?(?:own )?(?:car|van|vehicle|bike|motorcycle|scooter)$/.test(s)) &&
+    parts.some(s=>s.replace(/^(?:i live (?:at|in)|i am from) /,'')===facts.home!.toLowerCase())
+}
+
 // A WhatsApp swipe-reply can answer the last intake question or explicitly
 // accept the invitation immediately preceding it on this exact thread.
 // Compare the entire webhook content so forwarded, attachment and referral
@@ -63,6 +82,7 @@ select 1 from public.whatsapp_messages m
 join public.whatsapp_conversations c using(phone_number_id,wa_id)
 join public.whatsapp_messages sent on sent.phone_number_id=m.phone_number_id and sent.wa_id=m.wa_id
 join recruitment.turns t on t.channel='whatsapp' and t.outbound_id=sent.id and t.applicant_id=$6
+left join public.whatsapp_messages n on n.phone_number_id=m.phone_number_id and n.wa_id=m.wa_id and n.id=$7
 where m.phone_number_id=$1 and m.wa_id=$2 and m.id=$3 and m.direction='in' and m.type='text'
   and sent.id=$4 and sent.direction='out' and sent.type='text' and sent.status in ('sent','delivered','read')
   and sent.created_at<m.created_at and sent.body=$5 and t.reply=sent.body and t.status='sent'
@@ -73,8 +93,16 @@ where m.phone_number_id=$1 and m.wa_id=$2 and m.id=$3 and m.direction='in' and m
   and (m.raw-'_inbox'-'from_user_id')=jsonb_build_object('type','text','id',m.id,'from',m.wa_id,
     'timestamp',extract(epoch from m.created_at)::bigint::text,'text',jsonb_build_object('body',m.body),
     'context',jsonb_build_object('from',regexp_replace(c.display_phone,'[^0-9]','','g'),'id',sent.id))
+  and ($7::text is null or (m.body=$10 and m.created_at=$11::timestamptz and m.ad_headline is null
+    and n.id is not null and n.direction='in' and n.created_at>m.created_at
+    and n.created_at<=m.created_at+interval '60 seconds' and n.created_at=$9::timestamptz
+    and n.type='text' and n.body=$8 and n.media_id is null and n.ad_id is null and n.ad_headline is null
+    and n.raw#>>'{_inbox,contentSource}'='webhook'
+    and (not (n.raw ? 'from_user_id') or jsonb_typeof(n.raw->'from_user_id')='string')
+    and (n.raw-'_inbox'-'from_user_id')=jsonb_build_object('type','text','id',n.id,'from',n.wa_id,
+      'timestamp',extract(epoch from n.created_at)::bigint::text,'text',jsonb_build_object('body',n.body))))
   and not exists(select from public.whatsapp_messages x where x.phone_number_id=m.phone_number_id
-    and x.wa_id=m.wa_id and x.created_at>=sent.created_at and x.id not in (m.id,sent.id))`
+    and x.wa_id=m.wa_id and x.created_at>=sent.created_at and x.id not in (m.id,sent.id) and x.id is distinct from n.id)`
 
 export async function ingest(db:Client) {
   const fresh=await collect(db)
@@ -126,7 +154,14 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>}):
     if (!mixed && m.channel==='whatsapp' && m.quoted && m.previous_job && m.prev_direction==='out' && a.stage==='new') {
       diary ??= await slots(db)
       if (acceptedWindow(m.body??'',m.previous,diary,c.settings.location) || isIntakePrompt(m.previous??'')) {
-        const proof=await db.query(quotedRecruitmentReply,[m.owner,m.contact,m.id,m.previous_id,m.previous,a.id])
+        // Never relax the invitation check or include a message outside this live scan.
+        const next=!history && !m.ad && !m.ad_name && m.created_at>c.mode_since &&
+          now.getTime()-m.created_at.getTime()<=600_000 && isIntakePrompt(m.previous)
+          ? rows.find(n=>n.channel==='whatsapp' && n.owner===m.owner && n.contact===m.contact &&
+            n.previous_id===m.id && n.plain && !n.ad && !n.ad_name && splitIntake(m.previous,m.body,n.body))
+          : null
+        const proof=await db.query(quotedRecruitmentReply,[m.owner,m.contact,m.id,m.previous_id,m.previous,a.id,
+          next?.id??null,next?.body??null,next?.created_at??null,m.body,m.created_at])
         verifiedQuote=proof.rows.length===1
       }
     }

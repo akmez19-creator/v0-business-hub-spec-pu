@@ -26,9 +26,10 @@ it.each(['Yes car who pays for fuel?', 'Yes car please call me', 'Yes car licenc
 ])('never turns uncertain details into an automatic form receipt or a home question · %s',text=>{
   expect(routineReply({...sample,bodies:[text]})).toBeNull()
 })
-it('keeps unverified terms in staff review and respects the FAQ and pause settings',()=>{
+it('states what is unknown and continues intake and respects the FAQ and pause settings',()=>{
   const bodies=['Who pays for fuel?']
-  expect(reviewAfterReply(routineReply({...sample,bodies})!)).toMatch(/Confirm the working terms/)
+  expect(reviewAfterReply(routineReply({...sample,bodies})!)).toBeNull()
+  expect(routineReply({...sample,bodies})).toMatch(/confirmed details about fuel.*\s+Do you have your own vehicle/)
   expect(routineReply({...sample,bodies,settings:{...settings,faq:false}})).toBeNull()
   expect(routineReply({...sample,bodies,settings:{...settings,mode:'paused'}})).toBeNull()
   expect(routineReply({...sample,bodies:[...bodies,'Change my delivery']})).toBeNull()

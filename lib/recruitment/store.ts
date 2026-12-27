@@ -10,7 +10,7 @@ import { applicantFacts, conversation } from './conversation'
 import { HOURLY_REPLY_LIMIT, WAITING, maxWait } from './pending'
 import { channelHistory } from './channel-history'
 import { staffFormReply } from './staff-form'
-import { routineReply } from './follow-up-replies'
+import { routineReply, reviewAfterReply } from './follow-up-replies'
 import { jobQuestion } from './questions'
 import { alternateDateReply } from './invitations'
 import type { Reading } from './understand'
@@ -93,6 +93,13 @@ export async function recentTurns(db:Client, id?:string):Promise<Map<string,Turn
   for (const history of result.values()) for (const prior of history.slice(1)) {
     if (prior.reason===WAITING && !prior.status && !prior.claimed && history[0].received>prior.received) {prior.reason=null;prior.reply=null}
   }
+  // A delivered answer on the old form/terms path must not block a new
+  // application reply. Keep real staff, delivery and mixed-message holds.
+  for (const history of result.values()) for (const prior of history.slice(1)) {
+    if (prior.status==='sent' && prior.reply && prior.outbound_id && prior.sent_at &&
+        !prior.resolved && !prior.restricted && history[0].received>prior.sent_at &&
+        prior.reason && prior.reason===reviewAfterReply(prior.reply)) prior.reason=null
+  }
   await channelHistory(db,result)
   return result
 }
@@ -121,7 +128,7 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const routine=()=>a.stage==='new' && !a.slot_id && !a.details && !reading && !t.acknowledged &&
     !turns.some(x=>x.reply && /interview|entretien/i.test(x.reply)) && !previous?.resolved
     ? routineReply({bodies:pending.map(x=>x.body),previous:previous?.reply??null,staffForm:!!previous?.team?.form,
-      facts:applicantFacts(turns),settings,acknowledged:t.acknowledged,hasNotes:!!a.details}) : null
+      facts:applicantFacts(turns),settings,acknowledged:t.acknowledged,hasNotes:!!a.details,window}) : null
   if (previous?.team) {
     // Only the verified questionnaire can start a new intake. Preserve the
     // same seven-day history and eight-message channel check as the sender.

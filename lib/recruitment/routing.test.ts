@@ -260,9 +260,9 @@ describe('approved recruitment wording', () => {
     expect(result.draft).not.toMatch(/75|salary|mensuel|par mwa/)
     expect(classifyRecruitment({ text: result.draft!, recentJob: false })).toBe('job')
   })
-  it.each(['What is the salary if I have no vehicle?', 'I don’t own a bike. What is the pay?', 'Quel salaire sans véhicule ?', 'Mo pena loto. Eski ena enn saler fix?'])('leaves the monthly amount for staff: %s', text => {
+  it.each(['What is the salary if I have no vehicle?', 'I don’t own a bike. What is the pay?', 'Quel salaire sans véhicule ?', 'Mo pena loto. Eski ena enn saler fix?'])('does not invent an unconfirmed amount: %s', text => {
     const result = plan(text)
-    expect(result.draft).toMatch(/team|équipe|lekip/)
+    expect(result.draft).toMatch(/confirmed|confirmée|konfirme/)
     expect(result.draft).not.toMatch(/Rs|\d|monthly|mensuel|par mwa|fixed|fixe/)
   })
   it.each(['Can I get Rs 100 instead?', 'Is Rs 75 the same in the south?', 'I had attend', 'Please cancel', 'Can I change my interview?',
