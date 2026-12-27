@@ -23,6 +23,7 @@ import { classifyRecruitment, isDirectRiderApplication, recruitmentGreetingLangu
 export type ReplyEvidence = 'answered' | 'finished' | 'failed' | 'staffAnswered'
 
 type Event = {
+  recoveredText:boolean
   verifiedDocument:boolean
   editTarget:string|null, editedBody:string|null
   verifiedMedia:boolean, originalType:string, verifiedMessengerQuote:boolean
@@ -543,7 +544,16 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and m.raw#>>'{document,mime_type}'='application/pdf' and m.raw#>>'{document,filename}'=m.body
           and m.body ~* '[.]pdf$' and m.raw->'_inbox'='{"contentSource":"webhook","provisionalTimestamp":false,"receiptOnly":false}'::jsonb
           and (m.raw-array['_inbox','from_user_id','id','from','type','timestamp','document'])='{}'::jsonb
-          and ((m.raw->'document')-array['filename','mime_type','sha256','id'])='{}'::jsonb,false) as "verifiedDocument"
+          and ((m.raw->'document')-array['filename','mime_type','sha256','id'])='{}'::jsonb,false) as "verifiedDocument",
+        coalesce(m.direction='in' and m.type='unsupported' and m.ad_id is null and m.status is null
+          and m.raw->>'type'='text' and m.raw->>'from'=m.wa_id and m.raw->>'id'=m.id
+          and m.raw->'_inbox'='{"contentSource":"webhook","provisionalTimestamp":false,"receiptOnly":false}'::jsonb
+          and m.raw->'text'=jsonb_build_object('body',m.body)
+          and m.raw->'unsupported'='{"type":"unknown","raw_type":"unknown"}'::jsonb
+          and jsonb_typeof(m.raw->'errors')='array' and m.raw#>'{errors,0,code}'='131060'::jsonb
+          and m.raw#>'{errors,1}' is null and nullif(m.body,'') is not null
+          and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','errors','unsupported'])='{}'::jsonb,
+          false) as "recoveredText"
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -583,7 +593,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and nullif(raw#>>'{message,reply_to,mid}','') is not null
           and raw->>'timestamp'=floor(extract(epoch from created_at)*1000)::bigint::text
           and raw->'message'=jsonb_build_object('mid',mid,'text',body,'reply_to',jsonb_build_object('mid',raw#>>'{message,reply_to,mid}'))
-          and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false
+          and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false, false
         from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)

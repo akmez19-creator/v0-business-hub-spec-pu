@@ -5,6 +5,7 @@ import { CalendarDays, History, Inbox, Pause, RefreshCw, Settings2, Users } from
 import { muToday } from '../../lib/business-date'
 import type { Action, Desk, Settings, Slot } from '@/lib/recruitment/contract'
 import { ApplicantDetail, Applicants, RecruitmentOverview, interviewTime, needsStaff, when, windowReminder, type ReplyFilter, type Save } from './applicants'
+import { listReader } from './live-list'
 import { continuationNotice, hasDraft } from './continue-ai'
 import s from './panel.module.css'
 
@@ -26,10 +27,13 @@ export function RecruitmentPanel() {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const pending = useRef(false)
+  const reader = useRef<ReturnType<typeof listReader> | null>(null)
+  const [stale, setStale] = useState(false)
   const status = useRef<HTMLDivElement>(null)
   const load = useCallback(async (action?: Action, revision?: number, signal?: AbortSignal) => {
     // The initial effect may restart immediately after aborting its previous GET.
     if (pending.current && !signal) return false
+    reader.current?.cancel()
     pending.current = true
     setBusy(true)
     setError('')
@@ -46,6 +50,7 @@ export function RecruitmentPanel() {
       if (signal?.aborted) return false
       if (!response.ok || !data.role) throw new Error(data.error || 'Recruitment is unavailable. Please refresh.')
       setDesk(data)
+      setStale(false)
       setCheckedAt(new Date().toISOString())
       if (action?.type === 'continueAI') {
         setNotice(continuationNotice(data.continued))
@@ -71,11 +76,44 @@ export function RecruitmentPanel() {
     void load(undefined, undefined, controller.signal)
     return () => controller.abort()
   }, [load])
+  // Only the two read-only lists follow the worker. Keep search and
+  // filter state mounted, and leave every form on its original revision.
+  const watching = !!desk && !selected && (tab === 'Applicants' || tab === 'Follow-up')
+  useEffect(() => {
+    if (!watching) return
+    const allowed = () => {
+      const fieldset = status.current?.closest('fieldset')
+      return !!fieldset && document.visibilityState === 'visible' && !pending.current &&
+        !fieldset.querySelector('details[open] form, form :focus') && !hasDraft(fieldset)
+    }
+    const list = listReader(allowed, data => {
+      setDesk(previous => previous && previous.revision <= data.revision ? data : previous)
+      setCheckedAt(new Date().toISOString())
+      setStale(false)
+    }, () => {
+      setDesk(undefined)
+      setError('Sign in again to view recruitment.')
+    }, () => setStale(true))
+    reader.current = list
+    const visible = () => {
+      if (document.visibilityState === 'visible') void list.refresh()
+      else list.cancel()
+    }
+    document.addEventListener('visibilitychange', visible)
+    const timer = window.setInterval(list.refresh, 60_000)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', visible)
+      list.cancel()
+      reader.current = null
+    }
+  }, [watching])
   const save: Save = action => load(action, desk?.revision)
   const current = desk?.applicants.find(a => a.id === selected)
   const admin = desk?.role === 'admin'
   const waiting = desk?.applicants.filter(needsStaff).length
   function navigate(next: Tab, id?: string) {
+    reader.current?.cancel()
     setTab(next)
     select(id)
     setNotice('')
@@ -93,6 +131,7 @@ export function RecruitmentPanel() {
             <small>Applications · {intake[desk.settings.intake]}</small>
           </div>}
           {desk && checkedAt && <small>Last checked <time dateTime={checkedAt}>{when(checkedAt)}</time> · Mauritius</small>}
+          {watching && stale && <small role="status">Live refresh failed. Showing the last checked list.</small>}
           {desk?.capacity && <small>Last 60 minutes · {desk.capacity.used} of {desk.capacity.limit} reply slots used · {desk.capacity.queued} queued</small>}
         </div>
         <div className={s.row}>

@@ -4,6 +4,8 @@ import type { Turn } from './store'
 import { CHECKED, FOLLOWUP_HELD, CHANNEL_HELD, CHANNEL_REVIEW, PRIVATE_REVIEW, attachmentHold, maxWait } from './pending'
 import { LEGACY_STAFF_FORM } from './staff-form'
 import { formLicencePrompt } from './licence-answer'
+import { invitation, interviewConfirmation } from './invitations'
+import { withWorkRegionPrompt, workRegionResponse } from './work-regions'
 
 const sender='23050000000'
 const at=(seconds:number)=>new Date(Date.now()-seconds*1000)
@@ -266,4 +268,135 @@ it('rejects gaps, old messages and hidden stop requests while rechecking a priva
   append('Thank you',5)
   last.created_at=answer.received=at(980)
   expect(proof()).toBe(false)
+})
+
+function bookedAfterForm(followups=0,marker=false) {
+  const s=formSample()
+  const {turns,events,append}=s
+  const slot={id:'later',start:'2099-12-28T06:00:00Z',end:'2099-12-28T08:00:00Z',
+    paused:true,capacity:1,booked:1,autoInvite:true}
+  const receipt='Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
+  const sent=(body:string,age:number)=>{
+    const out=message('out-'+events.length,body,age,delivered)
+    turns[0]=tracked(events[events.length-1],out)
+    events.push(out)
+    return out
+  }
+  let age=770
+  for (let n=0;n<followups;n++) {
+    sent('Do you have your own vehicle?',age)
+    append('Yes',age-20)
+    age-=40
+  }
+  const offer='Thanks.\n\n'+invitation(slot,'Office','en')
+  if (marker) {
+    const ack=sent(receipt,age)
+    const follow=message('offer',offer,age-10,delivered)
+    const virtual=message('followup:'+ack.id,'',age-1,{created_at:turns[0].sent_at!})
+    turns.unshift(tracked(virtual,follow))
+    events.push(follow)
+  } else sent(offer,age)
+  append('YES',age-20)
+  sent(withWorkRegionPrompt(interviewConfirmation(slot,'Office','en'),'en'),age-40)
+  append('North',age-60)
+  return s
+}
+it.each([0,1,2,3,4])('rechecks the full original questionnaire across intervening replies · %#',n=>{
+  const {proof,turns,last,request}=bookedAfterForm(n)
+  expect(workRegionResponse(turns)?.regions).toEqual(['North'])
+  expect(proof()).toBe(true)
+  Object.assign(request,{registered:true,plainExchange:false,original:false})
+  Object.assign(last,quote)
+  expect(proof()).toBe(true)
+  last.quoteSender='23059999999'
+  expect(proof()).toBe(false)
+})
+it('verifies a Messenger staff questionnaire and quoted response before the appointment',()=>{
+  const {proof,events,last}=bookedAfterForm(1)
+  events.forEach(e=>Object.assign(e,{channel:'messenger',nativeText:false}))
+  Object.assign(last,quote,{quoteSender:null,verifiedMessengerQuote:true})
+  expect(proof()).toBe(true)
+  last.verifiedMessengerQuote=false
+  expect(proof()).toBe(false)
+})
+it.each([
+  [0,{id:'changed'}],[0,{body:'Different source'}],[0,{nativeText:false}],
+  [1,{externalProof:false}],[1,{body:'Other staff message'}],[1,{delivered:false}],
+  [2,{intact:false}],[2,{body:'Changed'}],[2,{registered:true}],[2,{reviewable:false}],
+  [3,{failed:true}],[3,{id:'other'}],[3,{body:'New question'}],[3,{delivered:false}],
+  [4,{direction:'out'}],[4,{verifiedMedia:true}],[4,{app:'other'}],[4,{unowned:false}],
+  [5,{created_at:at(600)}],[6,{body:'Actually no'}],
+] as const)('rejects changed or untrusted rows anywhere between form and answer · %#',(index,patch)=>{
+  const {proof,events}=bookedAfterForm(1)
+  Object.assign(events[index],patch)
+  expect(proof()).toBe(false)
+})
+it('rejects missing, tied or extra rows during the prior application',()=>{
+  const {events,proof}=bookedAfterForm(2)
+  const [removed]=events.splice(4,1)
+  expect(proof()).toBe(false)
+  events.splice(4,0,removed)
+  events.splice(5,0,message('staff','Please follow up',740,delivered))
+  expect(proof()).toBe(false)
+  events.splice(5,1)
+  events[4].created_at=events[3].created_at
+  expect(proof()).toBe(false)
+})
+it('rejects a second questionnaire earlier in the same application',()=>{
+  const {turns,events,proof}=bookedAfterForm()
+  const origin=message('prior','Rider job',1600)
+  const previous=message('earlier-form',LEGACY_STAFF_FORM,1570,{...delivered,externalProof:true})
+  events.unshift(origin,previous)
+  turns.push(turn(origin,{team:{form:true,delivered:true,id:previous.id,at:previous.created_at}}))
+  expect(proof()).toBe(false)
+})
+it('checks prior staff responses split over multiple real messages',()=>{
+  const {proof,events,turns}=bookedAfterForm(1)
+  const detail=message('detail','Own car: yes',825)
+  events.splice(2,0,detail)
+  turns.splice(turns.length-1,0,turn(detail))
+  expect(proof()).toBe(true)
+  detail.body='Changed'
+  expect(proof()).toBe(false)
+})
+it('only permits exact synthetic receipt timestamps behind a signed confirmation',()=>{
+  const {proof,events,turns}=bookedAfterForm(0,true)
+  expect(proof()).toBe(true)
+  const marker=turns[2],original=turns[3]
+  marker.received=new Date(+original.sent_at!+1)
+  expect(proof()).toBe(false)
+  marker.received=original.sent_at!
+  marker.inbound_id='followup:unrelated'
+  expect(proof()).toBe(false)
+  marker.inbound_id='followup:'+original.outbound_id
+  expect(proof()).toBe(true)
+  events[3].delivered=false
+  expect(proof()).toBe(false)
+  events[3].delivered=true
+  events[4].body='Different offer'
+  expect(proof()).toBe(false)
+})
+it('proves a legacy receipt behind the confirmation even without a questionnaire',()=>{
+  const {proof,turns,events}=bookedAfterForm(0,true)
+  turns.pop()
+  events.splice(0,2)
+  expect(proof()).toBe(true)
+  events.shift()
+  expect(proof()).toBe(false)
+})
+it('can verify a delayed standalone pay definition without combining other late replies',()=>{
+  const {proof,turns,prompt,question,answer,last,request,append}=sample()
+  request.created_at=question.received=at(6000)
+  question.claimed=at(5890)
+  prompt.created_at=at(5850)
+  question.sent_at=at(5830)
+  prompt.body=question.reply='The own vehicle rate is Rs 75 per successful customer delivery.'
+  answer.body=last.body='Yes'
+  last.created_at=answer.received=at(5600)
+  const next=append('What do you mean by a successful customer delivery?',800)
+  expect(proof()).toBe(true)
+  for(const body of ['Yes','I can come','Where is my delivery?','What do you mean by a successful customer delivery? Stop']) {
+    next.body=turns[0].body=body
+    expect(proof()).toBe(false)
+  }
 })
