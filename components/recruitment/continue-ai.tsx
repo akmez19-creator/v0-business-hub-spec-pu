@@ -11,7 +11,7 @@ const reasons = {
   media: ['Photo or voice note', 'The original chat contains a photo or voice note. AI still needs enough context to reply.'],
   quoted: ['Reply to an earlier message', 'AI couldn’t confirm which earlier question the applicant answered.'],
   content: ['Content unavailable', 'AI couldn’t retrieve the message content. Check the original chat in Messenger or WhatsApp.'],
-  reaction: ['Reaction only', 'A reaction alone doesn’t confirm an answer or an interview.'],
+  reaction: ['Last event was a reaction', 'Earlier questions may still need a reply. A reaction cannot confirm an interview.'],
   receipt: ['Acknowledgement only', 'The chat shows an acknowledgement. AI couldn’t verify a follow-up.'],
   unverified: ['Unverified reply', 'AI couldn’t verify who sent the reply or whether it went through. Check the chat before replying again.'],
   response: ['Possible answer', 'Someone replied outside Recruitment. AI couldn’t confirm that the reply answered the applicant’s question.'],
@@ -66,14 +66,24 @@ export function reviewLabel(a: Applicant, mode: Settings['mode']) {
 
 export function reviewSummary(applicants: Applicant[], mode: Settings['mode']) {
   const counts = new Map<Blocked, number>()
+  const breakdown = { outside: 0, delivery: 0, reaction: 0, other: 0 }
   const ids: string[] = []
   for (const applicant of applicants) {
     const reason = status(applicant, mode)
     if (reason === 'eligible') ids.push(applicant.id)
-    else if (reason) counts.set(reason, (counts.get(reason) ?? 0) + 1)
+    else if (reason) {
+      counts.set(reason, (counts.get(reason) ?? 0) + 1)
+      // Display each blocked chat once. A delivery warning takes precedence
+      // even if the original thread also shows activity outside Recruitment.
+      const source = applicant.sourceCheck
+      if (reason === 'delivery' || applicant.sendStatus === 'failed' || applicant.sendStatus === 'unknown' || applicant.sendStatus === 'sending') breakdown.delivery++
+      else if (reason === 'outside' || source === 'activity' || source === 'response' || source === 'receipt' || source === 'unverified') breakdown.outside++
+      else if (source === 'reaction') breakdown.reaction++
+      else breakdown.other++
+    }
   }
   const blocked = Array.from(counts.values()).reduce((a, b) => a + b, 0)
-  return { counts, blocked, total: ids.length, ids: ids.slice(0, limit) }
+  return { counts, blocked, breakdown, total: ids.length, ids: ids.slice(0, limit) }
 }
 
 export function continuationNotice(result: Desk['continued']) {
@@ -110,8 +120,9 @@ const scanTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: MAURITIUS_TZ, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
 })
 
-function ReviewProgress({ review, eligible, blocked }: {
+function ReviewProgress({ review, eligible, blocked, breakdown }: {
   review: NonNullable<Desk['background']>, eligible: number, blocked: number,
+  breakdown: ReturnType<typeof reviewSummary>['breakdown'],
 }) {
   const scanned = Date.parse(review.lastScan)
   return <div aria-live="polite" aria-atomic="true">
@@ -120,21 +131,28 @@ function ReviewProgress({ review, eligible, blocked }: {
       <div><dt>Queued for review</dt><dd>{review.queued}</dd></div>
       <div><dt>Blocked</dt><dd>{blocked}</dd></div>
     </dl>
+    {blocked > 0 && <small>
+      Some blocked chats may already have a reply.{' '}
+      <span className="inline-block">Activity outside Recruitment <strong>{breakdown.outside}</strong></span>
+      {' · '}<span className="inline-block">Failed or uncertain sends <strong>{breakdown.delivery}</strong></span>
+      {' · '}<span className="inline-block">Reactions <strong>{breakdown.reaction}</strong></span>
+      {' · '}<span className="inline-block">Other checks <strong>{breakdown.other}</strong></span>
+    </small>}
     <small>
       {Number.isFinite(scanned)
         ? <>Last scan <time dateTime={review.lastScan}>{scanTime.format(scanned)}</time> · Mauritius</>
         : 'Last scan unavailable'}
-      {' · All filters · Refresh to update counts.'}
+      {' · All filters · Lists update every minute while open. Use Refresh to check now.'}
     </small>
     {review.checked > 0 && <small>
-      Automatic review ended without a reply in {review.checked} {review.checked === 1 ? 'chat' : 'chats'}. These remain visible.
+      AI review sent no reply in {review.checked} {review.checked === 1 ? 'chat' : 'chats'}.
     </small>}
   </div>
 }
 
 export function ContinueAI({ desk, person, save }: { desk: Desk, person?: Applicant, save: Save }) {
   const description = useId()
-  const { counts, blocked, total, ids } = reviewSummary(person ? [person] : desk.applicants, desk.settings.mode)
+  const { counts, blocked, breakdown, total, ids } = reviewSummary(person ? [person] : desk.applicants, desk.settings.mode)
   const count = ids.length
   const background = person ? undefined : desk.background
   const automatic = background?.enabled && desk.settings.mode === 'automatic'
@@ -161,7 +179,7 @@ export function ContinueAI({ desk, person, save }: { desk: Desk, person?: Applic
         <Sparkles size={16} aria-hidden />{background ? 'Continue now' : 'Continue with AI'}{!person && <span className={s.actionCount}>{count}</span>}
       </button>}
     </div>
-    {background && <ReviewProgress review={background} eligible={total} blocked={blocked} />}
+    {background && <ReviewProgress review={background} eligible={total} blocked={blocked} breakdown={breakdown} />}
     {total > count && <small>First {count} of {total} eligible chats. Refresh after this batch to continue with the rest.</small>}
     {!person && blocked > 0 && <details>
       <summary>{background ? 'Why chats are blocked' : blocked + (blocked === 1 ? ' chat needs' : ' chats need') + ' a separate check'}

@@ -173,3 +173,40 @@ it('does not poison a fresh group when a late worker picks up a superseded marke
   expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('parcels'))
   expect(await current()).toMatchObject({reason:null,claimed:null,status:null})
 })
+async function duplicateText(change: Record<string,unknown> = {}) {
+  await setup(prompt,'What kind of delivery?',attachmentHold)
+  await pg.query(`update whatsapp_messages set type='unsupported',raw=raw||$1::jsonb where id='latest'`,
+    [{errors:[{code:131060}],unsupported:{type:'unknown',raw_type:'unknown'},...change}])
+}
+it('verifies a WhatsApp duplicate only with the entire original plain text payload before and during claim',async()=>{
+  await duplicateText()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('parcels'))
+  await unchanged()
+})
+it.each([
+  {errors:[{code:131060},{code:1}]},{errors:[]},{errors:[{code:1}]},{type:'document'},
+  {context:{id:'unrelated'}},{image:{id:'test'}},{timestamp:'1'},{text:{body:'Stop'}},
+  {from:'unknown'},{id:'other'},{referral:{source_id:'ad'}},{forwarded:true},
+])('will not release a duplicate with conflicting or incomplete metadata · %#',async patch=>{
+  await duplicateText(patch)
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+it('withdraws a previously queued reply if the duplicate now references an upload',async()=>{
+  await duplicateText()
+  await queue()
+  await pg.exec(`update whatsapp_messages set raw=raw||'{"document":{"id":"private"}}'::jsonb where id='latest'`)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(await current()).toMatchObject({reason:PRIVATE_HELD,status:null})
+})
+it.each([['Ok','finished'],['Ok thanks','finished'],['Ok, what about pay?','review'],['Yes','review'],['Ok, can I come?','review']])(
+  'keeps a simple closing after a verified automatic reply distinct from a new enquiry · %#',async (text,state)=>{
+    await setup('You’re welcome. Nothing has been booked. You can check here for the next interview when you’re ready.',text)
+    await pg.exec("update recruitment.turns set reason=null where inbound_id='latest'")
+    expect((await desk()).applicants[0].replyState).toBe(state)
+    expect(mocks.send).not.toHaveBeenCalled()
+    await unchanged()
+  })

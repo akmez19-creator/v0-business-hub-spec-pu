@@ -96,11 +96,16 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
       'Thanks for completing the rider application.\n\n'+invitation(slot,settings.location,'en') : null
   }
   if (!isIntakePrompt(previous)) return null
+  if (/which town or village do you live in\?$/i.test(previous) && /^(?:the )?same (?:town|village|place)$/.test(s))
+    return 'Could you type the name of your home town or village so I can record it correctly?'
   if (/which town or village do you live in\?$/i.test(previous) && /^r ?hill$/.test(s))
     return 'Just to check, do you mean Rose Hill as your home town?'
   if (/do you have your own vehicle\? which town or village do you live in\?$/i.test(previous) &&
       /^yes i (?:do )?(?:hv|have)(?: my own (?:vehicle|car|motorbike))? (?:i )?am from rose ?hill$/.test(s))
     return 'Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?'
+  if (/do you have your own vehicle\? which town or village do you live in\?$/i.test(previous) &&
+      /^(?:yes )?my own (?:car|vehicle|motorbike) (?:i )?live in (?:z|the) (?:south|north|east|west|centre) [a-z ]{2,50}$/.test(s))
+    return 'Thanks for confirming your vehicle. Could you write just the name of the town or village where you live?'
   if (previous.includes('Avez-vous votre propre véhicule ?') && previous.includes('Dans quelle ville ou quel village habitez-vous ?')) {
     if (/^(?:a beau basdin oui j ?ai un suv )?a beau bassin oui j ?ai un suv$/.test(s))
       return 'Merci pour ces précisions. Avez-vous un permis de conduire valide ? Cherchez-vous un poste à plein temps ou à temps partiel ?'
@@ -159,7 +164,7 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
   if (count<1 || count>6 || turns.some((x,i)=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
       (x.team && (!x.team.form || !x.team.delivered)) || possiblePurchase(x.body) || stop.test(words(x.body)) ||
       (x.status && (x.status!=='sent' || !x.claimed || !x.reply || !x.outbound_id || !x.sent_at)) ||
-      (i>=count && priorStop(words(x.body))) ||
+      (i>=count && priorStop(words(x.body).replace(/^(?:hello )?thanks for (?:the )?prompt response\b/,'thanks for responding'))) ||
       (i<count && (x.status || x.team || x.sent_at || x.outbound_id || x.reply || x.claimed || x.received<=c.mode_since)))) return null
   const history=turns.map((x,i)=>i<count?{...x,reason:null}:x)
   const prior=turns[count],previous=prior.reply??''

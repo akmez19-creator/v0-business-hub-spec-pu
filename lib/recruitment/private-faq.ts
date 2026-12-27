@@ -41,6 +41,11 @@ export function privateFaq(text:string,previous:string,settings:Settings,diary:S
       /^(?:yes my private car )?is it foodstuff or (?:ordered )?parcel delivery$/.test(s)) {
     return 'Riders deliver parcels to customers. I can’t confirm the contents of individual parcels.'
   }
+  const payAndHours=/^(?:ok(?:ay)? )?(?:(?:i need to know|what are) the conditions? )?(?:about |what (?:is|s) the )?(?:salary|pay|rate) (?:and )?(?:the )?(?:work|working) hours(?: for (?:a )?(?:part|full) ?timers?)?$/.test(s)
+  if (payAndHours) {
+    const rate=payAnswer(settings.rate,'own','en')
+    return rate ? rate+' I don’t have confirmed working hours or a fixed salary to quote. Which days and hours would suit you?' : null
+  }
   const conditions=/^(?:i can use (?:my (?:sister|brother)(?: s)?|a family member s) car )?(?:can|may|could) i know the conditions? and (?:remuneration|remunation|pay)$/.test(s)
   const success=/^(?:yes )?what (?:do you |you )?mean by (?:a )?successful customer delivery$/.test(s)
   if (conditions || success || /^(?:ok(?:ay)? )?(?:and )?(?:what is the )?(?:rate|pay) per (?:delivery|parcel)$/.test(s)) {

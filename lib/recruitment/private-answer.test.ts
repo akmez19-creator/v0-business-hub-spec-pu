@@ -207,3 +207,14 @@ it('reuses the approved questions only when every line belongs to the applicatio
   for (const text of ['Where is it?','what time','When is the interview? What about my order?', 'Yes?','Address','Map','Who pays for fuel?\nYES'])
     expect(answer(exchange(own,text))).toBeUndefined()
 })
+it('answers a complete employment question in multiple bubbles, with no fixed shift or salary promise',()=>{
+  const prior='I can’t confirm whether this number accepts calls. You can ask your questions about the rider role right here.'
+  const exchangeWith=(...extra:string[])=>exchange(prior,'Okay i need to know the conditions','About salary?','And working hours for part timer?',...extra)
+  expect(answer(exchangeWith())).toMatch(/Rs 95.*don’t have confirmed working hours.*Which days/)
+  for(const x of ['Yes','What about my order?','Stop','I have a complaint','Move my interview']) expect(answer(exchangeWith(x))).toBeUndefined()
+})
+it('clarifies home rather than guessing from a region or relative location',()=>{
+  for (const value of ['Same town','my own car. live in the north village area'])
+    expect(answer(exchange(home,value))).toMatch(/town or village/)
+  expect(answer(exchange(offer,'Same town'))).toBeUndefined()
+})

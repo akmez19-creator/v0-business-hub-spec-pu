@@ -59,9 +59,9 @@ describe('Continue with AI', () => {
       expect(copy).toContain('It checks the original Messenger or WhatsApp conversation before replying.')
       expect(copy).toContain('Eligible 1 Queued for review 1 Blocked 2')
       expect(copy).toMatch(/Last scan 23 Dec,? 00:10:07 · Mauritius/)
-      expect(copy).toContain('Automatic review ended without a reply in 1 chat. These remain visible.')
+      expect(copy).toContain('AI review sent no reply in 1 chat.')
       expect(copy).toContain('Why chats are blocked')
-      expect(copy).toContain('Refresh to update counts')
+      expect(copy).toContain('Lists update every minute while open. Use Refresh to check now.')
       expect(html).toContain('aria-label="Continue now with AI for 1 eligible chat across all filters"')
       expect(html).toContain('aria-live="polite"')
     }
@@ -69,6 +69,45 @@ describe('Continue with AI', () => {
     expect(detail).not.toMatch(/Last scan|Automatic review ·|Queued for review/)
     expect(detail).toContain('Continue with AI for Sample applicant')
     expect(save).not.toHaveBeenCalled()
+  })
+
+  it('breaks down the same blocked rows in both lists without changing who can receive a reply', () => {
+    const checks: Partial<Applicant>[] = [
+      {sourceCheck:'response'}, {sourceCheck:'receipt'}, {sourceCheck:'activity',aiReview:'protected'},
+      {sourceCheck:'unverified'}, {reason:'A reply outside Recruitment needs checking in the original conversation.'},
+      {sourceCheck:'reaction'}, {sourceCheck:'reaction',aiReview:'closed'},
+      {sourceCheck:'response',aiReview:'delivery'}, {sourceCheck:'activity',sendStatus:'unknown'},
+      {sourceCheck:'mixed'}, {sourceCheck:'text'}, {aiReview:undefined},
+    ]
+    const source: Desk = {
+      ...desk, background: {enabled:true, lastScan:'', queued:1, checked:0},
+      applicants: [person, desk.applicants[2], ...checks.map((patch,i):Applicant => ({
+        ...person, id:'case-'+i, aiReview:'channel', ...patch,
+      })), {...person, id:'done', replyState:'answered', sourceCheck:'response'}],
+    }
+    const result = reviewSummary(source.applicants, 'automatic')
+    expect(result).toMatchObject({ids:['1'], total:1, blocked:12, breakdown:{outside:5, delivery:2, reaction:2, other:3}})
+    expect(result.counts.get('protected')).toBe(1)
+    expect(result.counts.get('closed')).toBe(1)
+    const save = vi.fn(async () => true)
+    const overview = renderToStaticMarkup(<RecruitmentOverview desk={source} save={save} filter="answered" onFilter={() => {}} />)
+    const followUp = renderToStaticMarkup(<Applicants desk={source} save={save} open={() => {}} followUp />)
+    for (const html of [overview, followUp]) {
+      expect(text(html)).toContain('Eligible 1 Queued for review 1 Blocked 12')
+      expect(text(html)).toContain('Some blocked chats may already have a reply. Activity outside Recruitment 5 · Failed or uncertain sends 2 · Reactions 2 · Other checks 3')
+      expect(html).toContain('aria-label="Continue now with AI for 1 eligible chat across all filters"')
+    }
+    const detail = renderToStaticMarkup(<ContinueAI desk={source} person={source.applicants[7]} save={save} />)
+    expect(text(detail)).toContain('Earlier questions may still need a reply.')
+    expect(detail).not.toContain('Some blocked chats')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('omits the blocked breakdown when no chats are blocked', () => {
+    const source: Desk = {...desk, applicants:[person], background:{enabled:true, lastScan:'', queued:0, checked:0}}
+    const html = renderToStaticMarkup(<ContinueAI desk={source} save={async () => false} />)
+    expect(text(html)).toContain('Eligible 1 Queued for review 0 Blocked 0')
+    expect(html).not.toContain('Some blocked chats')
   })
 
   it('keeps a paused review and an unavailable scan explicit, with no automatic action', () => {
@@ -109,7 +148,7 @@ describe('Continue with AI', () => {
     const labels = {
       edit: 'Edited answer', removed: 'Deleted message',
       media: 'Photo or voice note', quoted: 'Reply to an earlier message', earlier: 'Earlier message unresolved',
-      unavailable: 'Content unavailable', reaction: 'Reaction only', activity: 'Outside activity',
+      unavailable: 'Content unavailable', reaction: 'Last event was a reaction', activity: 'Outside activity',
       receipt: 'Acknowledgement only', text: 'More context needed', unverified: 'Unverified reply',
       response: 'Possible answer', mixed: 'Possible customer issue',
     } satisfies Record<NonNullable<Applicant['sourceCheck']>, string>

@@ -9,6 +9,7 @@ import { reviewAfterReply } from './follow-up-replies'
 // business, page/phone number and contact. No original content is returned.
 export type PrivateEvent = {
   app:string, channel:string, unowned:boolean, id:string, direction:string,
+  recoveredText?:boolean, originalType?:string,
   body:string|null, created_at:Date, delivered:boolean, failed:boolean, intact:boolean,
   nativeText:boolean, reviewable:boolean, original:boolean, registered:boolean,
   plainExchange:boolean, quote:string|null, quoteSender:string|null,
@@ -29,9 +30,22 @@ function tracked(e:PrivateEvent,t:Turn) {
   return outgoing(e) && !t.team && t.status==='sent' && e.id===t.outbound_id && e.body===t.reply &&
     !!t.claimed && !!t.sent_at && t.claimed<=e.created_at && e.created_at<=t.sent_at
 }
-function incoming(e:PrivateEvent,t:Turn,target:PrivateEvent|undefined,sender:string|undefined) {
+function questionnaire(e:PrivateEvent,t:Turn,next:Turn) {
+  const form=t.team
+  return !!form && outgoing(e) && e.externalProof && isStaffForm(e.body??'') &&
+    e.id===form.id && +e.created_at===+form.at && t.received<form.at && form.at<next.received &&
+    +form.at-+t.received<day
+}
+function incoming(e:PrivateEvent,t:Turn,target:PrivateEvent|undefined,sender:string|undefined,allowAd=false) {
   if (e.direction!=='in' || !e.reviewable || e.id!==t.inbound_id || e.body!==t.body ||
       +e.created_at!==+t.received || (e.channel==='whatsapp' && !e.nativeText)) return false
+  // A duplicated WhatsApp event can preserve the complete native text
+  // despite a later unsupported-type flag. The query requires both exact
+  // webhook metadata and a single known duplicate error. Never read a file.
+  if (e.recoveredText) return e.channel==='whatsapp' && e.originalType==='unsupported' &&
+    !e.original && !e.registered && !e.plainExchange && !e.verifiedMedia && !e.verifiedMessengerQuote &&
+    !e.quote && !e.quoteSender && !!e.body?.trim() && e.nativeText
+  if (e.registered) return allowAd && !e.quote && !e.quoteSender && !e.verifiedMessengerQuote
   if (e.quote) {
     if (!target || e.quote!==target.id || e.original || e.registered || e.plainExchange) return false
     if (e.channel==='messenger') return !e.quoteSender && e.verifiedMessengerQuote
@@ -50,11 +64,18 @@ export function privateHistory(
 ):boolean {
   const latest=turns[0], last=events[tail], now=Date.now()
   const count=turns.findIndex(t=>t.status==='sent' || t.team)
+  // A later, self-contained pay question is independent of a preceding
+  // yes. Only this precise question can use the longer interval, never
+  // application facts, scheduling, consent or a change to the delivery.
+  const payQuestion=count===2 && /^yes[.! ]*$/i.test(turns[1].body.trim()) &&
+    /^what (?:do you |you )?mean by (?:a )?successful customer delivery(?: pls| please)?[.? ]*$/i.test(latest.body.trim()) &&
+    /per successful customer delivery/i.test(turns[2].reply??'') && !/interview|appointment/i.test(turns[2].reply??'')
   if (!last?.app || !last.unowned || events[tail+1]?.app===last.app ||
       (last.channel!=='whatsapp' && last.channel!=='messenger') ||
       count<1 || count>6 || turns.length>12 || !(+latest.received<=now && now-+latest.received<maxWait) ||
-      +latest.received-+turns[count-1].received>15*60_000) return false
+      +latest.received-+turns[count-1].received>(payQuestion?120:15)*60_000) return false
 
+  let formIndex=-1, markerIndex=-1
   const ids=new Set<string>()
   function add(id:string) {
     if (!id?.trim() || id.startsWith('local-') || ids.has(id)) return false
@@ -68,8 +89,20 @@ export function privateHistory(
         (t.team && (i<count || t.status || t.reason || !t.team.form || !t.team.delivered || !add(t.team.id))) ||
         (t.inbound_id.startsWith('followup:') ? t.body!=='' || t.status!=='sent' : !t.body.trim() ||
           t.body==='[Attachment]' || t.body==='[Recruitment and customer enquiry]' || unsafe(t.body))) return false
+    if (t.team) {
+      if (formIndex!==-1) return false
+      formIndex=i
+    }
+    if (t.inbound_id.startsWith('followup:')) {
+      const original=turns[i+1]
+      if (markerIndex!==-1 || formIndex!==-1 || original?.status!=='sent' ||
+          original.reply!==receipt || t.inbound_id!=='followup:'+original.outbound_id) return false
+      markerIndex=i
+    }
     if (t.status) {
-      const marker=i===count+1 && t.reply===receipt && turns[count].inbound_id==='followup:'+t.outbound_id
+      // Only the original receipt has the same sent timestamp as its
+      // synthetic marker, even when later replies precede them in this list.
+      const marker=markerIndex>=0 && i===markerIndex+1
       if (t.status!=='sent' || !t.reply?.trim() || !t.claimed || !t.sent_at || !t.outbound_id || !add(t.outbound_id) ||
           !(t.received<t.claimed && t.claimed<=t.sent_at && (marker ? +t.sent_at===end : +t.sent_at<end)) || t.reason ||
           (t.storedReason && t.storedReason!==reviewAfterReply(t.reply))) return false
@@ -88,54 +121,42 @@ export function privateHistory(
   }
   const prompt=events[tail-count], question=turns[count]
   if (!prompt || +latest.received-+prompt.created_at>=day) return false
-  if (question.team) {
-    const form=question.team
-    if (!outgoing(prompt) || !prompt.externalProof || !isStaffForm(prompt.body??'') ||
-        prompt.id!==form.id || +prompt.created_at!==+form.at || !(question.received<form.at && form.at<turns[count-1].received) ||
-        +form.at-+question.received>=day) return false
-  } else if (!tracked(prompt,question)) return false
+  if (question.team ? !questionnaire(prompt,question,turns[count-1]) : !tracked(prompt,question)) return false
   for (let i=0;i<count;i++) {
     const event=events[tail-i]
     if (!event || !incoming(event,turns[i],prompt,sender)) return false
   }
 
-  // A legacy follow-up has two consecutive tracked outbound messages.
-  // Match the original receipt too. The synthetic marker isn't an applicant.
-  let index=count, cursor=tail-count-1
-  if (question.inbound_id.startsWith('followup:')) {
-    const original=turns[++index],ack=events[cursor--]
-    if (!original || !ack || !tracked(ack,original) || original.reply!==receipt ||
-        question.inbound_id!=='followup:'+original.outbound_id || +question.received!==+original.sent_at! ||
-        +prompt.created_at-+original.received>=day) return false
+  // A staff questionnaire can be several replies behind the current
+  // prompt, e.g. form → details → invitation → acceptance → region. In
+  // that case prove every intervening row, back to the form's source.
+  // The other special case is a follow-up sent just after a legacy receipt.
+  const legacy=question.reply===legacyLicence
+  if ((question.reply===formLicencePrompt && formIndex!==count+1) ||
+      (legacy && (count!==1 || last.quote!==prompt.id || question.body!=='Okay thanks' ||
+        turns[count+1]?.reply!==receipt || formIndex!==count+2))) return false
+  const through=Math.max(count,formIndex,markerIndex+1)
+  let cursor=tail-count
+  for (let i=count;i<=through;i++) {
+    const turn=turns[i], older=turns[i+1]
+    if (i!==count && (turn.status || turn.team)) {
+      const sent=events[--cursor]
+      if (!sent || (turn.team ? !questionnaire(sent,turn,turns[i-1]) : !tracked(sent,turn))) return false
+    }
+    if (i===markerIndex) {
+      // No incoming message for this synthetic ID. The previous turn's
+      // exact receipt and original message are required on the next step.
+      if (+events[cursor].created_at-+older.received>=day) return false
+      continue
+    }
+    const request=events[--cursor], before=events[cursor-1]
+    if (!request || !incoming(request,turn,before,sender,i===through)) return false
+    if (request.quote) {
+      if ((legacy && i===count) || !older || !before ||
+          (older.team ? !questionnaire(before,older,turn) : !tracked(before,older))) return false
+      if (i===through) cursor--
+    }
   }
-  // Some legacy applications have a real acknowledgement instead of a
-  // synthetic marker. Independently recheck the whole exchange, including
-  // the sender of the answer quoting this exact licence question.
-  if (question.reply===legacyLicence) {
-    const thanks=events[cursor--],ack=events[cursor--],original=turns[++index]
-    if (count!==1 || last.quote!==prompt.id || question.body!=='Okay thanks' ||
-        !thanks || thanks.quote || !incoming(thanks,question,undefined,sender) ||
-        !ack || !original || original.reply!==receipt || !tracked(ack,original)) return false
-  }
-  const request=events[cursor], before=events[cursor-1], earlier=turns[index+1]
-  if (!request || request.direction!=='in' || request.id!==turns[index].inbound_id ||
-      request.body!==turns[index].body || +request.created_at!==+turns[index].received ||
-      !request.reviewable || (request.channel==='whatsapp' && !request.nativeText)) return false
-  const form=earlier?.team
-  if (turns.some(t=>t.team && t!==earlier && t!==question) ||
-      ((question.reply===formLicencePrompt || question.reply===legacyLicence) && !form) || (question.team && form)) return false
-  if (form) {
-    if (!before || !outgoing(before) || !before.externalProof || !isStaffForm(before.body??'') ||
-        before.id!==form.id || +before.created_at!==+form.at || earlier.status ||
-        !(earlier.received<form.at && form.at<request.created_at) || +form.at-+earlier.received>=day) return false
-  }
-  if (request.registered) {
-    if (form || request.quote || request.quoteSender || request.verifiedMessengerQuote) return false
-  } else {
-    if (request.quote && (!before || !earlier || (!form && !tracked(before,earlier)))) return false
-    if (!incoming(request,turns[index],before,sender)) return false
-  }
-  if (form || request.quote) cursor--
   // Keep the native timestamp order strict, including both boundaries of
   // the verified exchange. Hidden rows and tied timestamps fail closed.
   const seen=new Set<string>()
