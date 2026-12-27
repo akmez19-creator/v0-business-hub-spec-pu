@@ -9,7 +9,8 @@ const { authorized, collect, send }=vi.hoisted(()=>({
 vi.mock('@/lib/inbox-autopilot/http',()=>({cronAuthorized:authorized}))
 vi.mock('@/lib/recruitment/store',()=>({transaction:(fn:typeof collect)=>fn()}))
 vi.mock('@/lib/recruitment/ingest',()=>({ingest:collect}))
-vi.mock('@/lib/recruitment/delivery',()=>({deliver:send}))
+const preview=vi.hoisted(()=>vi.fn())
+vi.mock('@/lib/recruitment/delivery',()=>({deliver:send,previewRecovery:preview}))
 
 const defer=vi.hoisted(()=>vi.fn())
 vi.mock('@/lib/recruitment/pending',()=>({waitForCapacity:defer}))
@@ -21,6 +22,7 @@ beforeEach(()=>{
   authorized.mockReturnValue(true)
   collect.mockResolvedValue([])
   send.mockResolvedValue(undefined)
+  defer.mockResolvedValue(true)
 })
 afterEach(()=>{
   vi.resetAllMocks()
@@ -75,4 +77,15 @@ it('stops starting work at the deadline and awaits in-flight outcomes',async()=>
   })
   expect(await (await run()).json()).toMatchObject({review:10,unattempted:9})
   expect(send).toHaveBeenCalledTimes(3)
+})
+
+it('defers only an exact verified reply if ordinary overflow deferral was blocked',async()=>{
+  collect.mockResolvedValueOnce(enquiries(63))
+  defer.mockResolvedValue(false)
+  preview.mockResolvedValueOnce({text:'Verified job answer',appointment:null})
+    .mockResolvedValueOnce(null).mockResolvedValueOnce({text:'Booking',appointment:'slot'})
+  await run()
+  expect(send).toHaveBeenCalledTimes(60)
+  expect(preview).toHaveBeenCalledTimes(3)
+  expect(defer.mock.calls.filter(c=>c[3])).toEqual([[undefined,'60','m60','Verified job answer']])
 })

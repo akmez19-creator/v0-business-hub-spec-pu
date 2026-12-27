@@ -4,8 +4,9 @@ import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { audit, control, slots, type RecordRow } from './store'
 import { acceptedWindow } from './invitations'
 import { verifiedAdTextSql } from './ad-text'
-import { pendingReplies } from './pending'
+import { maxWait, pendingReplies, WAITING } from './pending'
 import { isStaffForm } from './staff-form'
+import { isDirectRiderPayQuestion, isRiderPayPair } from './role-questions'
 import { intakeFacts, isIntakePrompt, isPositiveLicenceAnswer } from './intake'
 import type { Slot } from './contract'
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
@@ -104,6 +105,88 @@ where m.phone_number_id=$1 and m.wa_id=$2 and m.id=$3 and m.direction='in' and m
   and not exists(select from public.whatsapp_messages x where x.phone_number_id=m.phone_number_id
     and x.wa_id=m.wa_id and x.created_at>=sent.created_at and x.id not in (m.id,sent.id) and x.id is distinct from n.id)`
 
+export type RiderPayTarget = {owner:string,contact:string,id:string,body:string,created_at:Date}
+
+// "Colis" and "price" normally belong to Sales. Prove a single, intact
+// recruitment exchange before claiming either exact exception. The same
+// evidence must still exist at reservation and in the Lead Desk snapshot.
+export async function verifiedRiderPayQuestions(db:Pick<Client,'query'>,targets:RiderPayTarget[],phase:'ingest'|'reserve'|'display') {
+  const verified=new Set<string>()
+  const candidates=targets.flatMap(({owner,contact,id,body,created_at})=>{
+    const business=businesses.find(b=>b.phoneNumberId===owner)?.code
+    return business && isDirectRiderPayQuestion(body) && classifyRecruitment({text:body,recentJob:true})==='other'
+      ? [{owner,contact,id,body,created_at,business}] : []
+  })
+  if (!candidates.length) return verified
+  const result=await db.query<{id:string,body:string,first_body:string,prompt:string,quoted:boolean,form:string|null}>(`
+    select m.id,m.body,f.body as first_body,p.body as prompt,m.raw ? 'context' as quoted,q.body as form
+    from jsonb_to_recordset($1::jsonb) r(owner text,contact text,id text,body text,created_at timestamptz,business text)
+    join recruitment.control c on c.singleton
+    join recruitment.applicants a on a.channel='whatsapp' and a.business=r.business and a.contact=r.contact
+    join public.whatsapp_conversations w on w.phone_number_id=r.owner and w.wa_id=r.contact
+    join public.whatsapp_messages m on m.phone_number_id=r.owner and m.wa_id=r.contact and m.id=r.id
+      and m.created_at=r.created_at and m.body=r.body
+    join lateral (select * from public.whatsapp_messages x where x.phone_number_id=r.owner and x.wa_id=r.contact
+      and x.created_at<m.created_at order by x.created_at desc limit 1) f on true
+    join lateral (select * from public.whatsapp_messages x where x.phone_number_id=r.owner and x.wa_id=r.contact
+      and x.created_at<f.created_at order by x.created_at desc limit 1) p on true
+    join recruitment.turns t on t.applicant_id=a.id and t.channel='whatsapp' and t.outbound_id=p.id and t.reply=p.body
+    join recruitment.turns first_turn on first_turn.applicant_id=a.id and first_turn.channel='whatsapp'
+      and first_turn.inbound_id=f.id and first_turn.received=f.created_at and first_turn.body=f.body
+    left join recruitment.turns last_turn on last_turn.channel='whatsapp' and last_turn.inbound_id=m.id
+    left join public.whatsapp_messages sent on sent.phone_number_id=r.owner and sent.wa_id=r.contact
+      and sent.id=last_turn.outbound_id
+    left join public.whatsapp_messages q on q.phone_number_id=r.owner and q.wa_id=r.contact
+      and q.id=m.raw#>>'{context,id}' and q.direction='out' and q.type='text'
+      and q.status in ('sent','delivered','read') and q.created_at<p.created_at
+      and q.created_at>m.created_at-interval '7 days' and coalesce(q.raw->>'imported','false')<>'true'
+    where a.stage='new' and a.owner_id is null and a.slot_id is null and a.details=''
+      and c.settings->>'mode'='automatic' and c.settings->>'intake'='open' and c.settings->>'faq'='true'
+      and f.created_at>greatest(c.mode_since,c.installed_at) and m.created_at<=now()
+      and m.created_at-f.created_at<=interval '60 seconds' and m.created_at-p.created_at<interval '7 days'
+      and (m.created_at>=now()-interval '10 minutes' or ($2='display' and sent.id is not null)
+        or ($2='reserve' and last_turn.reason=$3 and m.created_at>=now()-$4::int*interval '1 millisecond'))
+      and p.direction='out' and p.type='text' and p.status in ('sent','delivered','read')
+      and coalesce(p.raw->>'imported','false')<>'true'
+      and t.status='sent' and t.sent_at>t.received and t.sent_at<f.created_at and p.created_at>t.received
+      and not t.resolved and not t.restricted and t.reason is null
+      and first_turn.status is null and first_turn.claimed is null and first_turn.sent_at is null
+      and first_turn.outbound_id is null and first_turn.reply is null and not first_turn.resolved
+      and not first_turn.restricted and first_turn.reason is null
+      and (($2='ingest' and last_turn.inbound_id is null) or ($2<>'ingest' and last_turn.applicant_id=a.id
+        and last_turn.received=m.created_at and last_turn.body=m.body and not last_turn.resolved
+        and not last_turn.restricted and
+        ((last_turn.status is null and last_turn.claimed is null and last_turn.sent_at is null
+          and last_turn.outbound_id is null and ((last_turn.reply is null and last_turn.reason is null) or
+            ($2='reserve' and last_turn.reason=$3 and (last_turn.reply is null or length(trim(last_turn.reply))>0)))) or
+         ($2='display' and last_turn.reason is null and last_turn.status='sent' and last_turn.sent_at>m.created_at
+          and sent.direction='out' and sent.type='text' and sent.status in ('sent','delivered','read')
+          and sent.created_at>m.created_at and sent.body=last_turn.reply and coalesce(sent.raw->>'imported','false')<>'true'))))
+      and not exists(select from recruitment.turns x where x.applicant_id=a.id and
+        (x.restricted or (not x.resolved and ((x.reason is not null and x.inbound_id<>m.id) or x.status in ('sending','unknown','failed')
+          or (x.claimed is not null and x.status is null))) or (x.received>=f.created_at and x.inbound_id not in (f.id,m.id))))
+      and not exists(select from public.whatsapp_messages x where x.phone_number_id=r.owner and x.wa_id=r.contact
+        and x.created_at>=p.created_at and x.id not in (p.id,f.id,m.id) and x.id is distinct from sent.id)
+      and not exists(select from public.whatsapp_messages x where x.phone_number_id=r.owner and x.wa_id=r.contact
+        and x.id in (f.id,m.id) and (x.direction='in' and x.type='text' and x.ad_id is null and x.ad_headline is null
+          and x.media_id is null and coalesce(to_jsonb(x)->>'error','')='' and coalesce(x.status,'')<>'failed' and x.raw#>>'{_inbox,contentSource}'='webhook'
+          and coalesce(x.raw#>>'{_inbox,provisionalTimestamp}','false')='false'
+          and coalesce(x.raw#>>'{_inbox,receiptOnly}','false')='false'
+          and (not (x.raw ? 'from_user_id') or jsonb_typeof(x.raw->'from_user_id')='string')
+          and (x.raw-'_inbox'-'from_user_id')=jsonb_build_object('type','text','id',x.id,'from',x.wa_id,
+             'timestamp',extract(epoch from x.created_at)::bigint::text,'text',jsonb_build_object('body',x.body))
+            || case when x.id=m.id and q.id is not null and regexp_replace(w.display_phone,'[^0-9]','','g')~'^[0-9]{5,15}$'
+             then jsonb_build_object('context',jsonb_build_object('from',regexp_replace(w.display_phone,'[^0-9]','','g'),'id',q.id))
+             else '{}'::jsonb end) is not true)
+  `,[JSON.stringify(candidates),phase,WAITING,maxWait])
+  for (const row of result.rows) {
+    if (isRiderPayPair(row.first_body,row.body,row.prompt) &&
+        (!row.quoted || (row.prompt.endsWith('Which days and hours would work for you?') && isStaffForm(row.form??''))))
+      verified.add(row.id)
+  }
+  return verified
+}
+
 export async function ingest(db:Client) {
   const fresh=await collect(db)
   // A burst of new enquiries must not consume the entire minute's work
@@ -143,14 +226,17 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>}):
     const recentJob=(!m.direct_ad || jobAd) && (form || m.previous_job || seen.has(m.channel+':'+m.previous_id) || prev!=='other')
     const recentSales=!form && (prev==='mixed' || /\b(?:order|commande|delivery date|price|buy|product|refund|rs\.?\s*\d+)\b/i.test(m.previous??'') && prev!=='job' && !m.previous_job)
     const kind=classifyRecruitment({text:m.body??'',jobAd,recentJob,recentSales})
-    if (kind==='other') continue
+    const payQuestion=!history && kind==='other' && m.channel==='whatsapp' && recentJob && !recentSales &&
+      !m.ad && !m.ad_name && m.prev_direction==='in' && isDirectRiderPayQuestion(m.body??'') &&
+      (await verifiedRiderPayQuestions(db,[m],'ingest')).has(m.id)
+    if (kind==='other' && !payQuestion) continue
     // A mixed request stays with staff even if the next bubble looks routine.
     const mixed=kind==='mixed'
     const name=m.name?.trim().slice(0,100)||'Applicant · '+m.contact.slice(-4)
     const a=(await db.query(`insert into recruitment.applicants(channel,business,contact,name,stage)
       values($1,$2,$3,$4,$5) on conflict(business,channel,contact) do update set updated_at=now()
       returning id,stage`,[m.channel,business.code,m.contact,name,c.settings.intake==='waitlist'?'waitlist':'new'])).rows[0]
-    let verifiedQuote=false
+    let verifiedQuote=payQuestion && m.quoted
     if (!mixed && m.channel==='whatsapp' && m.quoted && m.previous_job && m.prev_direction==='out' && a.stage==='new') {
       diary ??= await slots(db)
       if (acceptedWindow(m.body??'',m.previous,diary,c.settings.location) || isIntakePrompt(m.previous??'')) {

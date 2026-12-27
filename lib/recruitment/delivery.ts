@@ -2,7 +2,8 @@ import 'server-only'
 import type { Client } from 'pg'
 import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
-import { ownerOf } from './ingest'
+import { ownerOf, verifiedRiderPayQuestions } from './ingest'
+import { isDirectRiderPayQuestion } from './role-questions'
 import { HOURLY_REPLY_LIMIT, PERSONAL_BASE, WAITING, maxWait, waitForCapacity } from './pending'
 import { isStaffForm } from './staff-form'
 import { verifiedAdTextSql } from './ad-text'
@@ -54,7 +55,7 @@ function yesAfterOk(pending:Turn[], previous:Turn|null, modeSince:Date) {
 
 // The channel is authoritative. No reply can attach an earlier "yes" to a
 // different staff question, an unrelated sale, or an ambiguous timestamp.
-async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=false) {
+async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=false,checkPrior=0) {
   const {pending,previous}=conversation(turns)
   if (pending.length>8) return false
   const expected=pending.slice().reverse().map(t=>({id:t.inbound_id,direction:'in',body:t.body}))
@@ -62,6 +63,16 @@ async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=fals
     if (!previous.team.form) return false
     expected.push({id:previous.team.id,direction:'out',body:''})
   } else if (previous) expected.push({id:previous.outbound_id!,direction:'out',body:previous.reply!})
+  if (checkPrior) {
+    // An answer about an alternative day uses both the intermediate
+    // clarification and the offer before it. Check the entire exchange.
+    for (let i=0;i<checkPrior;i++) {
+      const request=turns[pending.length+i],prior=turns[pending.length+i+1]
+      if (!request || !prior?.outbound_id || !prior.reply) return false
+      expected.push({id:request.inbound_id,direction:'in',body:request.body},
+        {id:prior.outbound_id,direction:'out',body:prior.reply})
+    }
+  }
   // For split consent or second review, prove every text came directly from this
   // applicant. Neither a quote, a new ad nor a forwarded reply can qualify.
   const proof=!verifyOrigin ? '' : a.channel==='messenger'
@@ -74,10 +85,12 @@ async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=fals
   const rows=(await db.query(a.channel==='messenger'
     ? `select mid as id, direction,body,created_at${proof} from public.messenger_messages
        where page_id=$1 and psid=$2 order by created_at desc limit $3`
-    : `select id,direction,body,created_at${proof} from public.whatsapp_messages
+    : `select id,direction,body,created_at,(direction='out' and type='text' and
+          status in ('sent','delivered','read')) as delivered${proof} from public.whatsapp_messages
        where phone_number_id=$1 and wa_id=$2 order by created_at desc limit $3`,
     [ownerOf(a),a.contact,expected.length+1])).rows
   return expected.every((m,i)=>rows[i]?.id===m.id && rows[i].direction===m.direction &&
+    (a.channel!=='whatsapp' || m.direction!=='out' || rows[i].delivered===true) &&
     (!verifyOrigin || (rows[i].verified===true && (m.direction==='out' || +rows[i].created_at===+turns[i].received))) &&
     (m.direction==='out' && previous?.team ? isStaffForm(rows[i].body??'') : rows[i].body===m.body) && rows[i].created_at.getTime()!==rows[i+1]?.created_at.getTime())
 }
@@ -155,6 +168,9 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const automatic='inbound' in request
   const queued=t?.reason===WAITING && !t.claimed && !t.status && !t.outbound_id && !t.sent_at && !t.restricted && !t.resolved
   const expected=queued?t.reply:null
+  // A saved draft cannot replace the channel proof that allowed it.
+  if (queued && t.body==='Yes i do hold a valid one' && turns[1]?.reply?.endsWith('Do you currently have a valid driving licence?') &&
+      !t.verifiedLicenceQuote) return null
   if (queued) {t.reason=null; t.reply=null}
   if (automatic && (t?.status || t?.claimed || t?.sent_at || t?.outbound_id || t?.team || t?.restricted || t?.resolved)) return null
   if (automatic && (!t || t.inbound_id!==request.inbound || c.settings.mode!=='automatic' ||
@@ -198,7 +214,11 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     if (automatic) return null
     return conflict('The original conversation has changed. Review it before following up.')
   }
-  if (automatic && (!await sameExchange(db,a,turns,!!reviewed || pair && !!booking) || (expected && expected!==text))) return null
+  if (automatic && (!await sameExchange(db,a,turns,!!reviewed || pair && !!booking,'checkPrior' in p ? p.checkPrior : 0) || (expected && expected!==text))) return null
+  if (automatic && isDirectRiderPayQuestion(t.body)) {
+    const target={owner:ownerOf(a),contact:a.contact,id:t.inbound_id,body:t.body,created_at:t.received}
+    if (a.channel!=='whatsapp' || !(await verifiedRiderPayQuestions(db,[target],'reserve')).has(t.inbound_id)) return null
+  }
   const offerText=booking ? previous?.reply ?? '' : text
   const followUpOffer = isFollowUpInvitation(offerText) || !!offeredInterview(offerText,diary,c.settings.location)
   const personalLimit = PERSONAL_BASE + Number(followUpOffer) + Number(!!booking)
