@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import { Sparkles } from 'lucide-react'
+import { MAURITIUS_TZ } from '@/lib/business-date'
 import type { Applicant, Desk, Settings } from '@/lib/recruitment/contract'
 import type { Save } from './applicants'
 import s from './panel.module.css'
@@ -75,32 +76,65 @@ export function askToContinue(ids: string[], save: Save, name?: string, editing 
   if (window.confirm('Continue with AI for ' + who + '?\n\n' + impact + warning)) return save({ type: 'continueAI', ids })
 }
 
+const scanTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: MAURITIUS_TZ, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+})
+
+function ReviewProgress({ review, eligible, blocked }: {
+  review: NonNullable<Desk['background']>, eligible: number, blocked: number,
+}) {
+  const scanned = Date.parse(review.lastScan)
+  return <div aria-live="polite" aria-atomic="true">
+    <dl className={s.reviewTotals} aria-label="AI review across all filters">
+      <div><dt>Eligible</dt><dd>{eligible}</dd></div>
+      <div><dt>Queued for review</dt><dd>{review.queued}</dd></div>
+      <div><dt>Blocked</dt><dd>{blocked}</dd></div>
+    </dl>
+    <small>
+      {Number.isFinite(scanned)
+        ? <>Last scan <time dateTime={review.lastScan}>{scanTime.format(scanned)}</time> · Mauritius</>
+        : 'Last scan unavailable'}
+      {' · All filters · Refresh to update counts.'}
+    </small>
+    {review.checked > 0 && <small>
+      AI found no safe reply to the latest message in {review.checked} {review.checked === 1 ? 'blocked chat' : 'blocked chats'}.
+    </small>}
+  </div>
+}
+
 export function ContinueAI({ desk, person, save }: { desk: Desk, person?: Applicant, save: Save }) {
   const description = useId()
   const { counts, blocked, total, ids } = reviewSummary(person ? [person] : desk.applicants, desk.settings.mode)
   const count = ids.length
+  const background = person ? undefined : desk.background
+  const automatic = background?.enabled && desk.settings.mode === 'automatic'
   if (person && !total && !blocked) return null
   const singleBlock = person ? counts.keys().next().value : undefined
-  const label = singleBlock ? reasons[singleBlock][0] : person ? 'AI review available' : total + ' eligible for AI review'
+  const label = background ? 'Automatic review · ' + (automatic ? 'On' : 'Off')
+    : singleBlock ? reasons[singleBlock][0] : person ? 'AI review available' : total + ' eligible for AI review'
   return <section className={s.continueAI} aria-label="Continue recruitment conversations">
     <div className={s.spread}>
       <div className={s.grow}>
         <h3>{label}</h3>
         <small id={description}>
-          {singleBlock ? reasons[singleBlock][1]
+          {background ? automatic
+            ? 'Every minute, AI checks eligible chats after two minutes without a new message. It may send a reply.'
+            : 'Automatic review is off. Check the current recruitment settings.'
+            : singleBlock ? reasons[singleBlock][1]
             : count ? (person ? '' : 'Across all filters. ') + 'AI checks the latest messages and may send a reply.'
             : blocked ? 'Review the reasons below before following up.' : 'No applications need AI review right now.'}
         </small>
       </div>
       {!singleBlock && <button type="button" disabled={!count} className={s.primary} aria-describedby={description}
-        aria-label={'Continue with AI for ' + (person?.name || scope(count))}
+        aria-label={(background ? 'Continue now with AI for ' : 'Continue with AI for ') + (person?.name || scope(count))}
         onClick={e => void askToContinue(ids, save, person?.name, hasDraft(e.currentTarget.closest('fieldset')))}>
-        <Sparkles size={16} aria-hidden />Continue with AI{!person && <span className={s.actionCount}>{count}</span>}
+        <Sparkles size={16} aria-hidden />{background ? 'Continue now' : 'Continue with AI'}{!person && <span className={s.actionCount}>{count}</span>}
       </button>}
     </div>
+    {background && <ReviewProgress review={background} eligible={total} blocked={blocked} />}
     {total > count && <small>First {count} of {total} eligible chats. Refresh after this batch to continue with the rest.</small>}
     {!person && blocked > 0 && <details>
-      <summary>{blocked} {blocked === 1 ? 'chat needs' : 'chats need'} a separate check
+      <summary>{background ? 'Why chats are blocked' : blocked + (blocked === 1 ? ' chat needs' : ' chats need') + ' a separate check'}
         <span className="mt-1 flex flex-wrap gap-2 text-xs">
           {Array.from(counts, ([key, n]) => <span key={key} className={s.pill}>{reasons[key][0]} {n}</span>)}
         </span>

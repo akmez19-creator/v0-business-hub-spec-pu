@@ -15,6 +15,13 @@
   overflow-wrap: anywhere;
 }
 .desk * { min-width: 0 }
+.printLinks { display: flex; flex-wrap: wrap; gap: 8px }
+.printLinks a {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px;
+  padding: 9px 12px; border-radius: 10px; font-weight: 600;
+  color: var(--mint); background: var(--pale); border: 1px solid var(--line);
+}
+.printLinks a:is(:hover,:focus-visible) { border-color: var(--mint); text-decoration: underline }
 .answers { display: grid; grid-template-columns: repeat(auto-fit,minmax(126px,1fr)); gap: 8px; margin: 9px 0 }
 .answers > div { border-left: 2px solid var(--line); padding: 3px 9px }
 .answers dt { color: var(--soft); font-size: 12px }
@@ -97,4 +104,13 @@
 .reviewReasons dd { margin: 3px 0 0; color: var(--soft) }
 @container (max-width: 560px) {
   .continueAI button { width: 100% }
+}
+.reviewTotals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 6px }
+.reviewTotals div { display: flex; align-items: baseline; flex-direction: row-reverse; justify-content: flex-end; gap: 7px; padding-left: 9px; border-left: 2px solid var(--line) }
+.reviewTotals dt { color: var(--soft); font-size: 12px; line-height: 1.25 }
+.reviewTotals dd { margin: 0; font-size: 18px; line-height: 1.25; font-weight: 650; font-variant-numeric: tabular-nums }
+.reviewTotals div:first-child dd { color: var(--mint) }
+.reviewTotals div:last-child dd { color: #ffdb9d }
+@container (max-width: 590px) {
+  .reviewTotals div { flex-direction: column-reverse; justify-content: flex-end; gap: 2px; padding-left: 6px }
 }

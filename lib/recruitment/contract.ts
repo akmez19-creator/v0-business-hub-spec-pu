@@ -31,6 +31,7 @@ export type Applicant = {
   business: 'MBM' | 'DBM'
   details: string
   intake?: import('./intake').IntakeFacts
+  workRegions?: string[]
   stage: Stage
   slotId: string | null
   owner: string | null // staff name
@@ -44,6 +45,7 @@ export type Applicant = {
 }
 export type JobCommentSummary = {id:string, business:string, at:string, text:string, answered:boolean, hidden:boolean}
 export type Desk = {
+  background?: {lastScan:string, enabled:boolean, queued:number, checked:number}
   continued?: { queued:number, skipped:number }
   interviews?: { invited: number, booked: number, awaiting: number, responded: number, before: number }
   jobComments?: JobCommentSummary[]

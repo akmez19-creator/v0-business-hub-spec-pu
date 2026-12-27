@@ -3,7 +3,7 @@ import { isCancellationRequest } from '../inbox/cancellation-review'
 import { isRecruitmentThanks } from './closing'
 import { conversation } from './conversation'
 import { possiblePurchase } from './customer-request'
-import { maxWait, RECHECK, CHECKED } from './pending'
+import { maxWait, RECHECK, RECHECK_QUOTE, attachmentHold, CHECKED } from './pending'
 import { classifyRecruitment, isRecruitmentApplyPrompt } from './routing'
 import { topicCandidate } from './topic-candidate'
 import type { Applicant } from './contract'
@@ -32,9 +32,12 @@ export function reviewStatus(a:RecordRow,turns:Turn[],c:Control,worker=false):No
   if (a.stage!=='new' || a.slot_id || t.received<=c.mode_since || age<0 || age>=maxWait) return 'closed'
   if (t.team || t.status || t.reply || !t.reviewProof || turns.some(x=>x.team && (!x.team.form || !x.team.delivered))) return 'channel'
   if (t.reason===CHECKED) return 'unclear'
-  if (worker ? t.reason!==RECHECK : !!t.reason) return 'channel'
+  const quoted=!!t.verifiedIntakeQuote
+  if (worker ? t.reason!==(quoted ? RECHECK_QUOTE : RECHECK)
+    : !!t.reason && !(quoted && t.reason===attachmentHold)) return 'channel'
+  if (!worker && !quoted && t.storedReason===attachmentHold) return 'channel'
   if (turns.slice(1).some(x=>x.reason)) return 'channel'
-  const clean=worker?[{...t,reason:null},...turns.slice(1)]:turns
+  const clean=t.reason?[{...t,reason:null},...turns.slice(1)]:turns
   const {pending,previous}=conversation(clean)
   if (!pending.length || pending.length>8 || pending.some(x=>x.received<=c.mode_since || x.status || x.team || x.reply)) return 'unclear'
   if (pending.some(x=>protectedInput(x.body)) ||

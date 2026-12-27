@@ -235,12 +235,21 @@ function Session({ slot, desk, save, open }: { slot: Slot, desk: Desk, save: Sav
   const started = Date.parse(slot.start) <= Date.now()
   const ended = !!slot.end && Date.parse(slot.end) <= Date.now()
   const booked = desk.applicants.filter(person => person.slotId === slot.id)
+  const scheduled = booked.filter(person => person.stage === 'scheduled').length
   return <div className={s.card}>
     <div className={s.spread}>
       <h3>{interviewTime(slot)}</h3>
       {slot.end ? <span className={s.pill}>{ended ? 'Ended' : slot.paused ? 'Paused' : started ? 'In progress' : 'Open'} · {slot.booked} booked · No limit</span>
         : <span className={s.pill}>{started ? 'Started' : slot.paused ? 'Paused' : slot.booked >= slot.capacity ? 'Full' : 'Open'} · {slot.booked}/{slot.capacity} booked</span>}
     </div>
+    {scheduled > 0 && <div className={s.stack + ' my-3'}>
+      <strong>Print for {scheduled} scheduled {scheduled === 1 ? 'applicant' : 'applicants'}</strong>
+      <div className={s.printLinks}>
+        {([['attendance', 'Attendance list'], ['forms', 'Forms with names'], ['blank', 'Blank forms']] as const).map(([kind, label]) =>
+          <a key={kind} download href={'/api/recruitment/interviews?slot=' + encodeURIComponent(slot.id) + '&kind=' + kind}>{label} · PDF</a>)}
+      </div>
+      <small>Choose one set of forms. Each applicant gets one A4 page with the same number as the list. Print both together if bookings change.</small>
+    </div>}
     {(slot.end ? !ended : !started) && <div className={s.stack + ' my-3'}>
       {slot.autoInvite && <small>Automatic invitations enabled for this window · Booking requires explicit agreement</small>}
       <small>{windowReminder}</small>

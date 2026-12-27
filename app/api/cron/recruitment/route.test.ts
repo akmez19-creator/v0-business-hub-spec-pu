@@ -7,7 +7,8 @@ const { authorized, collect, send }=vi.hoisted(()=>({
   send:vi.fn<(id:string,request:{inbound:string})=>Promise<void>>(),
 }))
 vi.mock('@/lib/inbox-autopilot/http',()=>({cronAuthorized:authorized}))
-vi.mock('@/lib/recruitment/store',()=>({transaction:(fn:typeof collect)=>fn()}))
+const backgroundQueue=vi.hoisted(()=>vi.fn())
+vi.mock('@/lib/recruitment/store',()=>({transaction:(fn:typeof collect)=>fn(),backgroundQueue}))
 const topicOpenings=vi.hoisted(()=>vi.fn())
 const checkTopics=vi.hoisted(()=>vi.fn())
 vi.mock('@/lib/recruitment/ingest',()=>({ingest:collect,topicOpenings}))
@@ -24,6 +25,7 @@ beforeEach(()=>{
   vi.stubEnv('VERCEL_ENV','production')
   authorized.mockReturnValue(true)
   collect.mockResolvedValue([])
+  backgroundQueue.mockResolvedValue([])
   topicOpenings.mockResolvedValue([])
   checkTopics.mockResolvedValue(new Set())
   send.mockResolvedValue(undefined)
@@ -42,7 +44,30 @@ it('keeps authorization and production checks ahead of intake',async()=>{
   expect((await run()).status).toBe(401)
   expect(collect).not.toHaveBeenCalled()
   expect(topicOpenings).not.toHaveBeenCalled()
+  expect(backgroundQueue).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalled()
+})
+
+it('continues an eligible backlog with no active dashboard and no new messages',async()=>{
+  backgroundQueue.mockResolvedValueOnce(enquiries(2))
+  expect(await (await run()).json()).toMatchObject({background:2,review:0})
+  expect(send).toHaveBeenCalledTimes(2)
+  await run()
+  expect(send).toHaveBeenCalledTimes(2)
+})
+it('keeps fresh conversations separate and first, even on a background failure',async()=>{
+  collect.mockResolvedValue(enquiries(1))
+  backgroundQueue.mockResolvedValueOnce([{id:'later',inbound:'m2'}])
+  await run()
+  expect(backgroundQueue).toHaveBeenCalledWith(undefined,['0'])
+  expect(send.mock.calls.map(a=>a[0])).toEqual(['0','later'])
+  backgroundQueue.mockRejectedValueOnce(new Error('offline'))
+  const log=vi.spyOn(console,'error').mockImplementation(()=>{})
+  try {
+    expect((await run()).status).toBe(200)
+    expect(send.mock.calls.map(a=>a[0])).toEqual(['0','later','0'])
+    expect(log).toHaveBeenCalledOnce()
+  } finally { log.mockRestore() }
 })
 
 it('continues the main scan when the optional topic reader is unavailable',async()=>{
