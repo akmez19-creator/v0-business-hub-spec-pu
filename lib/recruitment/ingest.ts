@@ -5,11 +5,14 @@ import { audit, control, slots, type RecordRow } from './store'
 import { acceptedWindow } from './invitations'
 import { verifiedAdTextSql } from './ad-text'
 import { maxWait, pendingReplies, WAITING } from './pending'
+import { staffEnquiry } from './fresh-enquiry'
 import { isStaffForm } from './staff-form'
 import { isDirectRiderPayQuestion, isRiderPayPair } from './role-questions'
 import { intakeFacts, isIntakePrompt, isPositiveLicenceAnswer } from './intake'
 import type { Slot } from './contract'
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
+import { verifiedOpening } from './verified-opening'
+import { explicitRiderEnquiry, jobInterestClue, newRoutingTurn } from './rider-intent'
 import { topicCandidate } from './topic-candidate'
 
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
@@ -222,7 +225,7 @@ export async function topicOpenings(db:Client) {
   for (const m of rows.rows) {
     const id=await directOpening(db,m,c)
     if (id) topics.push({id,pending:[m.body]})
-    if (topics.length===12) break
+    if (topics.length===36) break
   }
   return topics
 }
@@ -271,7 +274,19 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>},t
     const payQuestion=!m.filename && !history && kind==='other' && m.channel==='whatsapp' && recentJob && !recentSales &&
       !m.ad && !m.ad_name && m.prev_direction==='in' && isDirectRiderPayQuestion(m.body??'') &&
       (await verifiedRiderPayQuestions(db,[m],'ingest')).has(m.id)
-    if (kind==='other' && !payQuestion) {
+    const afterReceipt=kind==='other' && !history && !recentSales && m.channel==='whatsapp' &&
+      !m.filename && m.plain && !m.quoted && !m.ad && !m.ad_name && m.prev_direction==='out' &&
+      m.previous==='Will get back to you' && m.created_at>c.mode_since && await staffEnquiry(db,m)
+    // A complete correction can override a stale product greeting. A short
+    // vehicle or licence clue needs a genuinely context-free opening. Never
+    // use it to convert a customer's conversation into an application.
+    const fresh=!history && kind==='other' && m.plain && !m.filename && !m.quoted &&
+      newRoutingTurn(m.created_at) && m.created_at>c.mode_since && now.getTime()-m.created_at.getTime()<=600000 &&
+      c.settings.intake==='open' && c.settings.collect && c.settings.mode==='automatic'
+    const opening=fresh && !m.previous_id && !m.ad && !m.ad_name && jobInterestClue(m.body)
+    const correction=fresh && explicitRiderEnquiry(m.body) && (!m.previous_id || m.prev_direction==='out' &&
+      !/\b(?:cancel\w*|refund\w*|order|commande|complaint|delivery date|confirm\w*|ak[ -]?\d{5,})\b/i.test(m.previous??''))
+    if (kind==='other' && !payQuestion && !afterReceipt && !((opening || correction) && await verifiedOpening(db,m))) {
       if (m.filename || !topics?.size || history || recentSales || recentJob || !topics.has(await directOpening(db,m,c)??'')) continue
     }
     // A mixed request stays with staff even if the next bubble looks routine.

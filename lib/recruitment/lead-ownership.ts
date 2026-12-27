@@ -10,7 +10,9 @@ import { verifiedAdTextSql } from './ad-text'
 import { isStaffForm, staffFormFacts } from './staff-form'
 import { endsRecruitmentExchange, isRecruitmentThanks } from './closing'
 import { reviewAfterReply } from './follow-up-replies'
-import { channelHistory, isFollowUpTurn } from './channel-history'
+import { channelHistory, isFollowUpTurn, type ReplyEvidence } from './channel-history'
+import { explicitRiderEnquiry, jobInterestClue } from './rider-intent'
+import { verifiedClosing } from './verified-closings'
 import type { Turn } from './store'
 import { verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion, isRiderPayPair } from './role-questions'
@@ -24,6 +26,7 @@ type Summary = { lastFromCustomer?: boolean } & (
   { phoneNumberId: string; waId: string; lastMessageAt: string | null; lastSnippet: string | null }
 )
 type Event = {
+  display_app?: string
   receipt_ok?: boolean; pending_delivery?: boolean
   source?: string; reviewable?: boolean; review_target?: string; edit_text?: string; blocked?: boolean
   kind: string; application_event: boolean
@@ -36,8 +39,8 @@ type Event = {
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
 const depth = 20
 
-// Only examine applicants and very recent incoming messages already in the
-// authorized list. One bounded, indexed history read per matching thread.
+// Only examine applicants, explicit job corrections and very recent messages
+// already in the authorized list. One bounded history per matching thread.
 const scanWindow = `greatest(c.installed_at, now()-interval '2 minutes')`
 // The message sources follow the same rules as the channel summary writers.
 function ownershipQuery(channel: Channel) {
@@ -48,7 +51,8 @@ function ownershipQuery(channel: Channel) {
         and coalesce(raw#>>'{_inbox,receiptOnly}','false')='false'
         and coalesce(raw#>>'{_inbox,provisionalTimestamp}','false')='false'
         and coalesce(raw->>'imported','false')='false' and to_jsonb(m)->>'media_id' is null
-        and not (raw ?| array['audio','image','video','document','contacts','location','sticker','interactive','button','forwarded'])
+        and not (raw ?| array['audio','image','video','document','contacts','location','sticker','interactive','button','forwarded','is_edited'])
+        and raw#>'{context,forwarded}' is null and raw#>'{context,frequently_forwarded}' is null
         and (ad_id is not null or not (raw ? 'referral'))
         and case when m.type='text' then raw->>'type'='text' and raw#>>'{text,body}'=body
           and not (raw ?| array['reaction','edit','revoke','errors','unsupported'])
@@ -76,6 +80,16 @@ function ownershipQuery(channel: Channel) {
       and type <> 'external' and not (direction = 'out' and coalesce(status,'') = 'failed')
     order by created_at desc, (direction = 'in') desc, id desc` : `
     select mid as id, direction, body, created_at, 'messenger' as kind,
+      (raw#>>'{message,mid}'=mid and raw#>>'{sender,id}'=psid and raw#>>'{recipient,id}'=page_id
+        and raw#>>'{message,text}'=body and coalesce(raw->>'imported','false')='false'
+        and not (raw ?| array['postback','reaction','message_edit','message_reaction'])
+        and not ((raw->'message') ?| array['is_deleted','is_echo','edit','is_edited','quick_reply','reaction'])
+        and (raw#>'{message,reply_to}' is null or raw#>>'{message,reply_to,mid}' is not null)
+        and (raw->'referral' is null or raw#>>'{referral,ad_id}' is not null)
+        and (raw#>'{message,referral}' is null or raw#>>'{message,referral,ad_id}' is not null)
+        and (raw#>>'{message,referral,ad_id}' is null or raw#>>'{referral,ad_id}' is null or
+          raw#>>'{message,referral,ad_id}'=raw#>>'{referral,ad_id}')) as reviewable,
+      raw#>>'{message,reply_to,mid}' as review_target,
       (raw#>>'{message,is_echo}' = 'true' and raw#>>'{message,mid}' = mid and raw#>>'{message,text}' = body
         and raw#>>'{sender,id}' = page_id and raw#>>'{recipient,id}' = psid
         and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
@@ -94,10 +108,13 @@ function ownershipQuery(channel: Channel) {
     order by created_at desc, mid desc`
   return `
     select p.idx, m.id, m.direction, m.body, m.created_at, m.kind, m.plain, m.original, m.provider_confirmed,
-      ${channel==='whatsapp' ? `m.ad_id as source, m.receipt_ok, t.status in ('sending','unknown','failed') as pending_delivery, m.reviewable, m.review_target, m.edit_text,
+      m.ad_id as source, t.status in ('sending','unknown','failed') as pending_delivery, m.reviewable, m.review_target,
+      ${channel==='whatsapp' ? 'm.receipt_ok, m.edit_text,' : ''}
         (t.inbound_id is not null and (t.restricted or t.resolved or t.applicant_id is distinct from a.id
           or t.received<>date_trunc('milliseconds',m.created_at)
-          or t.body<>coalesce(nullif(left(m.body,4000),''),'[Attachment]'))) as blocked,` : ''}
+          or t.body<>coalesce(nullif(left(m.body,4000),''),'[Attachment]'))) as blocked,
+      case when a.owner_id is null and a.owner_name is null and a.details='' and t.applicant_id=a.id
+        and not t.restricted and not t.resolved and t.status is null then a.id end as display_app,
       (t.applicant_id=a.id and not t.restricted and not t.resolved and
         t.received=date_trunc('milliseconds',m.created_at) and
         t.body=coalesce(nullif(left(m.body,4000),''),'[Attachment]')) as application_event,
@@ -112,12 +129,12 @@ function ownershipQuery(channel: Channel) {
         and t.outbound_id is null and t.sent_at is null and t.reason is null) as closing_candidate,
       t.resolved, t.sent_at, t.reason,
       t.outbound_id, case when t.status = 'sent' then t.reply end as sent_reply
-    from jsonb_to_recordset($1::jsonb) p(idx int, business text, owner_id text, contact text, incoming_at timestamptz)
+    from jsonb_to_recordset($1::jsonb) p(idx int, business text, owner_id text, contact text, incoming_at timestamptz, correction boolean)
     left join recruitment.applicants a on a.channel = $2 and a.business = p.business and a.contact = p.contact
     left join recruitment.control c on c.singleton
     cross join lateral (${messages} limit $3) m
     left join recruitment.turns t on t.channel = $2 and m.direction = 'in' and t.inbound_id = m.id
-    where a.id is not null or p.incoming_at between ${scanWindow} and now()
+    where a.id is not null or p.correction or p.incoming_at between ${scanWindow} and now()
     order by p.idx, m.created_at desc, (m.direction = 'in') desc, m.id desc`
 }
 
@@ -353,6 +370,61 @@ function jobAnswer(text: string) {
   return /^(?:yes(?: i have)? \d{1,2} years?(?: plus)?|if possible|(?:ok )?i will let you know|let me know if i can start as soon as possible|thank you|(?:north|south|east|west|cent(?:er|re))(?: in preference)?|yes i have my driving licen[cs]e)$/.test(value)
 }
 
+// Display only. Reconstruct the current uninterrupted burst, including when
+// the registered referral was on a preceding message, or the applicant
+// quoted the last delivered staff questionnaire instead of the ad.
+function capturedJobHint(row:Summary, events:Event[]) {
+  const last=events[0]
+  if (!row.lastFromCustomer || !matchesSnapshot(row,events) || !last.application_event ||
+      !last.body || !last.reviewable || last.blocked || last.direction!=='in') return
+  const boundary=events.findIndex(e=>e.direction==='out')
+  const burst=boundary<0 ? events : events.slice(0,boundary)
+  if (burst.length===depth || +last.created_at-+burst[burst.length-1].created_at>=86400000) return
+  const prompt=events[boundary], request=boundary>=0 ? events[boundary+1] : undefined
+  const wa='waId' in row
+  const tracked=prompt && prompt.body && prompt.plain && prompt.id && !prompt.id.startsWith('local-') &&
+    request?.direction==='in' && request.application_event && request.body && request.plain && !request.other_ad &&
+    !protectedInput(request.body) && !request.pending_delivery && (jobAnswer(request.body) ||
+      explicitRiderEnquiry(request.body) || staffFormFacts(request.body) ||
+      classifyRecruitment({text:request.body,recentJob:false})==='job') &&
+    request.created_at<prompt.created_at && prompt.created_at<burst[burst.length-1].created_at &&
+    +last.created_at-+prompt.created_at<86400000 &&
+    (!('lastOutboundText' in row) || row.lastOutboundText===prompt.body) &&
+    (!wa || (prompt.provider_confirmed && prompt.receipt_ok)) &&
+    ((request.outbound_id===prompt.id && request.sent_reply===prompt.body && request.sent_at &&
+      request.sent_at>request.created_at && request.sent_at<burst[burst.length-1].created_at &&
+      (isIntakePrompt(prompt.body) || clearStaffReply(prompt.body) || endsRecruitmentExchange(prompt.body))) ||
+      (!request.outbound_id && prompt.provider_confirmed && isStaffForm(prompt.body)))
+  if (prompt && (prompt.created_at>=burst[burst.length-1].created_at || notice.test(prompt.body?.trim()??''))) return
+  let ad=false
+  const ids=new Set([prompt?.id,request?.id])
+  for (const e of burst) {
+    if (!e.id || ids.has(e.id) || e.blocked || !e.body || !e.plain || !e.reviewable ||
+        (!e.original && (!tracked || !e.review_target || e.review_target!==prompt.id || e.source)) ||
+        !e.application_event && !(e.registered_ad && e.original && recruitmentGreetingLanguage(e.body))) return
+    ids.add(e.id)
+    if (e.other_ad) return
+    if (e.registered_ad) ad=true
+    if (!jobAnswer(e.body) && !(tracked && isStaffForm(prompt.body!) && staffFormFacts(e.body)) &&
+        !(jobInterestClue(e.body) && !protectedInput(e.body))) return
+  }
+  if (!ad && !tracked) return
+  return { jobAdReview:true as const }
+}
+
+// A product campaign is never proof of an application. Only a complete,
+// original, unambiguous application can supersede a cached product label.
+function explicitJobHint(row:Summary, events:Event[]) {
+  const [last, prior]=events
+  if (!row.lastFromCustomer || !matchesSnapshot(row,events) || last.direction!=='in' ||
+      !last.reviewable || !last.original || !last.body || last.blocked || last.pending_delivery ||
+      !explicitRiderEnquiry(last.body) ||
+      prior && (prior.direction==='in' || prior.created_at>=last.created_at || notice.test(prior.body?.trim()??''))) return
+  if (last.other_ad || ('productId' in row && row.productId) || ('product' in row && row.product)) {
+    return {jobAdFollowup:true as const,jobAdCorrection:true as const}
+  }
+}
+
 function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth, verifiedPay?: Set<string>) {
   const [last] = events
   if (!last?.body || !last.plain) return false
@@ -476,11 +548,56 @@ async function answeredFollowUps(db: Pick<Client, 'query'>, channel: Channel, ro
   return confirmed
 }
 
+// Reuse the overview's original-message and calendar checks for plausible
+// closings only. This is a bounded read on the caller's connection. A newer
+// turn, stale snippet or unanswered question must never become a closing.
+async function finishedHints(db:Pick<Client,'query'>, rows:Summary[], byRow:Map<number,Event[]>) {
+  const candidates=new Map<number,string>()
+  for (const [idx,events] of byRow) {
+    const last=events[0], row=rows[idx]
+    if (!last.display_app || !last.application_event || !row.lastFromCustomer || last.direction!=='in' ||
+        last.other_ad || !last.reviewable || last.source || last.pending_delivery ||
+        !events.some(e=>e.sent_at && e.sent_reply)) continue
+    if (last.kind==='reaction') {
+      if (!applicationContext(row,events) || last.review_target!==events[1]?.id) continue
+    } else if (!matchesSnapshot(row,events) || !last.original || !last.body || last.body.length>72 ||
+        /[?？]/u.test(last.body) || protectedInput(last.body) ||
+        !/^(?:ok|thank|thnk|noted|merci|mersi|yes|no\b|non\b|d['’a]|i(?:['’]ll| will)|will let|je serai|mo pou vini|let me get)/iu.test(last.body.trim())) continue
+    if (events.some((e,i)=>i>0 && e.direction==='in' && !e.sent_reply && !e.resolved &&
+        (!e.application_event || /[?？]/u.test(e.body??'') && !(e.registered_ad && e.original && recruitmentGreetingLanguage(e.body??''))))) continue
+    candidates.set(idx,last.display_app)
+  }
+  const confirmed=new Set<number>()
+  if (!candidates.size) return confirmed
+  const {recentTurns,control,slots,plan}=await import('./store')
+  const ids=[...new Set(candidates.values())], evidence=new Map<string,ReplyEvidence>()
+  const scoped=db as Client
+  const histories=await recentTurns(scoped,ids,evidence)
+  const settings=await control(scoped), diary=await slots(scoped)
+  const apps=await db.query<import('./store').RecordRow>(
+    'select id,channel,business,contact,owner_id,owner_name,details,stage,slot_id from recruitment.applicants where id=any($1::uuid[])',[ids])
+  for (const [idx,id] of candidates) {
+    const app=apps.rows.find(a=>a.id===id), native=byRow.get(idx)![0], row=rows[idx]
+    const history=histories.get(id), latest=history?.[0]
+    if (!app || app.owner_id || app.owner_name || app.details || !history || !latest || latest.team ||
+        ('waId' in row ? app.channel!=='whatsapp' || app.contact!==row.waId ||
+          !businesses.some(b=>b.code===app.business && b.phoneNumberId===row.phoneNumberId)
+          : app.channel!=='messenger' || app.contact!==row.customer?.id ||
+          !businesses.some(b=>b.code===app.business && b.pageId===row.pageId)) ||
+        latest.inbound_id!==native.id || +latest.received!==+native.created_at || latest.body!==(native.body||'[Attachment]') ||
+        latest.unsafeHistory || latest.restricted || latest.resolved || latest.status || latest.claimed ||
+        history.some(t=>t.reviewProof==='failed') || evidence.get(id)==='failed') continue
+    if ((evidence.get(id)==='finished' || verifiedClosing(app,history,diary,settings.settings)) &&
+        !plan(app,history,settings.settings,diary,undefined,settings).draft) confirmed.add(idx)
+  }
+  return confirmed
+}
+
 /** A display hint for this snapshot only. Do not expose applications, remove
  * conversations, or assume a previous application owns the next message. */
 export async function withRecruitmentOwnership<T extends Summary>(
   channel: Channel, rows: T[], reader?: Pick<Client, 'query'>,
-): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean; recruitmentClosingAck?: boolean; recruitmentCustomerReview?: boolean; recruitmentContext?: boolean; jobAdReview?: true; jobAdFollowup?: true })[]> {
+): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean; recruitmentClosingAck?: boolean; recruitmentCustomerReview?: boolean; recruitmentContext?: boolean; jobAdReview?: true; jobAdFollowup?: true; jobAdFinished?: true; jobAdCorrection?: true; jobAdPrompt?: true })[]> {
   const targets = rows.flatMap((row, idx) => {
     const whatsapp = 'waId' in row
     if (whatsapp !== (channel === 'whatsapp')) return []
@@ -489,8 +606,9 @@ export async function withRecruitmentOwnership<T extends Summary>(
     const business = businesses.find(b => (whatsapp ? b.phoneNumberId : b.pageId) === owner_id)
     const at = whatsapp ? row.lastMessageAt : row.updatedTime
     const incoming_at = row.lastFromCustomer && at && Number.isFinite(new Date(at).getTime()) ? at : null
+    const correction=!!incoming_at && explicitRiderEnquiry((whatsapp ? row.lastSnippet : row.snippet) ?? '')
     return business && contact && /^\d{5,30}$/.test(contact)
-      ? [{ idx, business: business.code, owner_id, contact, incoming_at }] : []
+      ? [{ idx, business: business.code, owner_id, contact, incoming_at, correction }] : []
   })
   if (!targets.length) return rows
   const connection = reader ? null : await connectInboxDatabase().catch(() => null)
@@ -516,27 +634,38 @@ export async function withRecruitmentOwnership<T extends Summary>(
     const pay=payTargets.length ? await verifiedRiderPayQuestions(db,payTargets,'display').catch(()=>new Set<string>()) : undefined
     // Optional legacy verification must not disturb ordinary inbox ownership.
     const extra = await answeredFollowUps(db, channel, rows, byRow).catch(() => new Set<number>())
+    const finished = await finishedHints(db,rows,byRow).catch(()=>new Set<number>())
     return rows.map((row, idx) => {
       const history = byRow.get(idx)
       if (extra.has(idx)) return { ...row, recruitment: true, recruitmentAnswered: true }
       if (!history) return row
       const context=applicationContext(row,history)
+      const explicit=explicitJobHint(row,history)
       if (context || !matchesSnapshot(row, history) || !verifiedExchange(history, channel === 'whatsapp',depth,pay)) {
         const visible=context ? {...row,recruitmentContext:true} : row
-        if (channel !== 'whatsapp') return visible
+        if (explicit) return {...visible,...explicit}
+        if (finished.has(idx)) return {...visible,jobAdFinished:true as const}
+        if (channel !== 'whatsapp') return {...visible,...capturedJobHint(row,history)}
         const list = latestJobExchange(row, history)
         if (list === 'followup') return {...visible, jobAdFollowup:true as const}
         if (list === 'review') return {...visible, jobAdReview:true as const}
-        if (!jobAdReview(row,history)) return visible
+        if (!jobAdReview(row,history)) return {...visible,...capturedJobHint(row,history)}
         const last=history[0]
         return last.application_event && last.kind==='text' && last.original && clearJobFollowup(last.body??'')
           ? {...visible,jobAdFollowup:true as const} : {...visible,jobAdReview:true as const}
       }
-      if (customerReview(history)) return { ...row, recruitment: true, recruitmentCustomerReview: true }
+      if (customerReview(history)) {
+        // This second proof is only for a verified Apply now prompt. A
+        // purchase or conflicting customer hint must stay with customers.
+        const prompt = capturedJobHint(row,history) && isRecruitmentApplyPrompt(history[0].body??'')
+        return { ...row, recruitment: true, recruitmentCustomerReview: true,
+          ...(prompt ? { jobAdReview:true as const, jobAdPrompt:true as const } : {}) }
+      }
       // The exchange is answered even when its final message is a verified
       // acknowledgement. Keep the actual sender and direction intact.
       const closed = closingThanks(channel, history)
-      return { ...row, recruitment: true, ...(closed || answered(channel, history) ? { recruitmentAnswered: true } : {}),
+      return { ...row, recruitment: true, ...explicit, ...(!closed && finished.has(idx) ? {jobAdFinished:true as const} : {}),
+        ...(closed || answered(channel, history) ? { recruitmentAnswered: true } : {}),
         ...(closed ? { recruitmentClosingAck: true } : {}) }
     })
   } catch {

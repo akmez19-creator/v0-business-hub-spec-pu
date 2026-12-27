@@ -56,3 +56,19 @@ it('recognizes the direct provider credit error only on unsent drafting failures
   expect(isProviderHold({ ...error, reason: 'locality_unmatched' })).toBe(false)
   expect(isProviderHold({ ...error, reason: 'send_unavailable' })).toBe(false)
 })
+
+it.each([10,40])('starts fresh and oldest ordinary work alongside provider recovery at limit %i', limit => {
+  const waiting = Array.from({length: 720}, (_, i) => sample(i, i+1).candidate)
+  const old = sample(999, 840)
+  const queue = scheduleProviderRecovery([...waiting, old.candidate], [old.hold], limit)
+  expect(queue).toHaveLength(limit)
+  expect(new Set(queue).size).toBe(limit)
+  expect(queue.slice(0, 3)).toEqual([waiting[0],waiting[1],old.candidate])
+  expect(queue).toContain(waiting[719])
+})
+
+it('does not reserve an automatic retry for a different turn in the same second', () => {
+  const {candidate, hold} = sample(1,30)
+  const first = sample(2,2).candidate
+  expect(scheduleProviderRecovery([first,candidate],[hold],1,new Map([[candidate.key,'other']]))).toEqual([first])
+})

@@ -27,14 +27,16 @@ import { agentBaseUrl, mintAgentSession } from './session'
 import { amendOrder, assistBody, createOrder, extensionBody, fetchCustomerRecord, fetchExtensionSettings, fetchQueues, requestAssist, sendReply, sendRequest, type AgentHttp, type AssistOrder, type AssistResponse } from './client'
 import { amendmentBody, describeAmendmentPlan, planAmendments, primaryOpenOrder, type AmendmentPlan } from './amendments'
 import { queueThreads, selectCandidates, type Candidate } from './candidates'
+import { readQueueHeads, type QueueHead } from './queue-heads'
 import { assistContextChanged, decide, type AddOnTarget } from './gate'
 import { verifySalesOffer } from './sales-offers'
+import { productQuestion } from './product-question'
 import { checkSalesAction } from './sales-policy'
 import { updateFollowups } from './followups'
 import { awaitProbe, holdKey, newProviderState, retryableHolds, scheduleProviderRecovery, servedByMainModel, takeProbe, type ProviderHold, type ProviderState } from './provider-retry'
 import {
   claimInbound, claimProviderRetry, countDrafts, decidedInboundIds, expireReleases, failStaleClaims, finishRun, humanHolds, humanPresence, lastSentReplies, loadConfigs,
-  mauritiusDayStartIso, pausedThreadKeys, providerHolds, providerTurnStillWaiting, releaseClaim, releasedHolds, settleAction, spendReleases, startRun,
+  mauritiusDayStartIso, pausedThreadKeys, providerHolds, providerTurnStillWaiting, releaseClaim, releasedHolds, settleAction, claimReleasedRetry, startRun,
 } from './store'
 
 export type PassOptions = {
@@ -100,8 +102,8 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
     // RELEASED HOLDS GET THEIR OWN CANDIDATES. The queue carries only the newest threads the inbox
     // shows, so "Re-run held" marked 1,895 rows on 26-29 Nov and the passes kept re-reading the same
     // 17 queue threads. Each released hold inside the reply window is resolved by its thread key and
-    // joins the pass once (newest first); the mark is spent whatever happens, and marks older than
-    // the window are expired - WhatsApp cannot be answered after 24 h anyway.
+    // competes for a slot. Only the worker starting that exact retry consumes
+    // its release. Expired releases still leave the queue at 24 hours.
     const windowStart = new Date(now - REPLY_WINDOW_MS).toISOString()
     await expireReleases(windowStart).catch(() => 0)
     const released = await releasedHolds({ sinceIso: windowStart, limit: options.releasedLimit ?? 30 }).catch(() => [])
@@ -115,7 +117,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
     }))).filter((c): c is Candidate => c !== null)
     const allCandidates = [...queued, ...releasedCandidates]
     if (released.length) console.info('[ai-agent] released holds this pass', { released: released.length, threads: releasedByKey.size, resolved: releasedCandidates.length })
-    const [presence, paused, decided, previousReplies, regions, holds] = await Promise.all([
+    const [presence, paused, decided, previousReplies, regions, holds, heads] = await Promise.all([
       humanPresence({ presenceSinceIso: new Date(now - PRESENCE_WINDOW_MS).toISOString(), excludeUserId: identity.userId }),
       pausedThreadKeys(),
       decidedInboundIds(allCandidates.map((c) => c.key)),
@@ -123,18 +125,36 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
       // The panel's locality list, read once per pass like the panel reads it once per session.
       fetchExtensionSettings(http).then((r) => (r.ok && Array.isArray(r.body?.regions) ? r.body.regions : [])).catch(() => [] as string[]),
       providerHolds(allCandidates.map((c) => c.key), released.length > 0),
+      readQueueHeads(allCandidates).catch(() => {
+        // This is a scheduling optimisation. Keep the original transcript
+        // and atomic claim path available when the batch lookup fails.
+        console.warn('[ai-agent] Queue metadata unavailable. Checking individual transcripts.')
+        return new Map<string, QueueHead>()
+      }),
     ])
     // A turn held only because the provider was down is not decided: the
     // customer is still waiting on it, so it goes back through the gate.
     // Recovery must come from an eligible Leads conversation. A manually
     // released historical row cannot bring a different provider hold along.
+    const currentIds = new Map<string, string>()
+    for (const [key, head] of heads) {
+      if (!head.incoming) continue
+      currentIds.set(key, head.id)
+      if (head.decided) decided.add(holdKey(key, head.id))
+    }
     const due = retryableHolds(holds, now).filter(h => h.released ||
       (queuedKeys.has(h.threadKey) && Date.parse(h.inboundAt ?? '') > now - REPLY_WINDOW_MS))
     const retries = new Map(due.map(h => [holdKey(h.threadKey, h.inboundMessageId), h]))
     for (const key of retries.keys()) decided.delete(key)
     const selection = selectCandidates({
-      candidates: allCandidates, configs, pausedKeys: paused, presence, decided,
-      inboundIdOf: (c) => (c.thread.channel === 'comment' ? c.thread.nativeId : null),
+      candidates: allCandidates.filter(c => {
+        const head = heads.get(c.key)
+        if (head && !head.incoming) return false
+        // Resolving an old release is not permission to handle a newer
+        // inbound absent from the eligible Lead Desk list.
+        return !head || queuedKeys.has(c.key) || !!retries.get(holdKey(c.key, head.id))?.released
+      }), configs, pausedKeys: paused, presence, decided,
+      inboundIdOf: (c) => (c.thread.channel === 'comment' ? c.thread.nativeId : currentIds.get(c.key) ?? null),
       // Apply the pass limit after reserving space for the recovery backlog.
       limit: allCandidates.length,
     })
@@ -151,7 +171,8 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
     // Paused threads: a verdict the team gave, recorded once per customer turn.
     for (const c of selection.paused) {
       const inbound = c.thread.channel === 'comment' ? commentInbound(c) : inboundOf(c, await readTranscript(c))
-      if (!inbound) continue
+      if (!inbound || (currentIds.has(c.key) && currentIds.get(c.key) !== inbound.id) ||
+          (!queuedKeys.has(c.key) && !retries.get(holdKey(c.key, inbound.id))?.released)) continue
       const id = await claimInbound({ business: c.business.code, channel: c.thread.channel, threadKey: c.key, customerName: displayName(c), inboundMessageId: inbound.id, inboundAt: inbound.at, customerText: inbound.text })
       if (id === null) continue
       await settleAction(id, { decision: 'held', reason: 'paused_by_agent', reasonDetail: 'An agent paused this thread for the AI.' })
@@ -168,7 +189,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
     }
 
     const today = todayInMauritius()
-    const queue = scheduleProviderRecovery(selection.draft, due, options.limit ?? 40)
+    const queue = scheduleProviderRecovery(selection.draft, due, options.limit ?? 40, currentIds)
     const provider = newProviderState()
     const worker = async () => {
       for (;;) {
@@ -178,7 +199,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
         const tally = summary.businesses[c.business.code]!
         const cfg = configs[c.business.code]
         try {
-          await handleCandidate({ c, cfg, tally, http, identity: identity.userId, today, regions, previousReply: previousReplies.get(c.key) ?? null, decided, remaining, retries, provider })
+          await handleCandidate({ c, expectedId: currentIds.get(c.key), releaseOnly: !queuedKeys.has(c.key), cfg, tally, http, identity: identity.userId, today, regions, previousReply: previousReplies.get(c.key) ?? null, decided, remaining, retries, provider })
         } catch (error) {
           console.error('[ai-agent] thread failed', c.key, error instanceof Error ? error.message : error)
           tally.failed++
@@ -186,8 +207,6 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
       }
     }
     await Promise.all(Array.from({ length: Math.max(1, Math.min(options.concurrency ?? 3, queue.length || 1)) }, worker))
-    // One attempt per release: drafted, skipped (hands-off, human present, newer turn) or thread gone.
-    await spendReleases(released.map((r) => r.id)).catch(() => undefined)
 
     summary.followupsChecked = await updateFollowups({ aiUserId: identity.userId, queue: allCandidates }).catch((error) => {
       console.error('[ai-agent] follow-ups failed', error instanceof Error ? error.message : error)
@@ -204,6 +223,8 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
 }
 
 type HandleArgs = {
+  expectedId?: string
+  releaseOnly: boolean
   c: Candidate
   cfg: AgentConfig
   tally: BusinessTally
@@ -221,7 +242,7 @@ type HandleArgs = {
   provider: ProviderState
 }
 
-async function handleCandidate({ c, cfg, tally, http, identity, today, regions, previousReply, decided, remaining, retries, provider }: HandleArgs): Promise<void> {
+async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, identity, today, regions, previousReply, decided, remaining, retries, provider }: HandleArgs): Promise<void> {
   const skip = (reason: SkipReason) => { tally.skipped[reason] = (tally.skipped[reason] ?? 0) + 1 }
   const thread = c.thread
   // Meta is refusing this app: a Messenger or comment reply cannot go out. On 15 Nov each such turn was
@@ -229,10 +250,13 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
   // undecided instead, so the first pass after the limit lifts answers it. WhatsApp is not affected.
   if (thread.channel !== 'whatsapp' && (await metaRecentlyPaused())) { skip('meta_paused'); return }
   const transcript = await readTranscript(c)
+  const originalMessages = transcript.messages
   const inbound = thread.channel === 'comment' ? commentInbound(c) : inboundOf(c, transcript)
   if (!inbound) { skip('no_inbound'); return }
+  if (expectedId && expectedId !== inbound.id) { skip('context_changed'); return }
   if (decided.has(`${c.key}\u0000${inbound.id}`)) { skip('claimed'); return }
   const retryOf = retries.get(holdKey(c.key, inbound.id)) ?? null
+  if (releaseOnly && !retryOf?.released) { skip('context_changed'); return }
   const automatic = retryOf && !retryOf.released ? retryOf : null
 
   // A human spoke on this thread minutes ago and the customer came back: the
@@ -267,6 +291,7 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
   let assist: AssistResponse
   let attempted = false
   try {
+    if (retryOf?.released && !(await claimReleasedRetry(retryOf))) { skip('claimed'); return }
     if (automatic && !(await claimProviderRetry(automatic))) { skip('claimed'); return }
     // No AI action cancels a delivery. Keep this turn with staff before any
     // sales draft, order creation or amendment, including a recovered turn.
@@ -348,11 +373,21 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
         : null
     }
   }
-  const verdict = decide({
-    channel: thread.channel, business: c.business.code, ordersEnabled: cfg.orders, assist,
+  const gate = {
+    channel: thread.channel, business: c.business.code, ordersEnabled: cfg.orders,
     thread: { outsideWindow: thread.outsideWindow, canSend: thread.canSend, adId: thread.adId },
     openOrders, addOn, previousOutbound: lastOurs?.text ?? previousReply, today,
-  })
+  }
+  let verdict = decide({ ...gate, assist })
+  // Only a fresh first contact, after the ordinary reply gate has passed.
+  // Never reclassify an offer or reuse a model's proposed order fields.
+  const question = verdict.kind === 'send' && !verdict.order && !retryOf && !gate.previousOutbound &&
+    expectedId === inbound.id && assist.salesScope?.kind === 'review'
+    ? await productQuestion(c, originalMessages, assist, actionId).catch(() => null) : null
+  if (question) {
+    assist = { ...assist, reply: question, order: undefined, salesScope: { kind: 'support' } }
+    verdict = decide({ ...gate, ordersEnabled: false, assist })
+  }
   const snapshot = snapshotOf(assist)
 
   if (verdict.kind === 'hold') {
@@ -430,7 +465,12 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
   if (thread.channel !== 'comment') {
     const again = await readTranscript(c)
     const latest = inboundOf(c, again)
-    if (!latest || latest.id !== inbound.id) { await releaseClaim(actionId); skip('context_changed'); return }
+    if (!latest || latest.id !== inbound.id || (question && (again.messages.length !== 1 ||
+        latest.text !== inbound.text || again.messages[0].attachments.length || again.messages[0].edited))) {
+      await releaseClaim(actionId)
+      skip('context_changed')
+      return
+    }
   }
   // AI first: a look at the lead no longer stops the AI, a "Take over" does -
   // and one may have landed during the seconds the draft took. The person has
@@ -441,12 +481,13 @@ async function handleCandidate({ c, cfg, tally, http, identity, today, regions, 
     return
   }
 
-  if (automatic) {
+  if (automatic || question) {
     // Recheck the live switches and acquire the one-time send barrier before
     // the first external write. A failed send must never become a new order.
     const current = (await loadConfigs())[c.business.code]
     if (current.mode !== 'live' || !current.channels[thread.channel] ||
-        (verdict.order && !current.orders) || !(await providerTurnStillWaiting(automatic))) {
+        (verdict.order && !current.orders) || (automatic && !(await providerTurnStillWaiting(automatic)))) {
+      if (question) await releaseClaim(actionId)
       skip('context_changed')
       return
     }

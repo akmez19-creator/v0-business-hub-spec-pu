@@ -7,12 +7,15 @@ import { holdKey } from './provider-retry'
 
 const io = vi.hoisted(() => ({
   record: vi.fn(), amend: vi.fn(), draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
+  verifyFirst: vi.fn(), heads: vi.fn(), fresh: vi.fn(), released: vi.fn(), manual: vi.fn(),
   read: vi.fn(), markRead: vi.fn(), release: vi.fn(),
   forbidden: vi.fn(() => { throw new Error('No network, fresh orders or unrelated business operations in recovery checks') }),
 }))
 
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/recruitment/lookup', () => ({ recruitmentSignal: async () => false }))
+vi.mock('@/lib/messenger/pg', () => ({ connectInboxDatabase: async () => ({query:io.verifyFirst,end:async()=>{}}) }))
+vi.mock('./queue-heads', () => ({ readQueueHeads: io.heads }))
 vi.mock('./identity', () => ({ ensureAiAgentUser: async () => ({ userId: 'agent', email: 'agent@example.invalid' }) }))
 vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ cookieHeader: '' }) }))
 vi.mock('@/lib/facebook/rate-pause', () => ({ metaRecentlyPaused: async () => false }))
@@ -47,14 +50,14 @@ vi.mock('./client', async importOriginal => ({
 vi.mock('./store', () => ({
   loadConfigs: async () => ({ MBM: { ...defaultConfig('MBM'), mode: live ? 'live' : 'off' }, DBM: defaultConfig('DBM') }),
   startRun: async () => 1, finishRun: async () => {}, failStaleClaims: async () => 0,
-  releasedHolds: async () => [], expireReleases: async () => 0, spendReleases: async () => {},
+  releasedHolds: io.released, expireReleases: async () => 0, claimReleasedRetry: io.manual,
   humanPresence: async () => new Map(), pausedThreadKeys: async () => new Set(),
   lastSentReplies: async () => new Map(), humanHolds: async () => false,
   countDrafts: async () => 0, mauritiusDayStartIso: () => '2026-12-20T20:00:00Z',
   decidedInboundIds: async () => new Set(turns.map(t => holdKey(t.hold.threadKey, t.hold.inboundMessageId))),
   providerHolds: async (keys: string[]) => turns.filter(t => t.provider && keys.includes(t.hold.threadKey)).map(t => t.hold),
   claimProviderRetry: io.claim, providerTurnStillWaiting: io.waiting, settleAction: io.settle, releaseClaim: io.release,
-  claimInbound: io.forbidden, linkedOpenOrders: io.forbidden,
+  claimInbound: io.fresh, linkedOpenOrders: io.forbidden,
 }))
 
 const pageId = AI_AGENT_BUSINESSES.find(b => b.code === 'MBM')!.pageId
@@ -86,6 +89,14 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-21T05:00:00Z'))
   vi.resetAllMocks()
   vi.stubGlobal('fetch', io.forbidden)
+  io.verifyFirst.mockImplementation(io.forbidden)
+  io.fresh.mockImplementation(io.forbidden)
+  io.released.mockResolvedValue([])
+  io.manual.mockImplementation(io.forbidden)
+  io.heads.mockImplementation(async () => new Map(turns.map(t => {
+    const m = t.messages.at(-1)!
+    return [t.hold.threadKey, { id: m.id, incoming: !m.fromPage, decided: m.id === t.hold.inboundMessageId }]
+  })))
   io.record.mockImplementation(io.forbidden)
   io.amend.mockImplementation(io.forbidden)
   live = true
@@ -101,6 +112,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   expect(io.forbidden).not.toHaveBeenCalled()
 })
 
@@ -329,4 +341,140 @@ it.each([true, false])('only sends after the amendment reports the actual quanti
   expect(io.send).toHaveBeenCalledTimes(Number(saved))
   if (saved) expect(io.amend.mock.invocationCallOrder[0]).toBeLessThan(io.send.mock.invocationCallOrder[0])
   else expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'order_amend_failed', replyText: null }))
+})
+
+it.each([10, 40])('reaches an older fresh turn behind 500 already-decided DMs at limit %i', async limit => {
+  const waiting = customer(501, 550, false)
+  // Another turn on the same thread, with exactly the same timestamp.
+  waiting.messages[0].id = 'new-native-id'
+  turns = [...Array.from({ length: 500 }, (_, i) => customer(i + 1, i + 1, false)), waiting]
+  io.fresh.mockResolvedValue(502)
+  const summary = await runAiAgentPass(limit === 10 ? 'webhook' : 'cron', { limit })
+  expect(summary.businesses.MBM?.sent).toBe(1)
+  expect(io.fresh).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ inboundMessageId: 'new-native-id' }))
+  expect(io.read.mock.calls.every(([, psid]) => psid === waiting.psid)).toBe(true)
+  expect(io.send).toHaveBeenCalledTimes(1)
+})
+
+it('does not act when an inbound changed between scheduling and the transcript', async () => {
+  io.heads.mockResolvedValue(new Map([[turns[0].hold.threadKey, { id: 'prior-id', incoming: true, decided: false }]]))
+  expect((await pass()).skipped.context_changed).toBe(1)
+  expect(io.claim).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('uses the original transcript and conditional claim when scheduling metadata is unavailable', async () => {
+  io.heads.mockRejectedValue(new Error('offline'))
+  expect((await pass()).sent).toBe(1)
+  expect(io.claim).toHaveBeenCalledTimes(1)
+})
+
+it('does not consume manual releases outside the time or count budget', async () => {
+  turns = [customer(1), customer(2)]
+  for (const t of turns) t.hold.released = true
+  io.released.mockResolvedValue(turns.map(t => t.hold))
+  io.manual.mockResolvedValue(true)
+  await runAiAgentPass('cron', { budgetMs: -1 })
+  expect(io.manual).not.toHaveBeenCalled()
+  await runAiAgentPass('cron', { limit: 1 })
+  expect(io.manual).toHaveBeenCalledTimes(1)
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.send).toHaveBeenCalledTimes(1)
+})
+
+it('requires the manual claim even when the same release is picked up by two passes', async () => {
+  turns[0].hold.released = true
+  io.released.mockResolvedValue([turns[0].hold])
+  io.manual.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+  await Promise.all([pass(), pass()])
+  expect(io.manual).toHaveBeenCalledTimes(2)
+  expect(io.draft).toHaveBeenCalledTimes(1)
+  expect(io.send).toHaveBeenCalledTimes(1)
+})
+
+it('leaves a manual request untouched if staff has since answered', async () => {
+  turns[0].hold.released = true
+  io.released.mockResolvedValue([turns[0].hold])
+  turns[0].messages.push({ id: 'staff-out', text: 'Already answered', fromPage: true, createdTime: ago(1) })
+  await pass()
+  expect(io.manual).not.toHaveBeenCalled()
+  expect(io.read).not.toHaveBeenCalled()
+  expect(io.draft).not.toHaveBeenCalled()
+})
+
+it('leaves an old manual release alone when a new turn is outside the ordinary queue', async () => {
+  turns[0].hold.released = true
+  io.released.mockResolvedValue([turns[0].hold])
+  Object.assign(turns[0].row,{recruitment:true})
+  turns[0].messages.push({ id: 'different', text: 'New question', fromPage: false, createdTime: ago(1) })
+  await pass()
+  expect(io.manual).not.toHaveBeenCalled()
+  expect(io.read).not.toHaveBeenCalled()
+  expect(io.fresh).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+function quantityOpening() {
+  vi.stubEnv('BUILD_AT', ago(60))
+  const item=customer(1,5,false)
+  item.row.snippet = item.messages[0].text = 'I want 2'
+  item.messages[0].id = 'unclaimed'
+  turns = [item]
+  io.verifyFirst.mockResolvedValue({ rows: [{ verified:true }] })
+  io.fresh.mockResolvedValue(101)
+  const draft = response('openai')
+  io.draft.mockResolvedValue({ ...draft,body:{
+    ...draft.body, reply:'Which product would you like to order?', intent:'ready_to_order',
+    readyToOrder:false, missing:['product','phone','locality'],
+    order:{ productId:null, productName:'', salesType:'sale', qty:2, amount:0, contact1:'', contact2:'', region:'', notes:'', sourceDeliveryId:null },
+    salesScope:{kind:'review',detail:'No exact active-ad product could be identified for this enquiry.'},
+  } })
+  return item
+}
+
+it('asks for the product once via the ordinary sender on a verified first quantity enquiry, with no order', async () => {
+  const item = quantityOpening()
+  expect((await pass()).sent).toBe(1)
+  expect(io.verifyFirst).toHaveBeenCalledTimes(1)
+  expect(io.send).toHaveBeenCalledExactlyOnceWith(expect.anything(),expect.objectContaining({
+    path:'/api/inbox/send', body:expect.objectContaining({recipientId:item.psid, text:'Which product would you like? You can send the name or a photo.'}),
+  }))
+  expect(io.settle).toHaveBeenCalledWith(101,expect.objectContaining({decision:'sent',order:null,deliveryId:null}))
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.record).not.toHaveBeenCalled()
+})
+
+it.each(['not original','prior build','unavailable','provider retry','unresolved label'])('retains a product review without a send on %s', async reason => {
+  const item = quantityOpening()
+  if (reason==='prior build') vi.stubEnv('BUILD_AT',ago(4))
+  if (reason==='not original') io.verifyFirst.mockResolvedValue({ rows: [{ verified:false }] })
+  if (reason==='unavailable') io.verifyFirst.mockRejectedValue(new Error('Unavailable'))
+  if (reason==='provider retry') {
+    item.hold.inboundMessageId='unclaimed'
+    item.hold.decidedAt=ago(12)
+    item.provider=true
+  }
+  if (reason==='unresolved label') Object.assign(item.row,{product:'Example item'})
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(expect.any(Number),expect.objectContaining({reason:'sales_offer_unverified'}))
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.amend).not.toHaveBeenCalled()
+})
+
+it('rechecks the sole message and current switches before asking a product question',async()=>{
+  const item=quantityOpening()
+  io.verifyFirst.mockImplementationOnce(async()=> {
+    item.messages[0]={...item.messages[0],text:'Different content, same ID'}
+    return {rows:[{verified:true}]}
+  })
+  await pass()
+  expect(io.release).toHaveBeenCalledWith(101)
+  quantityOpening()
+  io.verifyFirst.mockImplementationOnce(async()=> {
+    live=false
+    return {rows:[{verified:true}]}
+  })
+  await pass()
+  expect(io.release).toHaveBeenCalledTimes(2)
+  expect(io.send).not.toHaveBeenCalled()
 })

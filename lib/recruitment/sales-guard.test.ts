@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { salesView, jobReply, previousReplyId } from './sales-guard'
-import { recruitmentSignal } from './lookup'
+import { recruitmentSignal, freshJobClue } from './lookup'
 import { fromMessenger } from '@/lib/inbox/unified'
 import { normaliseMessages } from '@/lib/inbox/lead-actions'
 import { isWaitingOnUs, newestConversations, presentTranscript } from '@/components/inbox/inbox-behavior'
 
-vi.mock('./lookup', () => ({ recruitmentSignal: vi.fn(async () => true) }))
+vi.mock('./lookup', () => ({ recruitmentSignal: vi.fn(async () => true), freshJobClue: vi.fn(async () => false) }))
 
 const incoming = (text: string) => ({ text, direction: 'in' as const })
 const ours = (text: string) => ({ text, direction: 'out' as const })
@@ -122,4 +122,64 @@ describe('separate recruitment from sales in a shared conversation', () => {
     expect(await jobReply(input)).toBe(true)
     expect(recruitmentSignal).toHaveBeenCalledWith(input)
   })
+})
+
+describe('Private rider openings before the first recruitment scan',()=>{
+  it.each(['whatsapp','messenger'])('requires an exact lookup for a bare vehicle clue on %s',async channel=>{
+    vi.clearAllMocks()
+    const input={channel,inboundId:'bare',text:'Am interested I have my own car'}
+    const clue={...incoming(input.text),at:Date.now()-1000}
+    vi.stubEnv('BUILD_AT',new Date(Date.now()-60_000).toISOString())
+    try {
+      // Being first in a truncated transcript does not establish a job.
+      expect(salesView([clue])).toEqual({held:false,messages:[clue]})
+      vi.mocked(freshJobClue).mockResolvedValueOnce(true)
+      expect(await jobReply(input)).toBe(true)
+      expect(freshJobClue).toHaveBeenCalledExactlyOnceWith(input)
+      expect(recruitmentSignal).not.toHaveBeenCalled()
+      vi.mocked(recruitmentSignal).mockResolvedValueOnce(false)
+      const other={...input,inboundId:'other'}
+      expect(await jobReply(other)).toBe(false)
+      expect(freshJobClue).toHaveBeenLastCalledWith(other)
+      expect(recruitmentSignal).toHaveBeenCalledExactlyOnceWith(other)
+    } finally {vi.unstubAllEnvs()}
+  })
+  it.each([{adId:'product'}, {adName:'Mini fan'}, {campaignName:'Portable Fan'}, {outboundId:'last-offer'}])(
+    'does not treat a licence or vehicle clue as context-free with %j',async source=>{
+      vi.clearAllMocks()
+      const request={channel:'messenger',inboundId:'candidate',text:'Interested I have a van',...source}
+      vi.mocked(recruitmentSignal).mockResolvedValueOnce(false)
+      expect(await jobReply(request)).toBe(false)
+      expect(freshJobClue).not.toHaveBeenCalled()
+      expect(recruitmentSignal).toHaveBeenCalledExactlyOnceWith(request)
+    })
+  it('does not look up a private opening for a public comment',async()=>{
+    vi.clearAllMocks()
+    vi.mocked(recruitmentSignal).mockResolvedValueOnce(false)
+    expect(await jobReply({channel:'comment',inboundId:'note',text:'Interested I have a van'})).toBe(false)
+    expect(freshJobClue).not.toHaveBeenCalled()
+  })
+  it.each(['No im asking for the work application','No, I’ve seen the post for delivery driver!',
+    'I have a van how much do you pay per parcel?'])(
+    'separates an explicit correction despite the product ad and returns the next standalone sale · %s',async text=>{
+      vi.clearAllMocks()
+      const now=Date.now()
+      vi.stubEnv('BUILD_AT',new Date(now-60_000).toISOString())
+      try {
+        const before={...ours('The glue costs Rs 475.'),at:now-10_000}
+        const correction={...incoming(text),at:new Date(now-9000).toISOString()}
+        const application=[before,correction,{...ours('Which town do you live in?'),at:now-8000},
+          {...incoming('Curepipe 55550000'),at:now-7000}]
+        expect(salesView(application)).toEqual({held:true,messages:[before]})
+        const after={...incoming('I want to buy the glue.'),at:now-6000}
+        expect(salesView([...application,after])).toEqual({held:false,messages:[before,after]})
+        for (const channel of ['whatsapp','messenger']) {
+          const context={channel,inboundId:'role',adId:'product',adName:'Nail Free Glue',text}
+          expect(await jobReply(context)).toBe(true)
+          expect(await jobReply({...context,inboundId:'sale',text:after.text})).toBe(false)
+        }
+        expect(freshJobClue).not.toHaveBeenCalled()
+        expect(recruitmentSignal).not.toHaveBeenCalled()
+      } finally {vi.unstubAllEnvs()}
+    })
 })

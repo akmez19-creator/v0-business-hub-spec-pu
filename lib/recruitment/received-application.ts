@@ -8,14 +8,16 @@ import {attachmentHold, CHANNEL_HELD, CHECKED, FOLLOWUP_HELD, maxWait, PRIVATE_R
 import {possiblePurchase} from './customer-request'
 import {priorStop} from './protected-input'
 import {formClarification} from './form-clarification'
-import {receiptForm} from './staff-receipts'
+import {newRoutingTurn} from './rider-intent'
+import {freshEnquiry,enquiryAnswer} from './fresh-enquiry'
+import {receiptForm,verifyStaffReceipts} from './staff-receipts'
 import {verifiedRoutineQuestion} from './routine-question'
 import {intakeRegionAnswer} from './work-regions'
 import {payAnswer} from './questions'
 
-type Event=PrivateEvent & {available:boolean, deliveryReceipt:boolean, editTarget:string|null,
+type Event=PrivateEvent & {rawUnavailable:boolean, originalType:string, available:boolean, deliveryReceipt:boolean, editTarget:string|null,
   editedBody:string|null, verifiedDocument:boolean, positiveTarget:string|null,receiptOpening:boolean,outsideReceipt?:string|null}
-export type Evidence={events:Pick<Event,"id"|"direction"|"body"|"created_at"|"originalType">[],count:number,kind:'form'|'vehicle'|'hours'|'preference'|'office'|'work'|'area'|'file'|'licence'|'interest'|'photo'|'flexible'|'offer'|'partTime'|'vehicleLicence'|'rateInterest',receipts:number}
+export type Evidence={events:Pick<Event,"id"|"direction"|"body"|"created_at"|"originalType">[],count:number,kind:'staffEnquiry'|'form'|'vehicle'|'hours'|'preference'|'office'|'work'|'area'|'file'|'licence'|'interest'|'photo'|'flexible'|'offer'|'partTime'|'vehicleLicence'|'rateInterest',receipts:number}
 const known=new Set([attachmentHold,CHECKED,CHANNEL_HELD,FOLLOWUP_HELD])
 const normal=(s:string)=>s.trim().replace(/\s+/gu,' ')
 const risk=(s:string)=>possiblePurchase(s) || priorStop(s.replace(/[^\p{L}\d]+/gu,' ')) ||
@@ -121,6 +123,26 @@ export function receivedApplication(turns:Turn[],rows:Event[],sender?:string):Ev
   if (!t || receipts<0 || t.staffReceipts || t.acknowledged ||
       turns.some(x=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
         x.status && x.status!=='sent' || risk(x.body))) return
+  // A new question following the two exact receipts must stand on its
+  // own. Verify the earlier form independently, then reserve only the
+  // applicant's new message. A licence class isn't proof of validity.
+  if (turns.length===3 && rows.length===6 && rows[4].body==='Will get back to you' &&
+      newRoutingTurn(t.received) && freshEnquiry(t.body)) {
+    const latest=rows[5], receipt=rows[4], before=turns.slice(1).map(x=>({...x}))
+    if (t.team || t.reply || t.claimed || t.sent_at || t.status || t.outbound_id ||
+        t.reason && !known.has(t.reason) && t.reason!==PRIVATE_REVIEW ||
+        !rows[0].registered || !latest.original || !plain(t,latest,receipt) ||
+        receipt.created_at>=latest.created_at || +latest.created_at-+receipt.created_at>=86400000 ||
+        rows.some(e=>!e.available || !e.unowned || !e.intact || e.failed || e.quote || e.quoteSender ||
+          e.app!==latest.app || e.channel!=='whatsapp' || !e.id || e.id.startsWith('local-') ||
+          e.originalType!=='text' || e.direction==='out' && !staff(e)) ||
+        new Set(rows.map(e=>e.id)).size!==rows.length || before.some(x=>x.staffReceipts || x.acknowledged ||
+          x.storedReason && !known.has(x.storedReason))) return
+    verifyStaffReceipts(before,rows.slice(0,-1),sender)
+    if (before[0].staffReceipts?.length!==2) return
+    const events=rows.map(({id,direction,body,created_at,originalType})=>({id,direction,body,created_at,originalType}))
+    return {events,count:1,kind:'staffEnquiry',receipts:0}
+  }
   if (!receipts && turns.length>2 && turns[1].reply===preferredAreas)
     return regionAfterForm(turns,rows,sender)
   if (!receipts && turns.length>2 && (turns[1].reply===questions.licence ||
@@ -307,7 +329,11 @@ export function originalAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],w
       Date.now()-+t.received>=maxWait || turns.slice(0,proof.count).some(x=>x.received<=c.mode_since ||
         x.resolved || x.restricted || x.unsafeHistory || x.status || x.reply || x.sent_at || x.claimed || x.outbound_id)) return null
   let draft:string
-  if (proof.kind==='offer' || proof.kind==='rateInterest') {
+  if (proof.kind==='staffEnquiry') {
+    const reply=enquiryAnswer(t,s,diary,'Is your driving licence currently valid?')
+    if (!reply) return null
+    draft=reply
+  } else if (proof.kind==='offer' || proof.kind==='rateInterest') {
     if (proof.kind==='rateInterest') {
       const rate=payAnswer(s.rate,'own','en')
       if (!rate || turns[1].reply!==rate+rateQuestion) return null

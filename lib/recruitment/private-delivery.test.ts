@@ -1,3 +1,4 @@
+import { staffEnquiry } from './fresh-enquiry'
 import { applicationReceipt } from './application'
 import { readFileSync } from 'node:fs'
 import { PGlite } from '@electric-sql/pglite'
@@ -6,7 +7,7 @@ import { interviewConfirmation, invitation } from './invitations'
 import { LEGACY_STAFF_FORM } from './staff-form'
 import { withWorkRegionPrompt } from './work-regions'
 import { deliver } from './delivery'
-import { ownerOf } from './ingest'
+import { ingest, ownerOf } from './ingest'
 import { PRIVATE_HELD, PRIVATE_REVIEW, attachmentHold, CHECKED, pendingReplies } from './pending'
 import { backgroundQueue, readDesk, transaction } from './store'
 
@@ -1409,3 +1410,91 @@ it.each(['Yes I have, I live in Unknown Place','Yes I have, I live in Rose Belle
     expect(mocks.send).not.toHaveBeenCalled()
     await unchanged()
   })
+
+async function questionAfterReceipt(body:string) {
+  await staffReceipts()
+  vi.stubEnv('BUILD_AT',new Date(Date.now()-600_000).toISOString())
+  await pg.exec(`update whatsapp_messages set id='details',raw=jsonb_set(raw,'{id}','"details"') where id='latest';
+    update recruitment.turns set inbound_id='details' where inbound_id='latest'`)
+  const stamp=Math.floor(Date.now()/1000)-180
+  const created_at=new Date(stamp*1000)
+  const raw={type:'text',id:'latest',from:contact,text:{body},timestamp:String(stamp),
+    _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+  await pg.query("insert into whatsapp_messages values ($1,$2,'latest','in',$3,$4,$5,null,'text',null,null)",
+    [owner,contact,body,created_at,raw])
+  const verify=()=>transaction(db=>staffEnquiry(db,{channel:'whatsapp',owner,contact,id:'latest',body,created_at,
+    previous:'Will get back to you',previous_id:'receipt'}),true)
+  const record=()=>pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reason)
+    select 'whatsapp',id,$1,created_at,body,$2 from whatsapp_messages where id='latest'`,[id,CHECKED])
+  return {verify,record}
+}
+
+it.each([
+  ['Hi, I’m still interested in the rider job',/following up/],
+  ['Can I have more details on the job?',/Riders deliver parcels/],
+  ['Are there any interview slots available?',/interview calendar/],
+] as const)('answers a fresh enquiry after staff receipts once without booking: %s',async(body,pattern)=>{
+  const {verify,record}=await questionAfterReceipt(body)
+  expect(await verify()).toBe(true)
+  await record()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(pattern))
+  expect(mocks.send.mock.calls[0][2]).toContain('Is your driving licence currently valid?')
+  expect(mocks.send.mock.calls[0][2]).not.toMatch(/Alex|51111111|Toyota|Reply YES|interview is confirmed/)
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it.each(['Yes','Interested but cancel my order','More details? Stop','When is the interview? Can I buy one?'])(
+  'rejects mixed, ambiguous and opt-out enquiries after staff receipts: %s',async body=>{
+    const {verify}=await questionAfterReceipt(body)
+    expect(await verify()).toBe(false)
+  })
+
+it('checks the build cutoff, original form and staff delivery before and after queueing',async()=>{
+  const {verify,record}=await questionAfterReceipt('More details please')
+  vi.stubEnv('BUILD_AT',new Date().toISOString())
+  expect(await verify()).toBe(false)
+  vi.stubEnv('BUILD_AT',new Date(Date.now()-600_000).toISOString())
+  await pg.exec("update whatsapp_messages set status='failed' where id='ack'")
+  expect(await verify()).toBe(false)
+  await pg.exec("update whatsapp_messages set status='delivered' where id='ack'")
+  expect(await verify()).toBe(true)
+  await record()
+  await queue()
+  await pg.exec("update whatsapp_messages set raw=raw||'{\"edit\":{}}' where id='details'")
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it('ingests a new generic follow-up only with the exact staff receipt and registered recruitment exchange',async()=>{
+  await questionAfterReceipt('More details please')
+  await pg.exec(`create table messenger_conversations(page_id text,psid text,customer_name text,last_message_at timestamptz);
+    create table inbox_ad_clicks(channel text,page_id text,customer_id text,ad_id text,ad_name text,clicked_at timestamptz);
+    alter table whatsapp_conversations add column profile_name text,add column last_message_at timestamptz default now();
+    alter table whatsapp_messages add column ad_headline text;
+    update recruitment.control set installed_at=now()-interval '1 hour',last_scan=now()-interval '5 minutes';`)
+  try {
+    const scan=()=>transaction(db=>ingest(db))
+    await pg.exec("update whatsapp_messages set status='failed' where id='ack'")
+    expect(await scan()).toEqual([])
+    await pg.exec("update whatsapp_messages set status='delivered' where id='ack'")
+    expect(await scan()).toEqual([{id,inbound:'latest'}])
+    await run()
+    expect(mocks.send).not.toHaveBeenCalled()
+    await queue()
+    await run()
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('Riders deliver parcels'))
+    expect(mocks.model).not.toHaveBeenCalled()
+    await unchanged()
+  } finally {
+    await pg.exec(`drop table messenger_conversations,inbox_ad_clicks;
+      alter table whatsapp_conversations drop column profile_name,drop column last_message_at;
+      alter table whatsapp_messages drop column ad_headline;`)
+  }
+})

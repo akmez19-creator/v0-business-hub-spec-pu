@@ -23,7 +23,7 @@ export function needsCall(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' |
   return age >= CALL_AFTER_MS && age <= CALL_WINDOW_MS && callStillOpen(row.call, now)
 }
 
-type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment' | 'recruitmentAnswered' | 'recruitmentCustomerReview' | 'jobAdReview' | 'jobAdFollowup' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'> & Partial<Pick<UnifiedThread, 'channel'>>
+type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment' | 'recruitmentAnswered' | 'recruitmentCustomerReview' | 'jobAdReview' | 'jobAdFollowup' | 'jobAdFinished' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'> & Partial<Pick<UnifiedThread, 'channel'>>
 
 /** A direct link may open one matching conversation without inserting it into
  * customer lists or granting the same exception to the next selection. */
@@ -62,6 +62,12 @@ export function manualCustomerReview(row: Outcome): boolean {
 
 /** Manual Lead Desk visibility is broader than the shared sales AI queue. */
 export function leadWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
+  const job=jobAdList(row)
+  if (job==='finished') return false
+  // A sales courtesy heuristic cannot close a verified application or a
+  // question still in checks. Explicit staff outcomes still take priority.
+  if (job) return isLeadVisible(row) && (row.stage==='awaiting' || row.stage==='new') &&
+    !row.done && !row.mark && !row.answeredByPhone
   if (isClientThread(row)) return isWaitingOnUs(row)
   if (manualCustomerReview(row)) {
     return isLeadVisible(row) && (row.stage === 'awaiting' || row.stage === 'new') && !isClosed(row) && !row.answeredByPhone
@@ -73,9 +79,10 @@ export function leadWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'
 // Lead Desk display only. Do not use an ad label, a previous contact or
 // a generic context hint as authority for rerouting or sending a message.
 export function jobAdList(row: Outcome) {
-  if (row.channel !== 'whatsapp' || row.recruitment || row.recruitmentCustomerReview) return null
-  if (row.jobAdReview === true && !row.jobAdFollowup) return 'job-review'
-  if (row.jobAdFollowup === true && !row.jobAdReview) return 'recruitment'
+  if (row.channel !== 'whatsapp' && row.channel !== 'messenger') return null
+  if (row.jobAdFinished) return !row.jobAdReview && !row.jobAdFollowup && !row.recruitmentCustomerReview ? 'finished' : null
+  if (row.jobAdReview === true && !row.jobAdFollowup && (!row.recruitment || row.recruitmentCustomerReview)) return 'job-review'
+  if (row.jobAdFollowup === true && !row.jobAdReview && !row.recruitmentCustomerReview) return 'recruitment'
   return null
 }
 
@@ -85,7 +92,8 @@ export function jobReviewWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByP
 
 // Only a verified, exclusively private application belongs in Recruitment.
 export function privateRecruitmentWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
-  if (jobAdList(row) === 'recruitment') return leadWaiting(row)
+  const job=jobAdList(row)
+  if (job) return job === 'recruitment' && leadWaiting(row)
   return (row.channel === 'messenger' || row.channel === 'whatsapp') && row.recruitment === true && !manualCustomerReview(row) && leadWaiting(row)
 }
 
@@ -198,7 +206,7 @@ export function newestConversations<T extends Pick<UnifiedThread, 'key' | 'updat
     if (view === 'needs-reply-24h') return leadWaiting24h(row, now)
     if (view === 'client-silent-24h') return clientSilentWithin(row, NEEDS_REPLY_WINDOW_MS, now)
     if (view === 'client-silent') return isAwaitingCustomer(row)
-    if (view === 'closed') return isClosed(row) && !leadWaiting(row)
+    if (view === 'closed') return jobAdList(row)==='finished' || isClosed(row) && !leadWaiting(row)
     return leadWaiting(row)
   }
   return rows.filter(keep)

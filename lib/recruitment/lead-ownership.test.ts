@@ -999,3 +999,88 @@ it.each([
   await pg.exec("update whatsapp_messages set body='How can we help?' where id='2'")
   expect(await result(row)).toEqual(row)
 })
+
+it.each(['No im asking for the work application','No, I’ve seen the post for delivery driver!'])(
+  'shows an explicit correction to a product campaign without assigning sales ownership · %s',async body=>{
+    const row=await reviewMessage(body,'text',{referral:{source_type:'ad',source_id:'product'}})
+    await pg.exec("update whatsapp_messages set ad_id='product' where id='3'")
+    expect(await result(row)).toEqual({...row,jobAdCorrection:true,jobAdFollowup:true})
+    await pg.exec("update whatsapp_messages set raw=raw||'{\"imported\":true}'")
+    expect(await result(row)).toEqual(row)
+    await pg.exec("update whatsapp_messages set raw=raw-'imported'")
+    await wa(1,'How much is this?')
+    expect(await result(row)).toEqual(row)
+  })
+
+it.each(['Apply now','Interested I have a van','No im asking for the work application and a tape',
+  'I need to cancel my order','I want two','How much?'])('never overrides a product with a vague or mixed message · %s',async body=>{
+    const row=await reviewMessage(body,'text',{referral:{source_type:'ad',source_id:'product'}})
+    await pg.exec("update whatsapp_messages set ad_id='product' where id='3'")
+    expect(await result(row)).toEqual(row)
+  })
+
+it('keeps a captured WhatsApp Apply now under job checks only with a delivered job prompt and matching quote',async()=>{
+  await trackedPrompt()
+  const row=await reviewMessage('Apply now','text',{context:{id:'2'}})
+  await claim(3,'Apply now')
+  const existing={...row,recruitment:true,recruitmentCustomerReview:true}
+  expect(await result(row)).toEqual({...existing,jobAdReview:true,jobAdPrompt:true})
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{context,id}','\"other\"') where id='3'")
+  expect(await result(row)).toEqual(existing)
+  await pg.exec("update whatsapp_messages set raw=raw-'context' where id='3'; update whatsapp_messages set status='pending' where id='2'")
+  expect(await result(row)).toEqual(existing)
+})
+
+async function messengerBurst(body:string,ad='registered') {
+  await pg.exec(`update recruitment.control set settings='{"adIds":["registered"]}'`)
+  const raw=(id:string,text:string)=>({sender:{id:person},recipient:{id:pageId},message:{mid:id,text}})
+  const greeting='Hello! Can I get more info on this?'
+  await pg.query(`insert into messenger_messages values ($1,$2,'1','in',$3,$4,null,$5), ($1,$2,'2','in',$6,$7,null,$8)`,
+    [pageId,person,greeting,when(1),{...raw('1',greeting),referral:{ad_id:ad}},body,when(2),raw('2',body)])
+  await claim(2,body,false,'messenger')
+  const row={...messenger,updatedTime:when(2),snippet:body,snapshotMid:'2'}
+  return {row,read:async()=> (await withRecruitmentOwnership('messenger',[row]))[0]}
+}
+it.each(['Apply now','Interested I have a van','How much do you pay?'])(
+  'checks a captured Messenger reply against the registered referral of the same burst · %s',async text=>{
+    const {read,row}=await messengerBurst(text)
+    expect(await read()).toEqual({...row,jobAdReview:true})
+    await pg.exec("update messenger_messages set raw=jsonb_set(raw,'{recipient,id}','\"other\"') where mid='2'")
+    expect(await read()).toEqual(row)
+  })
+it.each(['I want one','When can I get my order?','Can I apply for a job and get the price?', 'Stop','How much?'])(
+  'a Messenger job referral cannot override a product, complaint or opt-out · %s',async text=>{
+    const {read,row}=await messengerBurst(text)
+    expect(await read()).toEqual(row)
+  })
+it('verifies an explicit Messenger correction against sender, page, text and original referral',async()=>{
+  const body='No im asking for the work application'
+  const {read,row}=await messengerBurst(body,'product')
+  await pg.exec("delete from messenger_messages where mid='1'; update messenger_messages set raw=raw||'{\"referral\":{\"ad_id\":\"product\"}}'")
+  expect(await read()).toMatchObject({...row,jobAdCorrection:true,jobAdFollowup:true})
+  await pg.exec("update messenger_messages set raw=jsonb_set(raw,'{message,text}','\"price?\"')")
+  expect((await read()).jobAdCorrection).toBeUndefined()
+})
+
+it('reuses the overview closing evidence for an exact courtesy only and reopens on a question',async()=>{
+  const body='What about fuel?', answer='I don’t have confirmed details about fuel yet.'
+  const input=async(n:number,text:string)=>{
+    const row=await reviewMessage(text,'text',{timestamp:String(Date.parse(when(n))/1000)},n)
+    await claim(n,text)
+    return row
+  }
+  await input(1,body)
+  await wa(2,answer,'out','text','read')
+  await pg.query("update recruitment.turns set status='sent',claimed=received+interval '1 ms',sent_at=$1,reply=$2,outbound_id='2'",[when(2),answer])
+  await pg.exec("update whatsapp_messages set raw='{}' where id='2'")
+  const row=await input(3,'Thanks a lot!')
+  vi.useFakeTimers({toFake:['Date']})
+  vi.setSystemTime(new Date(when(8)))
+  try {
+    expect(await result(row)).toEqual({...row,recruitment:true,jobAdFinished:true})
+    await pg.exec("update whatsapp_messages set status='failed' where id='2'")
+    expect((await result(row)).jobAdFinished).toBeUndefined()
+    await pg.exec("update whatsapp_messages set status='read' where id='2'")
+    expect((await result(await input(4,'Thanks, what about shifts?'))).jobAdFinished).toBeUndefined()
+  } finally { vi.useRealTimers() }
+})

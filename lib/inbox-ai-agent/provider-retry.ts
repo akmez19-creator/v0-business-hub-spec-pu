@@ -23,6 +23,7 @@ export type ProviderHold = {
   decision?: 'held' | 'failed'
   decidedAt: string | null
   released?: boolean
+  requestedAt?: string | null
 }
 
 const PROVIDER_FAILURE = /every provider failed|out of credits|no credits|insufficient credits|positive credit balance|at (?:its|their) limit|rate.?limit|quota|Too Many Requests|insufficient_quota/i
@@ -55,11 +56,13 @@ export function retryableHolds(holds: ProviderHold[], now: number, retryAfterMs 
  * the first 40 slots on every pass. Use time only to rank the queue. The
  * transcript and the conditional claim must still match the exact message.
  */
-export function scheduleProviderRecovery(candidates: Candidate[], due: ProviderHold[], limit: number): Candidate[] {
+export function scheduleProviderRecovery(candidates: Candidate[], due: ProviderHold[], limit: number, currentIds?: ReadonlyMap<string, string>): Candidate[] {
   if (limit <= 0) return []
   const waiting = new Map<string, ProviderHold>()
   for (const hold of due) {
     if (hold.released || !hold.inboundAt) continue
+    const current = currentIds?.get(hold.threadKey)
+    if (current && current !== hold.inboundMessageId) continue
     const prior = waiting.get(hold.threadKey)
     if (!prior || Date.parse(hold.inboundAt) > Date.parse(prior.inboundAt!)) waiting.set(hold.threadKey, hold)
   }
@@ -68,8 +71,9 @@ export function scheduleProviderRecovery(candidates: Candidate[], due: ProviderH
   for (const candidate of candidates) {
     const hold = waiting.get(candidate.key)
     const at = Date.parse(hold?.inboundAt ?? '')
-    if (hold && Number.isFinite(at) && (candidate.thread.channel === 'comment'
-      ? hold.inboundMessageId === candidate.thread.nativeId
+    const current = candidate.thread.channel === 'comment' ? candidate.thread.nativeId : currentIds?.get(candidate.key)
+    if (hold && Number.isFinite(at) && (current
+      ? hold.inboundMessageId === current
       : Math.floor(at / 1000) === Math.floor(Date.parse(candidate.thread.updatedAt ?? '') / 1000))) {
       recovery.push({ candidate, at })
     } else {
@@ -80,7 +84,20 @@ export function scheduleProviderRecovery(candidates: Candidate[], due: ProviderH
   // even during a large outage, and use spare capacity for either side.
   recovery.sort((a, b) => a.at - b.at)
   const reserved = Math.min(recovery.length, Math.ceil(limit / 3))
-  const fresh = ordinary.slice(0, limit - reserved)
+  // Leave most slots for new arrivals. When work spills into another
+  // pass, take every fourth ordinary turn from the oldest end. Keep the
+  // existing ordering for ties and the reserved provider slots unchanged.
+  const slots = limit - reserved
+  const fresh = ordinary.slice(0, slots)
+  if (ordinary.length > slots && slots >= 2) {
+    const time = (c: Candidate) => Date.parse(c.thread.updatedAt ?? '')
+    const ordered = [...ordinary].sort((a, b) => time(b) - time(a))
+    let newest = 0, oldest = ordered.length - 1
+    for (let i = 0; i < slots; i++) {
+      const takeOld = (i % 4 === 3 || (slots < 4 && i === slots - 1)) && time(ordered[oldest]) < time(ordered[newest])
+      fresh[i] = takeOld ? ordered[oldest--] : ordered[newest++]
+    }
+  }
   const queue: Candidate[] = []
   let next = 0
   // A busy pass can reach its time budget before its count limit. Put one

@@ -42,6 +42,7 @@ const groupOverrides: Record<string, NavigationGroup> = {
   '/dashboard/duplicate-orders': 'customers',
   '/dashboard/ads': 'intelligence',
   '/dashboard/ai-agent': 'intelligence',
+  '/dashboard/mega-ai': 'intelligence',
   '/dashboard/reply-audit': 'intelligence',
 }
 const labelOverrides: Record<string, string> = {

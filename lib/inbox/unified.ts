@@ -14,6 +14,7 @@ import type { ThreadStar } from './thread-stars'
 import type { CallRecord } from './call-list'
 import { isOrderConfirmationMessage } from './assist-prompt'
 import { whatsappConversationKey } from './whatsapp-identity'
+import { explicitRiderEnquiry } from '../recruitment/rider-intent'
 
 export type UnifiedChannel = 'messenger' | 'whatsapp' | 'comment'
 
@@ -31,6 +32,7 @@ export type UnifiedThread = {
   /** Display only. Never authorise a reply or identify an applicant from these hints. */
   jobAdReview?: boolean
   jobAdFollowup?: boolean
+  jobAdFinished?: boolean
   /** Public job questions have their own queue and manual reply path. */
   jobAdComment?: boolean
   jobCommentAnswered?: boolean
@@ -156,6 +158,11 @@ export type ThreadAdClick = {
 
 /** Attribution fields the API attaches to every channel row alike. */
 type AttributedRow = {
+  jobAdReview?: boolean
+  jobAdFollowup?: boolean
+  jobAdFinished?: boolean
+  jobAdCorrection?: boolean
+  jobAdPrompt?: boolean
   adClickedAt?: string | null
   adHistory?: ThreadAdClick[]
   product?: string | null
@@ -205,8 +212,6 @@ export function effectiveDone(doneAt: string | null | undefined, updatedAt: stri
 }
 
 export type WhatsAppRow = AttributedRow & {
-  jobAdReview?: boolean
-  jobAdFollowup?: boolean
   waId: string
   recruitment?: boolean
   recruitmentAnswered?: boolean
@@ -235,6 +240,26 @@ export type WhatsAppRow = AttributedRow & {
   latestAdAt?: string | null
 }
 
+// A server hint belongs only to the latest private message. Never change
+// the Sales flags, the message direction or the stored product attribution.
+function jobDisplay(c: MessengerRow | WhatsAppRow) {
+  if (c.lastFromCustomer!==true || c.recruitmentAnswered || c.recruitmentClosingAck ||
+      ('waId' in c && c.orderOnFileAt) ||
+      [c.jobAdReview,c.jobAdFollowup,c.jobAdFinished].filter(flag=>flag===true).length!==1) return {}
+  const text=('waId' in c ? c.lastSnippet : c.snippet) ?? ''
+  if (c.jobAdCorrection) {
+    return c.jobAdFollowup && !c.recruitmentCustomerReview && !c.jobAdPrompt && explicitRiderEnquiry(text)
+      ? {jobAdFollowup:true} : {}
+  }
+  if (c.productId || c.product?.trim() && !/^apply now$/i.test(c.product.trim())) return {}
+  if (c.recruitmentCustomerReview || c.jobAdPrompt)
+    return c.jobAdReview && c.recruitment && c.recruitmentCustomerReview && c.jobAdPrompt &&
+      /\bapply\s+now\b/i.test(text) ? {jobAdReview:true} : {}
+  if (c.jobAdFinished) return text.trim() && !/[?？]/u.test(text) ? {jobAdFinished:true} : {}
+  if (c.recruitment) return {}
+  return c.jobAdReview ? {jobAdReview:true} : {jobAdFollowup:true}
+}
+
 export function fromMessenger(c: MessengerRow): UnifiedThread {
   const updatedAt = c.updatedTime ?? null
   const done = effectiveDone(c.doneAt, updatedAt)
@@ -248,6 +273,7 @@ export function fromMessenger(c: MessengerRow): UnifiedThread {
     ...(c.recruitment === true ? { recruitment: true, recruitmentAnswered: c.recruitmentAnswered === true } : {}),
     ...(c.recruitment && c.recruitmentCustomerReview ? { recruitmentCustomerReview: true } : {}),
     ...(c.recruitmentContext && !c.recruitment ? { recruitmentContext: true } : {}),
+    ...jobDisplay(c),
     nativeId: c.id,
     name: c.customer?.name?.trim() || 'Facebook user',
     snippet: c.snippet ?? '',
@@ -285,10 +311,7 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
     ...(c.recruitment === true ? { recruitment: true, recruitmentAnswered: c.recruitmentAnswered === true } : {}),
     ...(c.recruitment && c.recruitmentCustomerReview ? { recruitmentCustomerReview: true } : {}),
     ...(c.recruitmentContext && !c.recruitment ? { recruitmentContext: true } : {}),
-    ...(!c.recruitment && !c.recruitmentCustomerReview && !c.productId && !c.orderOnFileAt && lastFromCustomer
-      && (!c.product?.trim() || /^apply now$/i.test(c.product.trim()))
-      ? c.jobAdFollowup === true && !c.jobAdReview ? { jobAdFollowup: true }
-        : c.jobAdReview === true && !c.jobAdFollowup ? { jobAdReview: true } : {} : {}),
+    ...jobDisplay(c),
     nativeId: c.waId,
     name: c.profileName?.trim() || c.waId,
     snippet: c.lastSnippet ?? '',
@@ -443,7 +466,8 @@ export function filterThreads(
     }
   if (!words.length) return true
   const haystack = searchText(
-  r.name, r.snippet, r.source, r.adName, r.product, r.campaignName, r.adId, isClientThread(r) ? null : 'recruitment',
+  r.name, r.snippet, r.source, r.adName, r.product, r.campaignName, r.adId,
+  !isClientThread(r) || r.jobAdFollowup || r.jobAdReview || r.jobAdFinished ? 'recruitment' : null,
   )
   // The phone is searched on digits alone so "5250 1972", "+230 5250 1972"
   // and "23052501972" all reach the same WhatsApp thread.

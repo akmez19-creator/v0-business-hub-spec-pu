@@ -23,7 +23,8 @@ import { roleQuestion } from './role-questions'
 import { continuationQuestion } from './continuation-questions'
 import { routineReply, reviewAfterReply } from './follow-up-replies'
 import { interviewSummary } from './interview-summary'
-import { jobQuestion } from './questions'
+import { jobQuestion, intakeQuestions, interviewLanguage, payAnswer } from './questions'
+import { clarifyRider, explicitRiderEnquiry, jobInterestClue, newRoutingTurn, riderRateQuestion } from './rider-intent'
 import { nextVisitOffer } from './visit-questions'
 import { alternateDateReply, windowText } from './invitations'
 import { workRegionResponse, workRegions } from './work-regions'
@@ -183,6 +184,18 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
     return {...empty,reason:'Check the latest invitation and available interview times.',routine:true}
   const facts=applicantFacts(turns)
   const text=pending.map(x=>x.body).join('\n')
+  if (controls && !reading && !previous && turns.length===1 && !t.acknowledged && !t.unsafeHistory &&
+      !t.hasUpload && !a.owner_name && !a.slot_id && !a.details && a.stage==='new' && a.channel!=='manual' &&
+      t.received>controls.mode_since && newRoutingTurn(t.received) && settings.intake==='open' &&
+      settings.mode==='automatic' && settings.collect && settings.faq && jobInterestClue(text)) {
+    if (!explicitRiderEnquiry(text)) return {open:true,draft:clarifyRider,automatic:true,reason:null,routine:true,verifyOpening:true}
+    const lang=interviewLanguage(text,'')
+    const start=riderRateQuestion(text) ? payAnswer(settings.rate,facts.vehicle,lang) :
+      lang==='fr'?'Merci pour votre intérêt pour le poste de livreur.' :
+      lang==='mfe'?'Mersi pou ou lintere pou travay livreur.' : 'Thanks for your interest in rider recruitment.'
+    const next=intakeQuestions(facts,lang).slice(0,2).join(' ')
+    if (start && next) return {open:true,draft:start+' '+next,automatic:true,reason:null,routine:true,verifyOpening:true}
+  }
   const routine=()=>a.stage==='new' && !a.slot_id && !a.details && !reading && !t.acknowledged &&
     !turns.some(x=>x.reply && /interview|entretien/i.test(x.reply)) && !previous?.resolved
     ? routineReply({bodies:pending.map(x=>x.body),previous:previous?.reply??null,staffForm:!!previous?.team?.form,
