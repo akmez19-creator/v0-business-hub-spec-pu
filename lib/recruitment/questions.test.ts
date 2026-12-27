@@ -33,13 +33,25 @@ describe('Recruitment answers and the next step',()=>{
     expect(ask('Where is the interview?',{diary:[{...window,paused:true}]})).toBeNull()
   })
   it('keeps exactly the original visit across a pay or documents question',()=>{
-    for (const text of ['What should I bring?', 'How much do you pay?', 'Where is your office?']) {
+    for (const text of ['What should I bring?', 'How much do you pay?', 'Where is your office?', 'Where you are located', 'Where are you located?']) {
       const answer=ask(text,{previous:offered,acknowledged:true})!
+      expect(answer).toContain(settings.location)
       expect(acceptedWindow('YES',answer,[later,window],settings.location)?.slot.id).toBe('first')
       expect(answer.match(/Reply YES/g)).toHaveLength(1)
       expect(acceptedWindow('Yes, but on another day',answer,[window],settings.location)).toBeNull()
       expect(ask(text,{previous:offered,acknowledged:true,diary:[later]})??'').not.toMatch(/Reply YES/)
     }
+  })
+  it('asks for a single town after an uncertain answer to the home question only',()=>{
+    const previous='Do you have your own vehicle? Which town or village do you live in?'
+    const input={facts:{...facts,home:null},previous}
+    for(const text of ['South','Grand Port','Vacoas or Port Louis','I live in Vacoas or Curepipe']) {
+      expect(ask(text,input)).toMatch(/which town or village do you live in\?/i)
+      expect(ask(text,{...input,previous:offered,acknowledged:true})).toBeNull()
+      expect(ask(text,{...input,previous:'Where would you like to work?'})).toBeNull()
+    }
+    expect(ask('South delivery?',input)).toBeNull()
+    expect(ask('Souillac, south.',input)).toBeNull()
   })
   it('repeats details for a booked visit without offering a new booking',()=>{
     const message=ask('Where is the interview?',{acknowledged:true,booked:later})!

@@ -60,10 +60,10 @@ import { LeadConversation, type CommentModeration } from './lead-conversation'
 import { OrderNumberFromChat } from './order-number-from-chat'
 import { QuickOrderPanel, type QuickOrderController } from './quick-order-panel'
 import { containsExchangeTemplate, isOrderConfirmationMessage, moveConfirmedDay } from '@/lib/inbox/assist-prompt'
-import { applyAssistResult, completeSend, editOrderField, newLeadSession, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
+import { applyAssistResult, completeSend, editOrderField, newLeadSession, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, stopSalesAssist, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
 import { STAFF_CONVERSATION_EVENT, staffConversationIdentity, staffConversationThread } from './staff-conversation'
 import type { CommentItem } from './comments-channel'
-import { clientSilentWithin, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
+import { clientSilentWithin, includesRecruitment, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
 import { whatsappDraftBlock, whatsappDraftNotice, type DraftContextStatus } from './draft-readiness-client'
 import { isReadableAttachmentType } from '@/lib/inbox/attachment-kinds'
 import type { DeliveryConversation } from '@/lib/inbox/delivery-conversation'
@@ -498,8 +498,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   }) === 'answering', [aiView, aiAgent.heldFor, aiTakenOver])
 
   const inChannel = useMemo(
-    () => (channel === 'all' ? pageScoped : pageScoped.filter((t) => t.channel === channel)),
-    [pageScoped, channel],
+    () => pageScoped.filter(t => (channel === 'all' || t.channel === channel) && (!t.recruitment || includesRecruitment(queueView))),
+    [pageScoped, channel, queueView],
   )
   const products = useMemo(() => productOptions(inChannel), [inChannel])
   const campaigns = useMemo(() => campaignOptions(inChannel), [inChannel])
@@ -547,6 +547,14 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
 
   useEffect(() => { if (selected) selectedSnapshot.current = selected }, [selected])
 
+  // A chat opened in All can still be selected when returning to a sales
+  // queue. Also release it if Recruitment picks it up during a refresh.
+  useEffect(() => {
+    if (!selected?.recruitment || deliveryFocus || includesRecruitment(queueView)) return
+    setSelectedKey(null)
+    setMobilePane('queue')
+  }, [selected?.recruitment, deliveryFocus, queueView])
+
   // Who else is on which lead. Announced only while the inbox is the active
   // surface so a tab parked on the setup panel does not look like an agent
   // sitting on a customer.
@@ -564,7 +572,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const aiHasSelected = Boolean(selected) && aiAnswers(selected!)
   const holderIdle = !presence.holder?.claimedAt && !presence.holder?.composing
   const aiLocked = aiHasSelected && (!locked || holderIdle)
-  useAiAgentHeartbeat(active && selected && !aiLocked ? selected.key : null)
+  useAiAgentHeartbeat(active && selected && !selected.recruitment && !aiLocked ? selected.key : null)
   // Taking a lead from the AI is a claim every tab sees: a teammate who was
   // watching reads "X has this lead", and the AI records "an agent has it".
   const takeOverFromAi = () => {
@@ -577,7 +585,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // a lead is opened. seedOrderFromThread only fills empty, untouched fields and
   // never marks them touched, so the AI draft and the agent still override it.
   useEffect(() => {
-    if (selected) updateSession(selected.key, (state) => seedOrderFromThread(state, selected))
+    if (selected && !selected.recruitment) updateSession(selected.key, (state) => seedOrderFromThread(state, selected))
   }, [selected, updateSession])
 
   // Transcript for the open lead. Comments have no thread, so the URL is null
@@ -634,7 +642,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // Drafting only waits for states that clear on their own. Content the AI
   // cannot read no longer pauses it: the agent could never fix that by looking,
   // so the draft is written and the gap is reported instead.
-  const aiBlockedReason = draftInput ? whatsappDraftBlock(draftInput) : null
+  const aiBlockedReason = selected?.recruitment
+    ? 'Recruitment handles this enquiry. Check the latest messages before replying.'
+    : draftInput ? whatsappDraftBlock(draftInput) : null
   const readabilityNotice = aiBlockedReason ? null : unreadCustomerAttachment
     ? unreadableKinds.length > 0
       ? `The latest customer message is a ${unreadableKinds[0].type === 'audio' ? 'voice note' : 'file'} the AI cannot read - open it yourself before sending.`
@@ -739,6 +749,27 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const prefetchBusy = useRef(false)
   const sessionsRef = useRef(sessions)
   useEffect(() => { sessionsRef.current = sessions }, [sessions])
+  const recruitmentKeys = useRef(new Set<string>())
+  useEffect(() => {
+    const keys = new Set(all.filter(row => row.recruitment).map(row => row.key))
+    recruitmentKeys.current = keys
+    if (!keys.size) return
+    for (const key of keys) {
+      autoDraftAttempted.current.delete(key)
+      prefetched.current.delete(key)
+    }
+    setSessions(previous => {
+      let next = previous
+      for (const key of keys) {
+        if (!previous[key]) continue
+        const session = stopSalesAssist(previous[key])
+        if (session === previous[key]) continue
+        if (next === previous) next = { ...previous }
+        next[key] = session
+      }
+      return next
+    })
+  }, [all])
   useEffect(() => {
     if (!active || prefetchBusy.current) return
     const now = Date.now()
@@ -760,6 +791,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
         const url = stableMessengerTranscriptUrl(thread) ?? transcriptUrl(thread)
         if (!url) return
         const payload = await fetcher(url) as { messages?: unknown[] } | undefined
+        if (recruitmentKeys.current.has(thread.key)) return
         const msgs = normaliseMessages(thread, payload)
         const newest = msgs.findLast((m) => !m.fromBusiness)
         if (!newest || msgs[msgs.length - 1]?.fromBusiness) return
@@ -1096,6 +1128,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 outsideWindow: Date.now() - Date.parse(row.incomingAt) >= NEEDS_REPLY_WINDOW_MS,
               })
               autoDraftAttempted.current.add(row.key)
+              if (snapshot.recruitment) setQueueView('all')
               selectedSnapshot.current = { ...snapshot, key: row.key }
               setSelectedKey(row.key)
               setMobilePane('conversation')
@@ -1280,8 +1313,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 : channel === 'comment' ? 'No comments match these filters.'
                 : queueView === 'needs-reply-24h' && aiLive && showAiAnswering ? 'The AI Agent has nothing in hand right now.'
                 : queueView === 'needs-reply-24h' && aiAnswering ? `Nothing needs you right now. The AI Agent is answering ${aiAnswering} lead${aiAnswering === 1 ? '' : 's'}; they come here only if it holds them.`
-                : queueView === 'needs-reply-24h' ? 'Everyone who wrote in the last 24 hours has been answered, closed in Business Suite, or replied to from the phone.'
-                : queueView === 'client-silent-24h' ? 'Every client you replied to in the last 24 hours has written back.'
+                : queueView === 'needs-reply-24h' ? 'No customer messages from the last 24 hours need a reply here.'
+                : queueView === 'client-silent-24h' ? 'No unanswered sales follow-ups in the last 24 hours.'
                 : queueView === 'unread' ? 'Nothing unread from the last 24 hours. Older unread conversations are in "Needs reply · any age".'
                 : 'No leads match these filters.'}
             </p>
@@ -1313,9 +1346,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                           </span>
                           <span className="truncate text-xs text-muted-foreground">{r.snippet || 'No message preview'}</span>
                           <span className="flex min-w-0 items-center gap-2 text-[10px]">
-                            <span className="min-w-0 flex-1 truncate text-muted-foreground">{r.product || r.source}</span>
+                            <span className="min-w-0 flex-1 truncate text-muted-foreground">{r.recruitment ? r.source : r.product || r.source}</span>
                             <span className="max-w-[45%] truncate font-medium text-primary">
-                              {presence.byThread.get(r.key)?.length ? `${firstName(presence.byThread.get(r.key)![0].name)} viewing` : aiLive && aiAnswers(r) ? 'AI answering' : isWaitingOnUs(r) ? 'Needs reply' : r.mark ? THREAD_MARK_LABELS[r.mark.kind] : r.done || r.closingAck ? 'Done' : r.answeredByPhone ? 'Replied on phone' : isAwaitingCustomer(r) ? 'Awaiting client' : 'Open'}
+                              {r.recruitment ? 'Recruitment' : presence.byThread.get(r.key)?.length ? `${firstName(presence.byThread.get(r.key)![0].name)} viewing` : aiLive && aiAnswers(r) ? 'AI answering' : isWaitingOnUs(r) ? 'Needs reply' : r.mark ? THREAD_MARK_LABELS[r.mark.kind] : r.done || r.closingAck ? 'Done' : r.answeredByPhone ? 'Replied on phone' : isAwaitingCustomer(r) ? 'Awaiting client' : 'Open'}
                             </span>
                           </span>
                         </span>
@@ -1358,7 +1391,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                               </Badge>
                             ) : null
                           })()}
-                          {isWaitingOnUs(r) ? (
+                          {r.recruitment ? (
+                            <Badge variant="secondary" className="h-5 shrink-0">Recruitment</Badge>
+                          ) : isWaitingOnUs(r) ? (
                             <Badge variant="default" className="h-5 shrink-0 tabular-nums">
                               {queueView === 'needs-reply-24h' ? `Waiting ${waitedFor(r.updatedAt, now)}` : 'Waiting'}
                             </Badge>
@@ -1404,7 +1439,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                         <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                           <span className="truncate">{r.source}</span>
                           {r.channel === 'whatsapp' && r.unreadStateKnown !== true ? <span>Unread status unconfirmed</span> : null}
-                          {r.product ? (
+                          {r.product && !r.recruitment ? (
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="truncate font-medium text-foreground">

@@ -1,6 +1,7 @@
 import { cronAuthorized } from '@/lib/inbox-autopilot/http'
 import { deliver } from '@/lib/recruitment/delivery'
 import { ingest } from '@/lib/recruitment/ingest'
+import { waitForCapacity } from '@/lib/recruitment/pending'
 import { transaction } from '@/lib/recruitment/store'
 
 export const runtime='nodejs'
@@ -17,7 +18,7 @@ export async function GET(request:Request) {
   const deadline=Date.now()+START_BUDGET_MS
   try {
     // Only the latest incoming message per applicant can be considered.
-    // Once recorded by ingest, these turns won't be returned by another scan.
+    // Only an explicitly deferred, unclaimed turn can return on a later scan.
     const fresh=await transaction(ingest)
     const pending=[...new Map(fresh.map(entry=>[entry.id,entry])).values()]
     const limit=Math.min(pending.length,MAX_APPLICANTS)
@@ -33,6 +34,9 @@ export async function GET(request:Request) {
     }
     await Promise.all(Array.from({length:Math.min(WORKERS,limit)},worker))
     const unattempted=pending.length-next
+    if (unattempted) await transaction(async db=>{
+      for (const turn of pending.slice(next)) await waitForCapacity(db,turn.id,turn.inbound,null)
+    })
     return Response.json({ok:true,review:errors+unattempted,unattempted})
   } catch {
     console.error('[recruitment] Unable to collect new enquiries')

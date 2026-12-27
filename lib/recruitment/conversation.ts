@@ -1,16 +1,29 @@
+import { classifyRecruitment } from './routing'
 import type { Turn } from './store'
 import { explanationLanguage, isProgressQuestion, receiptLanguage } from './application'
 import { contextualFollowUp } from './followup'
 import type { Lang } from './invitations'
 import { intakeFacts } from './intake'
+import { containsStaffFormField, staffFormFacts } from './staff-form'
 
 // Keep the original team questions alongside applicant answers. A generic
 // "yes" only has meaning inside its own uninterrupted recruitment exchange.
 export function applicantFacts(turns: Turn[]) {
   const messages: {role:'team'|'applicant',text:string}[] = []
-  for (const t of turns) {
-    if (t.restricted || t.resolved || t.reason || (t.status && t.status!=='sent' && t.status!=='sending') ||
-        turns[0].received.getTime()-t.received.getTime()>=7*86400_000) break
+  for (const [i,t] of turns.entries()) {
+    const blocked = t.restricted || t.resolved || t.reason || (t.status && t.status!=='sent' && t.status!=='sending') ||
+      turns[0].received.getTime()-t.received.getTime()>=7*86400_000
+    if (t.team?.form) {
+      // Only an exact, uninterrupted staff form can supply a new intake
+      // baseline. Never interpret raw form labels as free-text statements.
+      const after = messages.reverse()
+      const firstQuestion = after.findIndex(m=>m.role==='team')
+      const count = firstQuestion<0 ? after.length : firstQuestion
+      const verified = !blocked && t.team.delivered && i>0 && t.team.at>t.received && turns[i-1].received>t.team.at
+      const seed = verified ? staffFormFacts(after.slice(0,count).map(m=>m.text).join('\n')) : null
+      return intakeFacts(after.slice(count),seed ?? undefined)
+    }
+    if (blocked || t.team) break
     if (t.status==='sent' && t.reply && t.outbound_id) messages.push({role:'team',text:t.reply})
     messages.push({role:'applicant',text:t.body})
   }
@@ -46,6 +59,16 @@ function progressExchange(turns: Turn[]) {
 export function conversation(turns: Turn[]): {
   pending:Turn[], previous:Turn|null, followUp?:Lang, homeDraft?:string, alternateDate?:boolean
 } {
+  const teamIndex=turns.findIndex(t=>t.team)
+  // A separate staff message breaks the preceding AI exchange, including
+  // any invitation that came before it. Do not use that invitation for consent.
+  if (teamIndex>0 && turns.slice(0,teamIndex).every(t=>!t.status && !t.resolved)) {
+    const pending=turns.slice(0,teamIndex).reverse(), prior=turns[teamIndex]
+    const fresh=!prior.team?.form && pending.length===1 && prior.team?.delivered &&
+      classifyRecruitment({text:pending[0].body,recentJob:false})==='job'
+    return {pending,previous:fresh?null:prior}
+  }
+  if (teamIndex>=0) turns=turns.slice(0,Math.max(1,teamIndex))
   const contextual=contextualFollowUp(turns)
   if (contextual) return contextual
   const progress = progressExchange(turns)
@@ -66,14 +89,23 @@ export function conversation(turns: Turn[]): {
 
 export function dialogueMessages(turns: Turn[]) {
   const { pending, previous } = conversation(turns)
+  // The original form can contain contact information or other private
+  // details even in a short response. Never give those turns to a provider.
+  const boundary = turns.findIndex(t=>t.team)
+  const visible = boundary<0 ? turns : turns.slice(0,boundary)
+  const form = turns[boundary]?.team?.form
+  const firstReply = form ? visible.map(t=>t.status).lastIndexOf('sent') : -1
+  const labelled = (t:Turn)=>containsStaffFormField(t.body)
+  if (pending.length>visible.length || (form && firstReply<pending.length) || pending.some(labelled)) return []
   const context = []
   if (previous) {
     // No account identifiers, staff notes, sales messages or attachments.
-    const recent = turns.slice(pending.length, pending.length + 5)
+    const recent = visible.slice(pending.length, Math.min(pending.length + 5,form ? firstReply+1 : visible.length))
     const end = recent.findIndex(t=>t.restricted || t.reason || t.resolved ||
       turns[0].received.getTime()-t.received.getTime()>7*86400_000)
     for (const t of recent.slice(0,end<0?recent.length:end).reverse()) {
-      context.push({role:'applicant' as const,text:t.body,pending:false})
+      if (t===visible[firstReply] || labelled(t)) context.length = 0
+      else context.push({role:'applicant' as const,text:t.body,pending:false})
       if (t.status==='sent' && t.outbound_id && t.reply) context.push({role:'team' as const,text:t.reply,pending:false})
     }
   }

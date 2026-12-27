@@ -7,6 +7,9 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
+import { WAITING } from './pending'
+import { channelHistory } from './channel-history'
+import { staffFormReply } from './staff-form'
 import { jobQuestion } from './questions'
 import { alternateDateReply } from './invitations'
 import type { Reading } from './understand'
@@ -19,6 +22,7 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  team?: {id:string, at:Date, form:boolean, delivered:boolean}
   inbound_id: string, received: Date, body: string, restricted: boolean, reason: string|null,
   resolved: boolean, status: Applicant['sendStatus'], claimed: Date|null, sent_at: Date|null, reply: string|null
   outbound_id: string|null, acknowledged: boolean
@@ -83,12 +87,22 @@ export async function recentTurns(db:Client, id?:string):Promise<Map<string,Turn
     const list = result.get(row.applicant_id)??[]
     list.push(row); result.set(row.applicant_id,list)
   }
+  // A newer message supersedes a reply which never went out. It must not
+  // become a permanent staff hold or part of the applicant's history.
+  for (const history of result.values()) for (const prior of history.slice(1)) {
+    if (prior.reason===WAITING && !prior.status && !prior.claimed && history[0].received>prior.received) {prior.reason=null;prior.reply=null}
+  }
+  await channelHistory(db,result)
   return result
 }
 export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[], reading?:Reading|null) {
   const t=turns[0]
   const empty = {draft:null, reason:null, automatic:false, open:false}
   if (!t || t.resolved || closed(a.stage)) return empty
+  if (t.team && (!t.status || t.status==='sent')) {
+    if (t.team.form) return empty
+    return {...empty,reason:'A reply outside Recruitment needs checking in the original conversation.'}
+  }
   if (t.status) {
     const stale = t.status==='sending' && t.claimed && Date.now()-t.claimed.getTime()>180000
     return {...empty,reason:stale?'Send unconfirmed. Check the conversation before any further action.':t.reason}
@@ -103,6 +117,13 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const slot = diary.find(s=>bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const window = diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
+  if (previous?.team) {
+    const eligible=previous.team.form && !previous.resolved && !t.acknowledged && a.stage==='new' &&
+      !a.slot_id && !a.details && !reading && pending.length===1 && !turns.some(x=>x.reply && /interview|entretien/i.test(x.reply))
+    const draft=eligible ? staffFormReply({text:t.body,settings,window}) : null
+    return {open:true,draft,automatic:!!draft && settings.mode==='automatic',
+      reason:draft?null:'Review the reply to the team’s message before continuing.'}
+  }
   if (homeDraft || alternateDate) {
     const eligible=a.stage==='new' && !a.slot_id && settings.intake==='open' && settings.collect && reading?.intent!=='staff'
     const draft=eligible ? homeDraft ?? (settings.faq && previous?.reply
@@ -138,11 +159,12 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     for (const t of history.slice().reverse()) {
       messages.push({direction:'in',text:t.body,at:t.received.toISOString()})
       if (t.reply && t.sent_at) messages.push({direction:'out',text:t.reply,at:t.sent_at.toISOString()})
+      if (t.team?.form) messages.push({direction:'out',at:t.team.at.toISOString(),text:'The team sent the rider application form outside Recruitment.'})
     }
     const mine=a.owner_id===actor.id
     return {id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
       details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:last?.status??null,
-      lastAt:(last?.received??a.updated_at).toISOString(),draft:p.draft,reason:p.reason,
+      lastAt:(last?.team?.at??last?.received??a.updated_at).toISOString(),draft:p.draft,reason:p.reason,
       canReply:p.open && (!a.owner_id || mine)}
   })
   const activity=(await db.query('select actor,at,action from recruitment.activity order by revision desc limit 100')).rows

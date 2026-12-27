@@ -21,6 +21,8 @@ export type UnifiedThread = {
   /** Unique across channels: the channel prefix prevents id collisions. */
   key: string
   channel: UnifiedChannel
+  /** Recruitment owns the current exchange. The same contact may return to sales. */
+  recruitment?: boolean
   /** Native id, used to preselect the thread in its own channel view. */
   nativeId: string
   commentPostId?: string
@@ -158,6 +160,7 @@ type AttributedRow = {
 
 export type MessengerRow = AttributedRow & {
   id: string
+  recruitment?: boolean
   snippet?: string
   updatedTime?: string
   unreadCount?: number
@@ -187,6 +190,7 @@ export function effectiveDone(doneAt: string | null | undefined, updatedAt: stri
 
 export type WhatsAppRow = AttributedRow & {
   waId: string
+  recruitment?: boolean
   customerTextCount?: number
   orderOnFileAt?: string | null
   phoneNumberId?: string | null
@@ -218,6 +222,7 @@ export function fromMessenger(c: MessengerRow): UnifiedThread {
     lastReplyBasis: done ? 'business-suite-done' : 'meta',
     key: `messenger:${c.id}`,
     channel: 'messenger',
+    ...(c.recruitment === true ? { recruitment: true } : {}),
     nativeId: c.id,
     name: c.customer?.name?.trim() || 'Facebook user',
     snippet: c.snippet ?? '',
@@ -251,6 +256,7 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
     lastReplyBasis: 'meta',
     key: whatsappConversationKey(c),
     channel: 'whatsapp',
+    ...(c.recruitment === true ? { recruitment: true } : {}),
     nativeId: c.waId,
     name: c.profileName?.trim() || c.waId,
     snippet: c.lastSnippet ?? '',
@@ -381,7 +387,7 @@ export function filterThreads(
     }
   if (!words.length) return true
   const haystack = searchText(
-  r.name, r.snippet, r.source, r.adName, r.product, r.campaignName, r.adId,
+  r.name, r.snippet, r.source, r.adName, r.product, r.campaignName, r.adId, r.recruitment ? 'Recruitment' : null,
   )
   // The phone is searched on digits alone so "5250 1972", "+230 5250 1972"
   // and "23052501972" all reach the same WhatsApp thread.

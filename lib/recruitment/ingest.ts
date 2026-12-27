@@ -3,6 +3,9 @@ import type { Client } from 'pg'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { audit, control, slots, type RecordRow } from './store'
 import { acceptedWindow } from './invitations'
+import { verifiedAdTextSql } from './ad-text'
+import { pendingReplies } from './pending'
+import { isStaffForm } from './staff-form'
 import { isIntakePrompt } from './intake'
 import type { Slot } from './contract'
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
@@ -19,9 +22,11 @@ const incoming = `
 with incoming as (
   select 'messenger' as channel,m.page_id as owner,m.psid as contact,m.mid as id,m.body,m.created_at,
     c.customer_name as name,coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}',r.ad_id) as ad,
-    r.ad_name as ad_name,coalesce(m.raw#>>'{message,mid}'=m.mid and m.raw#>>'{sender,id}'=m.psid
+    case when coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}',r.ad_id)=r.ad_id
+      then r.ad_name end as ad_name,coalesce(m.raw#>>'{message,mid}'=m.mid and m.raw#>>'{sender,id}'=m.psid
       and m.raw#>>'{message,text}'=m.body and m.raw#>'{message,attachments}' is null,false) as plain,
-    prev.body as previous,prev.direction as prev_direction,prev.mid as previous_id,false as quoted
+    prev.body as previous,prev.direction as prev_direction,prev.mid as previous_id,false as quoted,
+    coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}') as direct_ad
   from public.messenger_conversations c join public.messenger_messages m using(page_id,psid)
   left join lateral (select k.ad_id,k.ad_name from public.inbox_ad_clicks k where k.channel='messenger'
     and k.page_id=m.page_id and k.customer_id=m.psid
@@ -34,9 +39,9 @@ with incoming as (
     and m.created_at between $1 and $2 and coalesce(m.raw->>'imported','false')<>'true'
   union all
   select 'whatsapp',m.phone_number_id,m.wa_id,m.id,m.body,m.created_at,c.profile_name,m.ad_id,m.ad_headline,
-    coalesce(m.type='text' and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id and m.raw#>>'{text,body}'=m.body
+    coalesce((m.type='text' or (${verifiedAdTextSql})) and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id and m.raw#>>'{text,body}'=m.body
       and m.raw->'context' is null and coalesce(m.raw#>>'{_inbox,contentSource}','')='webhook',false),
-    prev.body,prev.direction,prev.id,m.raw->'context' is not null
+    prev.body,prev.direction,prev.id,m.raw->'context' is not null,m.ad_id
   from public.whatsapp_conversations c join public.whatsapp_messages m using(phone_number_id,wa_id)
   left join lateral (select body,direction,id from public.whatsapp_messages p where p.phone_number_id=m.phone_number_id
     and p.wa_id=m.wa_id and p.created_at between m.created_at-interval '7 days' and m.created_at
@@ -71,21 +76,35 @@ where m.phone_number_id=$1 and m.wa_id=$2 and m.id=$3 and m.direction='in' and m
   and not exists(select from public.whatsapp_messages x where x.phone_number_id=m.phone_number_id
     and x.wa_id=m.wa_id and x.created_at>=sent.created_at and x.id not in (m.id,sent.id))`
 
-export async function ingest(db:Client):Promise<{id:string,inbound:string}[]> {
+export async function ingest(db:Client) {
+  const fresh=await collect(db)
+  return [...fresh,...await pendingReplies(db)]
+}
+
+// Import only explicitly reviewed inbound IDs, never enqueue historical
+// contacts or move the live scanner's cursor while repairing history.
+export async function recordMissing(db: Client, since: Date, ids: ReadonlySet<string>) {
+  await collect(db, {since,ids})
+}
+
+async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>}):Promise<{id:string,inbound:string}[]> {
   const c=await control(db,true)
   const now = (await db.query('select now() as at')).rows[0].at as Date
-  const from = new Date(Math.max(c.installed_at.getTime(),c.last_scan.getTime()-120000,now.getTime()-86400000))
+  const from = history ? new Date(Math.max(c.installed_at.getTime(),history.since.getTime(),now.getTime()-2*86400000))
+    : new Date(Math.max(c.installed_at.getTime(),c.last_scan.getTime()-600000,now.getTime()-86400000))
   const rows=(await db.query(incoming,[from,now,businesses.map(b=>b.pageId),businesses.map(b=>b.phoneNumberId)])).rows
   const seen=new Set<string>()
   const latest=new Map<string,string>()
   let diary:Slot[]|undefined
   for (const m of rows) {
+    if (history && !history.ids.has(m.channel+':'+m.id)) continue
     const business=businesses.find(b=>(m.channel==='messenger'?b.pageId:b.phoneNumberId)===m.owner)
     if (!business || !/^\d{5,30}$/.test(m.contact)) continue
     const jobAd= (!!m.ad && c.settings.adIds.includes(m.ad)) || isRecruitmentAdName(m.ad_name)
     const prev=classifyRecruitment({text:m.previous??'',recentJob:false})
-    const recentJob=m.previous_job || seen.has(m.channel+':'+m.previous_id) || prev!=='other'
-    const recentSales=prev==='mixed' || /\b(?:order|commande|delivery date|price|buy|product|refund|rs\.?\s*\d+)\b/i.test(m.previous??'') && prev!=='job' && !m.previous_job
+    const form=m.prev_direction==='out' && isStaffForm(m.previous??'')
+    const recentJob=(!m.direct_ad || jobAd) && (form || m.previous_job || seen.has(m.channel+':'+m.previous_id) || prev!=='other')
+    const recentSales=!form && (prev==='mixed' || /\b(?:order|commande|delivery date|price|buy|product|refund|rs\.?\s*\d+)\b/i.test(m.previous??'') && prev!=='job' && !m.previous_job)
     const kind=classifyRecruitment({text:m.body??'',jobAd,recentJob,recentSales})
     if (kind==='other') continue
     // A mixed request stays with staff even if the next bubble looks routine.
@@ -109,6 +128,7 @@ export async function ingest(db:Client):Promise<{id:string,inbound:string}[]> {
     latest.set(a.id,m.id)
     await audit(db,null,name+' · '+(mixed?'Mixed enquiry for review':'New '+m.channel+' enquiry'),a.id)
   }
+  if (history) return []
   const failures=await db.query(`update recruitment.turns t set status='failed',resolved=false,
     reason='WhatsApp reported a failed send. Check the original conversation before following up.'
     from recruitment.applicants a,public.whatsapp_messages w where t.applicant_id=a.id and t.channel='whatsapp'

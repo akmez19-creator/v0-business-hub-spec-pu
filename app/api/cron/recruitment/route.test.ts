@@ -11,6 +11,8 @@ vi.mock('@/lib/recruitment/store',()=>({transaction:(fn:typeof collect)=>fn()}))
 vi.mock('@/lib/recruitment/ingest',()=>({ingest:collect}))
 vi.mock('@/lib/recruitment/delivery',()=>({deliver:send}))
 
+const defer=vi.hoisted(()=>vi.fn())
+vi.mock('@/lib/recruitment/pending',()=>({waitForCapacity:defer}))
 const run=()=>GET(new Request('https://example.test/api/cron/recruitment'))
 const enquiries=(count:number)=>Array.from({length:count},(_,i)=>({id:String(i),inbound:'m'+i}))
 
@@ -54,11 +56,13 @@ it('handles a burst beyond ten, once per applicant, without retrying uncertain s
   expect(send).toHaveBeenCalledTimes(17)
 })
 
-it('counts excess applicants for staff without replaying them later',async()=>{
+it('defers only applicants beyond capacity, without replaying attempted transmissions',async()=>{
   collect.mockResolvedValueOnce(enquiries(65))
   expect(await (await run()).json()).toMatchObject({review:5,unattempted:5})
   await run()
   expect(send).toHaveBeenCalledTimes(60)
+  expect(defer).toHaveBeenCalledTimes(5)
+  expect(defer.mock.calls.map(c=>c[1])).toEqual(['60','61','62','63','64'])
 })
 
 it('stops starting work at the deadline and awaits in-flight outcomes',async()=>{

@@ -12,9 +12,14 @@ const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').
 
 // Only exact localities and established spellings. Never use a partial GPS search.
 function town(name: string) {
+  if (name === 'rosehill') return 'Rose Hill'
   if (name === 'quatre borne') return 'Quatre Bornes'
   if (name === 'bbassin' || name === 'b bassin') return 'Beau Bassin'
   if (name === 'lallmatie') return 'Lalmatie'
+  if (/^l ?escalier$/.test(name)) return "L'Escalier"
+  if (/^trou d ?eau douce(?: flacq)?$/.test(name)) return "Trou D'Eau Douce"
+  if (name === 'bon accueil flacq') return 'Bon Accueil'
+  if (name === 'souillac south') return 'Souillac'
   if (/^(?:st|saint) julien d ?hotman$/.test(name)) return "Saint Julien d'Hotman"
   if (!zoneForLocality(name) || /^(?:fuel|modern)$/.test(name)) return null
   return name.replace(/\b[a-z]/g, c => c.toUpperCase())
@@ -37,7 +42,7 @@ function homeAnswer(s: string, asked: boolean, allowTown: boolean) {
   if (!allowTown) return null
   const name = asked ? s.replace(/^(?:yes|oui|wi) /, '').replace(/^(?:in|at|from|a|dan|kot) /, '')
     .split(/ yes i have (?:a )?(?:valid )?(?:driving )?licen[cs]e\b/)[0] : s
-  return town(name)
+  return town(asked ? name.replace(/ m reste mw$/, '').replace(/ (yes|oui|wi)$/, '') : name)
 }
 
 // Only the team's own questions can give a short answer meaning. Unrecognised
@@ -62,6 +67,29 @@ function questions(text: string): Question[] {
 
 export function isIntakePrompt(text:string) {
   return questions(text).length>0
+}
+
+// Ask for a precise village only after an actual home question. Don't
+// interpret a work area, a district alone or a choice of towns as an address.
+export function needsHomeClarification(text: string, previous: string) {
+  if (!questions(previous).includes('home')) return false
+  const s = words(text)
+  if (/^(?:north|south|east|west|nord|sud|est|ouest|grand port|plaines wilhems|savanne)$/.test(s)) return true
+  const places = s.replace(/^i (?:live|stay|reside) (?:in|at) /, '').split(/ (?:or|ou|ouswa|and|et|ek) /)
+  return places.length === 2 && places.every(name => !!town(name))
+}
+
+// Short answers can run together in one bubble, in either order. Only accept
+// the entire answer, including an exact place when the applicant supplies one.
+function shortVehicleAnswer(s: string, pending: Question[]) {
+  if (!pending.includes('vehicle')) return null
+  const compact = /^(no vehicle|yes (?:own |private )?(?:car|van|vehicle|scooter|motorcycle|motorbike|bike))(?: (.+))?$/.exec(s)
+  const vehicle: 'own' | 'none' = compact?.[1] === 'no vehicle' ? 'none' : 'own'
+  if (compact && !compact[2]) return { vehicle, home: null }
+  if (!pending.includes('home')) return null
+  const place = compact?.[2] ?? /^yes i do i (?:am|m) from (.+)$/.exec(s)?.[1] ?? /^(.+) (?:yes|oui|wi)$/.exec(s)?.[1]
+  const home = place && town(place.replace(/^(?:and i am in|in) /,'').replace(/ the north side$/,''))
+  return home ? { vehicle, home } : null
 }
 
 const VEHICLE = /\b(?:car|van|motorcycle|motorbike|bike|scooter|vehicle|voiture|moto|vehicule|loto|veyikil|(?:nissan )?march ak ?12|ak ?12 (?:nissan )?march|nissan march)\b(?! (?:driving |driver s )?(?:licen[cs]e|permit|insurance|registration|loan|keys?|rental))/g
@@ -94,6 +122,7 @@ function statements(text: string) {
     .map(p => words(p.replace(/(^|,)\s*lives? (in|at) /gi, '$1 I live $2 ')))
     .filter(s => s && !UNCERTAIN.test(s) && !IDENTIFIER.test(s) && !/^(?:can i|could i|will i|is it|are you|eski|est ce que)\b/.test(s))
     .map(s => s.replace(/\bihave\b/g, 'i have').replace(/\bim from\b/g, 'i am from')
+      .replace(/\bmotocycle\b/g, 'motorcycle')
       .replace(/\bdeiving licen/g, 'driving licen').replace(/\bpartime\b/g, 'part time')
       .replace(/^(?:yes )?(?:do )?(have|got) /, 'i $1 ')
       .replace(/^yes own private car\b/, 'yes i own a car').replace(/\bcar lives at /, 'car i live at ')
@@ -103,8 +132,8 @@ function statements(text: string) {
 
 /** Read only a chronological recruitment exchange. No staff notes, order
  * information, booking consent or hiring decisions belong in these facts. */
-export function intakeFacts(messages: readonly Message[]): IntakeFacts {
-  const facts: IntakeFacts = { vehicle: null, home: null, licence: null, availability: null }
+export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): IntakeFacts {
+  const facts: IntakeFacts = seed ? {...seed} : { vehicle: null, home: null, licence: null, availability: null }
   let pending: Question[] = []
   let allowTown = true
   for (const { role, text } of messages) {
@@ -120,8 +149,9 @@ export function intakeFacts(messages: readonly Message[]): IntakeFacts {
     }
     const corrected = CORRECTION.test(s)
     const answer = corrected ? s.replace(CORRECTION, '').trim() : s
-    const home = homeAnswer(answer, pending.includes('home'), allowTown || corrected)
-    const vehicle = vehicleAnswer(s, pending.includes('vehicle'))
+    const compact = shortVehicleAnswer(answer, pending)
+    const home = compact?.home ?? homeAnswer(answer, pending.includes('home'), allowTown || corrected)
+    const vehicle = compact?.vehicle ?? vehicleAnswer(s, pending.includes('vehicle'))
     const licence = LICENCE.exec(s)
     const full = /\b(?:full ?time|temps plein|plein temps)\b/.test(s)
     const part = /\b(?:part ?time|temps partiel|mi temps)\b/.test(s)
@@ -134,7 +164,10 @@ export function intakeFacts(messages: readonly Message[]): IntakeFacts {
       facts.vehicle = facts.vehicle === 'none' && vehicle === 'own' && !corrected ? null : vehicle
       given.add('vehicle')
     }
-    if (licence) {
+    if (pending.includes('licence') && ((pending.length===1 && s==='yes private car') || /^yes (?:it (?:is|s) valid|licen[cs]e for (?:motorcycle|car|bus)(?: (?:private car|and bus|and motorcycle)){0,2})$/.test(s))) {
+      facts.licence = facts.licence === 'invalid' ? null : 'valid'
+      given.add('licence')
+    } else if (licence) {
       const before = s.slice(0, licence.index)
       if (NONE.test(before) || INVALID.test(s)) { facts.licence = 'invalid'; given.add('licence') }
       else if (OWN.test(before.replace(/valid $/, '')) || /^valid $/.test(before) ||
@@ -153,7 +186,8 @@ export function intakeFacts(messages: readonly Message[]): IntakeFacts {
     const left = pending.filter(q => !given.has(q))
     // A paired vehicle/home prompt has one yes/no question only once the
     // town was actually supplied. Never consume a plain yes for two fields.
-    const withTown = given.has('home') && /^(?:yes|oui|wi) /.test(s) && town(s.replace(/^(?:yes|oui|wi) (?:in |at |a |dan )?/, ''))
+    const withTown = given.has('home') && ((/^(?:yes|oui|wi) /.test(s) && town(s.replace(/^(?:yes|oui|wi) (?:in |at |a |dan )?/, ''))) ||
+      (/ (?:yes|oui|wi)$/.test(s) && town(s.replace(/ (?:yes|oui|wi)$/,''))))
     const withTime = given.has('availability') && /^(?:yes|oui|wi) (?:full ?time|part ?time|temps plein|plein temps|temps partiel|mi temps)$/.test(s)
     const since = SINCE.exec(s)
     const licenceSince = since && Number(since[1]) <= new Date().getFullYear() && left[0] === 'licence'

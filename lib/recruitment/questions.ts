@@ -1,5 +1,5 @@
 import { customerLanguage } from '../inbox/customer-language'
-import type { IntakeFacts } from './intake'
+import { needsHomeClarification, type IntakeFacts } from './intake'
 import type { Settings, Slot } from './contract'
 import { invitation, interviewDocuments, offeredInterview, windowText, type Lang } from './invitations'
 import type { Reading } from './understand'
@@ -32,11 +32,11 @@ type Topic = 'documents'|'venue'|'time'|'role'|'pay'|'requirements'
 function directTopic(text:string):Topic|null {
   const s=normalize(text).replace(/^(?:hi|hello|bonjour|bonsoir|bonzour|please) /,'').replace(/ (?:please|pls|svp|merci|thanks)$/,'')
   if (/^(?:what (?:do i (?:need to )?|should i |must i )bring(?: (?:for|to) the interview)?|(?:what|which) documents?(?: (?:are required|are needed|do i need|should i bring|to bring)(?: for the interview)?)?|documents?|do i need (?:a |my )?(?:brn|morality|certificate of character|id copy)|is (?:a )?brn (?:required|compulsory|mandatory)|(?:i )?(?:don t have|dont have|do not have|have no|no) (?:a )?brn(?: yet)?|can i (?:come|attend|apply) without (?:a )?brn|(?:que|qu est ce que je) dois je apporter|quoi (?:apporter|amener)|quels? (?:documents?|papiers?)(?: (?:faut il|apporter|sont necessaires))?|(?:faut il|il faut) un brn|je n ai pas de brn|ki (?:dokiman|document|papie|papier)(?: mo bizin(?: amene| amenn)?)?|ki mo bizin (?:amene|amenn)|(?:eski )?(?:mo )?(?:bizin|pena) (?:enn )?brn)$/.test(s)) return 'documents'
-  if (/^(?:where (?:is|s|will) (?:it|the interview|your office)(?: be| take place| located)?|where should i (?:come|go)|(?:interview |office )?(?:address|location|venue|map|pin)|(?:can you |please )?send (?:me )?(?:the |your )?(?:location|address|map|pin)|ou (?:est|aura lieu|se passe) (?:l entretien|votre bureau)|adresse(?: du bureau)?|kot (?:interview|biro|zot ete|mo bizin vini))$/.test(s)) return 'venue'
+  if (/^(?:where (?:is|s|will) (?:it|the interview|your office)(?: be| take place| located)?|where (?:you are|are you) located|where should i (?:come|go)|(?:interview |office )?(?:address|location|venue|map|pin)|(?:can you |please )?send (?:me )?(?:the |your )?(?:location|address|map|pin)|ou (?:est|aura lieu|se passe) (?:l entretien|votre bureau)|adresse(?: du bureau)?|kot (?:interview|biro|zot ete|mo bizin vini))$/.test(s)) return 'venue'
   if (/^(?:(?:when|what time|which day|what date) (?:is|s|will be) (?:it|the (?:next )?interview)|interview (?:date|time)|what time|quand (?:est|aura lieu) l entretien|(?:a )?quelle heure(?: pour l entretien)?|(?:ki ler|kan|ki zour)(?: (?:ena )?interview)?)$/.test(s)) return 'time'
   if (/^(?:what (?:does the job involve|is the (?:job|role)|do (?:i|you) (?:have to )?do)|(?:job|work) (?:details|description)|tell me (?:more )?about the (?:job|role)|en quoi consiste le travail|quel est le travail|ki travay(?: la)?|ki bizin fer)$/.test(s)) return 'role'
   if (/^(?:requirements?|what (?:are the requirements|do i need to apply)|quelles sont les conditions pour postuler|ki bizin pou aplike)$/.test(s)) return 'requirements'
-  if (/^(?:how much (?:do you pay|do i get paid|per delivery|per parcel|can i earn)|(?:what is the )?(?:salary|pay|rate per (?:delivery|parcel)|remuneration)|quel est le salaire|combien par livraison|(?:ki|komie|konbien) (?:saler|lapey|par livrezon))$/.test(s)) return 'pay'
+  if (/^(?:is it pay per delivery|salary how much|how much (?:do you pay|do i get paid|per delivery|per parcel|can i earn)|(?:what is the )?(?:salary|pay|rate per (?:delivery|parcel)|remuneration)|quel est le salaire|combien par livraison|(?:ki|komie|konbien) (?:saler|lapey|par livrezon))$/.test(s)) return 'pay'
   return null
 }
 
@@ -86,12 +86,24 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
   }
   if (!booked && settings.collect && !acknowledged && /^(?:no for (?:the )?job|no i mean the job)$/.test(normalize(text)))
     return 'Thanks for clarifying. Are you asking about applying for work as a delivery rider?'
+  if (!booked && settings.collect && !acknowledged && !facts.home && needsHomeClarification(text, previous)) {
+    return local(interviewLanguage(text, previous), 'Please give just one place. Which town or village do you live in?',
+      'Une seule localité suffit. Dans quelle ville ou quel village habitez-vous ?', 'Enn sel landrwa ase. Dan ki landrwa ou reste?')
+  }
   if (!booked && settings.collect && !acknowledged && !text.includes('?') && /^(?:yes(?: i do)?|oui|wi+)$/.test(normalize(text)) &&
       previous.split('?').length===3 && /own vehicle|propre véhicule|prop veyikil|valid driving licence|permi kondir valid|permis de conduire valide/i.test(previous)) {
     const language=interviewLanguage(text,previous)
     const questions=intakeQuestions(facts,language)
     const next=!facts.home && !facts.vehicle ? questions[1] : questions[0]
     if (next) return local(language,'Thanks for getting back to us.','Merci pour votre réponse.','Mersi pou ou repons.')+' '+next
+  }
+  // A request about work patterns is not a declaration of availability.
+  // Explain only established pay, leaving shift and vacancy questions to staff.
+  const workPattern=/^(?:(?:is it |details of )?(?:both )?(?:full ?time (?:or|and|n) part ?time|part ?time (?:or|and|n) full ?time)(?: plz| pls| please)?|how much for full ?time and part ?time)$/.test(normalize(text))
+  if (workPattern && !booked && !acknowledged && settings.collect) {
+    const pay=payAnswer(settings.rate,facts.vehicle,'en')
+    if (!pay) return null
+    return pay+' Our recruitment team can confirm which shifts are available. '+(intakeQuestions(facts,'en')[0]??'Which working hours would suit you?')
   }
   const pieces=text.split(/[?\n]+/u).map(v=>v.trim()).filter(Boolean)
   if (!pieces.length || pieces.length>3) return null
