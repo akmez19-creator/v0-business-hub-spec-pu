@@ -1,3 +1,4 @@
+import { termsAcknowledgement } from './terms'
 import { customerLanguage } from '../inbox/customer-language'
 import { isIntakePrompt, needsHomeClarification, type IntakeFacts } from './intake'
 import type { Settings, Slot } from './contract'
@@ -18,7 +19,9 @@ export function intakeQuestions(facts:IntakeFacts,lang:Lang) {
 
 export function payAnswer(rate:number, vehicle:IntakeFacts['vehicle'],lang:Lang) {
   if (!Number.isInteger(rate)||rate<1||rate>9999) return null
-  const withoutVehicle=local(lang,'If you don’t have your own vehicle, our recruitment team can confirm the pay terms.', 'Sans véhicule, notre équipe de recrutement pourra vous préciser les conditions de rémunération.', 'Si ou pena ou prop veyikil, nou lekip rekritman kapav konfirm kouma pou pey ou.')
+  const withoutVehicle=local(lang,'I don’t have a confirmed rate for riders without their own vehicle.',
+    'Je n’ai pas de rémunération confirmée pour les livreurs sans véhicule personnel.',
+    'Mo pena tarif konfirme pou bann livreur ki pena zot prop veyikil.')
   if (vehicle==='none') return withoutVehicle
   const own=local(lang,'For rider recruitment with your own vehicle, the rate is Rs '+rate+' per successful customer delivery.',
     'Pour le recrutement avec votre propre véhicule, le tarif est de Rs '+rate+' par livraison réussie par client.',
@@ -36,7 +39,7 @@ function directTopic(text:string):Topic|null {
   if (/^(?:(?:when|what time|which day|what date) (?:is|s|will be) (?:it|the (?:next )?interview)|interview (?:date|time)|what time|quand (?:est|aura lieu) l entretien|(?:a )?quelle heure(?: pour l entretien)?|(?:ki ler|kan|ki zour)(?: (?:ena )?interview)?)$/.test(s)) return 'time'
   if (/^(?:what (?:does the job involve|is the (?:job|role)|do (?:i|you) (?:have to )?do)|(?:job|work) (?:details|description)|tell me (?:more )?about the (?:job|role)|en quoi consiste le travail|quel est le travail|ki travay(?: la)?|ki bizin fer)$/.test(s)) return 'role'
   if (/^(?:requirements?|what (?:are the requirements|do i need to apply)|quelles sont les conditions pour postuler|ki bizin pou aplike)$/.test(s)) return 'requirements'
-  if (/^(?:is it pay per delivery|salary how much|how much (?:do you pay|do i get paid|per delivery|per parcel|can i earn)|(?:what is the )?(?:salary|pay|rate per (?:delivery|parcel)|remuneration)|quel est le salaire|combien par livraison|(?:ki|komie|konbien) (?:saler|lapey|par livrezon))$/.test(s)) return 'pay'
+  if (/^(?:how much (?:will (?:i )?get pay|do you pay) per (?:package|parcel)|is it pay per delivery|salary how much|how much (?:do you pay|do i get paid|per delivery|per parcel|can i earn)|(?:what is the )?(?:salary|pay|rate per (?:delivery|parcel)|remuneration)|quel est le salaire|combien par livraison|(?:ki|komie|konbien) (?:saler|lapey|par livrezon))$/.test(s)) return 'pay'
   return null
 }
 
@@ -81,6 +84,16 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
   if (!settings.faq || settings.intake!=='open' || settings.mode==='paused'||reading?.intent==='staff' ||
       text.length>240 || /[@#]/.test(text)) return null
   const s=normalize(text)
+  // An FAQ following an invitation does not accept, cancel or replace it.
+  // Use the exact outstanding offer again so the next YES still has a target.
+  if (booked || acknowledged) {
+    const answer=termsAcknowledgement(text)
+    if (answer && !/[\r\n]/.test(text)) {
+      const open=offeredInterview(previous,diary,settings.location)
+      if (booked || !open || !settings.collect || Date.parse(open.slot.start)<=Date.now()+3600000) return answer
+      return answer+'\n\n'+invitation(open.slot,settings.location,open.lang)
+    }
+  }
   if (!booked && settings.collect && acknowledged) {
     const offered=offeredInterview(previous,diary,settings.location)
     if (offered && Date.parse(offered.slot.start)>Date.now()+3600000) {
@@ -102,6 +115,18 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
     }
   }
   if (/[\d:/]/.test(text)) return null
+  // An interpretation can select only an uncertainty response. Require
+  // an actual job question and local evidence, never a model-supplied fact.
+  if (reading?.intent==='terms' && !booked && !acknowledged && isIntakePrompt(previous) &&
+      !/[\r\n]/.test(text) && text.split('?').length<=2 &&
+      /\b(?:fuel|petrol|diesel|training|overtime|working hours|shifts|daily volume|carburant|horaires|formation|lesans|ler travay)\b/.test(s) &&
+      !/\b(?:order|item|price|rs|client|product|cancel|refund|complaint|commande|produit|livraison|delivery time|interview|attend|hired|stop|agent|manager|human|no|not|never|ignore|instructions|instead|unless|if|change)\b/.test(s)) {
+    const answer=local(reading.language,'I don’t have confirmed information on that work arrangement yet.',
+      'Je n’ai pas encore d’information confirmée sur cette condition de travail.',
+      'Mo pena detay konfirme lor sa kondisyon travay-la pou lemoman.')
+    const next=settings.collect && facts.licence!=='invalid' ? intakeQuestions(facts,reading.language)[0] : null
+    return next ? answer+'\n\n'+next : answer
+  }
   if (!booked && settings.collect && acknowledged) {
     const requested=preferredDay(text,previous,diary,settings.location.trim())
     if (requested) return requested
@@ -124,20 +149,22 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
   const linesIn=text.split('\n')
   while (linesIn.length>1 && /^(?:hello[!,. ]*)?can i get more info(?:rmation)? on this[?!. ]*$/i.test(linesIn[0].trim())) linesIn.shift()
   // A request about work patterns is not a declaration of availability.
-  // Explain only established pay, leaving shift and vacancy questions to staff.
+  // Explain only established pay. A question about both schedules never sets a preference.
   const workContext=isIntakePrompt(previous) && /(?:full-time or part-time|valid driving licence)/i.test(previous)
   const withLicence = workContext && linesIn.length===2 && /^yes (?:private car and taxi|valid driving licen[cs]e)$/.test(normalize(linesIn[0])) &&
       !linesIn[0].includes('?')
   if (withLicence) linesIn.shift()
-  if (workContext && !booked && !acknowledged && settings.collect &&
-      /^(?:(?:yess? i do )?(?:it|that) depends(?: on the offer)?|i m flexible)$/.test(s))
-    return 'Which hours or days would work for you? Our recruitment team can check the available shifts.'
+  const flexible=workContext && /^(?:(?:yess? i do )?(?:it|that) depends(?: on the offer)?|i m flexible)$/.test(s)
   const workPattern=/^(?:(?:is it |details of |info about )?(?:both )?(?:full ?time (?:or|and|n) part ?time|part ?time (?:or|and|n) full ?time)(?: plz| pls| please)?(?: thanks)?|how much for full ?time and part ?time)$/.test(normalize(linesIn.join(' ')))
-  if (workPattern && !booked && !acknowledged && settings.collect) {
-    const pay=payAnswer(settings.rate,facts.vehicle,'en')
-    if (!pay) return null
-    if (withLicence) return pay+' Our team can check the available shifts. Which hours or days would work for you?'
-    return pay+' Our recruitment team can confirm which shifts are available. '+(intakeQuestions(facts,'en')[0]??'Which working hours would suit you?')
+  if ((workPattern || flexible) && !booked && !acknowledged && settings.collect) {
+    const pay=workPattern ? payAnswer(settings.rate,facts.vehicle,'en') : ''
+    if (pay===null) return null
+    const answer=(pay ? pay+' ' : '')+'I don’t have confirmed details about available shifts yet.'
+    if (facts.licence==='invalid') return answer
+    if (flexible && !facts.availability) return answer+' Which hours or days would work for you?'
+    // Skip the licence re-prompt after a separate answer, without inferring its validity.
+    const next=intakeQuestions(facts,'en').find(q=>!withLicence || !q.includes('driving licence'))
+    return next ? answer+' '+next : answer
   }
   const pieces=linesIn.join('\n').split(/[?\n]+/u).map(v=>v.trim()).filter(Boolean)
   if (!pieces.length || pieces.length>3) return null

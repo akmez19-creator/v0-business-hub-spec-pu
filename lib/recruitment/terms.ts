@@ -1,17 +1,30 @@
 // Only called after recruitment ownership has been established. Full questions
 // and punctuated topic prompts are separate so a fragment cannot supply a fact.
 type Rule = [question: RegExp, topic: RegExp, reply: string]
-const en = (topic: string) => `Thanks for asking about ${topic}. Our recruitment team needs to confirm this with you.`
-const fr = (topic: string) => `Merci pour votre question sur ${topic}. Notre équipe de recrutement doit vous confirmer ce point.`
-const mu = (topic: string) => `Mersi pou ou kestyon lor ${topic}. Nou lekip rekritman bizin konfirm sa avek ou.`
+// Keep matching historical messages, but never send a legacy referral.
+const knownReplies = new Set<string>()
+function wording(current: string, legacy: string) {
+  knownReplies.add(current)
+  knownReplies.add(legacy)
+  return current
+}
+const en = (topic: string) => wording(`I don’t have confirmed details about ${topic} yet.`,
+  `Thanks for asking about ${topic}. Our recruitment team needs to confirm this with you.`)
+const fr = (topic: string) => wording(`Je n’ai pas encore d’information confirmée sur ${topic}.`,
+  `Merci pour votre question sur ${topic}. Notre équipe de recrutement doit vous confirmer ce point.`)
+const mu = (topic: string) => wording(`Mo pena detay konfirme lor ${topic} pou lemoman.`,
+  `Mersi pou ou kestyon lor ${topic}. Nou lekip rekritman bizin konfirm sa avek ou.`)
 
 const rules: Rule[] = [
+  [/^(?:hi |hello )?working hours (?:pls|plz|please)$|^(?:what|which) shifts (?:are available|do you offer)$/, /^shift hours$/, en('working hours')],
+  [/^(?:(?:and|n) )?(?:fuel|petrol|diesel) is it (?:paid|covered|provided|included)$/, /^petrol allowance$/, en('fuel')],
+  [/^(?:may i ask )?what(?: is| s) the difference between full time and part time(?: work)?$/, /^shift options$/, en('the available shifts')],
   [/^(?:concerning|concernig|what about) (?:the )?(?:fuel|petrol|diesel)$/, /^fuel costs$/, en('fuel')],
   [/^(?:where (?:do i|should i|to) pick up (?:the )?(?:goods|parcels)|where is the pickup point)$/, /^pickup point$/, en('the pickup point')],
   [/^(?:at what time (?:to do|do we start) deliver(?:y|ies)|what are the working hours (?:please|plz|pls))$/, /^shift times$/, en('working hours')],
   [/^(?:what|wat) about the average (?:of )?deliveries per (?:day|week|day or week)$|^(?:what|wat) about the average of delivery per day or week$|^how many (?:deliveries|parcels) per (?:day|week)$/, /^daily delivery volume$/, en('delivery volume')],
   [/^when can i start(?: please| plz| pls)?$/, /^starting date$/, en('the start date')],
-  [/^(?:who pays for|do you (?:provide|cover|pay for)) (?:the )?(?:fuel|petrol|diesel)(?: costs?)?$|^is (?:the )?(?:fuel|petrol|diesel) (?:included|covered|provided|reimbursed)$/, /^(?:fuel|petrol|diesel)(?: allowance| costs?)?$/, en('fuel')],
+  [/^(?:who pays for|who covers|do you (?:provide|cover|pay for)) (?:the )?(?:fuel|petrol|diesel)(?: costs?)?$|^is (?:the )?(?:fuel|petrol|diesel) (?:included|covered|provided|reimbursed)$/, /^(?:fuel|petrol|diesel)(?: allowance| costs?)?$/, en('fuel')],
   [/^what (?:are (?:the|your) (?:work|working) hours|time (?:does work|do we) (?:start|finish))$|^are there shifts$/, /^(?:work|working) hours$|^shifts$/, en('working hours')],
   [/^(?:what|which) (?:areas?|regions?|zones?) (?:will|would|do) (?:i|we) (?:cover|work in)$|^where (?:will|would|do) (?:i|we) work$/, /^(?:work|working) (?:areas?|regions?|zones?)$/, en('work areas')],
   [/^what is the (?:fixed )?(?:basic )?monthly (?:pay|salary)(?: without a (?:vehicle|car))?$|^how much (?:do you pay |do i get )?per month$/, /^monthly (?:pay|salary)$/, en('monthly pay')],
@@ -45,6 +58,5 @@ export function termsAcknowledgement(text: string): string | null {
 }
 
 export function isTermsAcknowledgement(text: string | null | undefined): boolean {
-  const value = text?.trim()
-  return !!value && rules.some(([, , reply]) => value === reply || value.startsWith(reply + '\n') || value.startsWith(reply + '\r\n'))
+  return knownReplies.has(text?.trim().split(/\r?\n/,1)[0] ?? '')
 }

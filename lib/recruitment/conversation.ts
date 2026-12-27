@@ -1,3 +1,4 @@
+import { listFacts } from './follow-up-replies'
 import { classifyRecruitment } from './routing'
 import type { Turn } from './store'
 import { explanationLanguage, isProgressQuestion, receiptLanguage } from './application'
@@ -20,11 +21,19 @@ export function applicantFacts(turns: Turn[]) {
       const firstQuestion = after.findIndex(m=>m.role==='team')
       const count = firstQuestion<0 ? after.length : firstQuestion
       const verified = !blocked && t.team.delivered && i>0 && t.team.at>t.received && turns[i-1].received>t.team.at
-      const seed = verified ? staffFormFacts(after.slice(0,count).map(m=>m.text).join('\n')) : null
+      const source=after.slice(0,count).map(m=>m.text).join('\n')
+      const seed = verified ? staffFormFacts(source) ?? listFacts(source,true) : null
       return intakeFacts(after.slice(count),seed ?? undefined)
     }
     if (blocked || t.team) break
     if (t.status==='sent' && t.reply && t.outbound_id) messages.push({role:'team',text:t.reply})
+    // Outside the staff form flow, never feed an unlabelled list through
+    // free-text inference. Only use the fields verified for continuation.
+    if (t.status==='sent' && t.reply?.startsWith('Thanks for sending your rider application details.') &&
+        !turns.slice(i+1).some(before=>before.team?.form)) {
+      const seed=listFacts(t.body,false)
+      return intakeFacts(messages.reverse(),seed??undefined)
+    }
     messages.push({role:'applicant',text:t.body})
   }
   return intakeFacts(messages.reverse())
@@ -95,7 +104,8 @@ export function dialogueMessages(turns: Turn[]) {
   const visible = boundary<0 ? turns : turns.slice(0,boundary)
   const form = turns[boundary]?.team?.form
   const firstReply = form ? visible.map(t=>t.status).lastIndexOf('sent') : -1
-  const labelled = (t:Turn)=>containsStaffFormField(t.body)
+  const labelled = (t:Turn)=>containsStaffFormField(t.body) ||
+    t.reply?.startsWith('Thanks for sending your rider application details.') || t.body.split('\n').length>=5
   if (pending.length>visible.length || (form && firstReply<pending.length) || pending.some(labelled)) return []
   const context = []
   if (previous) {

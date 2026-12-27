@@ -104,17 +104,17 @@ export function alternateDateReply(sent:string, slots:Slot[], place:string) {
     return intro+'\n\n'+invitation(alternative,place,lang)
   }
   if (alternatives.length) return {
-    en:'I don’t have a later interview date to offer right now. Which day would suit you better? Our team can review your preference.',
-    fr:'Je n’ai pas de date d’entretien plus tardive à vous proposer pour le moment. Quel jour vous conviendrait mieux ? Notre équipe pourra examiner votre demande.',
-    mfe:'Pou lemoman, mo pena enn dat interview pli tar pou propoze. Ki zour pou pli bon pou ou? Nou lekip pou get ou demann.',
+    en:'I don’t have a later interview date to offer right now. Which day would suit you better?',
+    fr:'Je n’ai pas de date d’entretien plus tardive à vous proposer pour le moment. Quel jour vous conviendrait mieux ?',
+    mfe:'Pou lemoman, mo pena enn dat interview pli tar pou propoze. Ki zour pou pli bon pou ou?',
   }[lang]
   if (!(Date.parse(slot.start)>Date.now()+3600000)) return null
   const when=windowText(slot,lang)
   // This asks for a preference. Never append an invitation or treat a
   // subsequent "yes" to this question as consent to the original date.
   return {
-    en:'The only interview date I can offer right now is '+when+'. Which day would suit you better? Our team can review your preference.',
-    fr:'La seule date d’entretien que je peux vous proposer pour le moment est le '+when+'. Quel jour vous conviendrait mieux ? Notre équipe pourra examiner votre demande.',
-    mfe:'Pou lemoman, sel dat interview ki mo kapav propoze se '+when+'. Ki zour pou pli bon pou ou? Nou lekip pou get ou demann.',
+    en:'The only interview date I can offer right now is '+when+'. Which day would suit you better?',
+    fr:'La seule date d’entretien que je peux vous proposer pour le moment est le '+when+'. Quel jour vous conviendrait mieux ?',
+    mfe:'Pou lemoman, sel dat interview ki mo kapav propoze se '+when+'. Ki zour pou pli bon pou ou?',
   }[lang]
 }

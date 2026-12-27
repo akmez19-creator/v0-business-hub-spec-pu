@@ -159,3 +159,75 @@ export function staffFormReply({text:input,settings,window,diary}:{text:string|s
   if (next) return ({en:'Thanks for the details.',fr:'Merci pour ces précisions.',mfe:'Mersi pou sa bann detay-la.'})[language]+' '+next
   return applicationReceipt(facts.availability === 'part',language,window,settings.location)
 }
+
+// Only after the application-list guard and only to continue an intake.
+// A vehicle category describes the licence class, never its validity.
+// Do not return any contact, age, identity or eligibility information.
+export function continuationFacts(text:string, verifiedQuestionnaire=false): IntakeFacts | null {
+  if (!text || text.length>3000 || /[?@#]/.test(text)) return null
+  const lines=text.split(/\r?\n/).map(s=>s.replace(/\s+/g,' ').trim()).filter(Boolean)
+  const start=lines.findIndex(s=>s.startsWith('- Full name:'))
+  const end=lines.findIndex(s=>s.startsWith('Our recruitment team will review'))
+  const quoted=start>0 && end>start &&
+    lines.slice(0,start).join(' ')===LEGACY_STAFF_FORM.split(' - Full name:')[0] &&
+    LEGACY_STAFF_FORM.endsWith(lines.slice(end).join(' '))
+  const rows=quoted ? lines.slice(start,end) : lines
+  if (rows.length<5 || rows.length>22) return null
+  const body=words(rows.join(' '))
+  if (needsReview.test(body) ||
+      /\b(?:perhaps|unless|conditional|unsure|depending|depends|provided|without|don t|dont|no longer|no (?:valid )?(?:driving )?licen[cs]e|licen[cs]e (?:no|none|pending)|pas de permis|pena permi|perime|expire|restricted|lost|revoked|waiting|renew\w*)\b/.test(body)) return null
+  const facts:IntakeFacts={vehicle:null,home:null,licence:null,availability:null}
+  const entries=new Map<string,string>()
+  const answers:string[]=[]
+  for (const line of rows) {
+    const match=labelledField.exec(line.replace(/\*/g,'').trim())
+    if (line.includes(':') && (!match || match.index!==0 || line.indexOf(':')!==line.lastIndexOf(':'))) return null
+    const field=match ? words(match[1]) : ''
+    const answer=words(match ? match.input.slice(match[0].length) : line)
+    answers.push(answer)
+    if (!field) continue
+    const key=/licen[cs]e/.test(field)?'licence':/^(?:residen|locality|home town)/.test(field)?'home':
+      field.startsWith('avail')?'availability':/type/.test(field)?'type':field
+    if (entries.has(key)) return null
+    entries.set(key,answer)
+  }
+  const availability=answers.filter(answer=>/\b(?:full ?time|part ?time|partime|plein temps|temps partiel)\b/.test(answer))
+  if (availability.length!==1 || !/^(?:(?:available|availability|prefer|yes) )?(?:full ?time|part ?time|partime|plein temps|temps partiel)(?: only| work| basis| job)?$/.test(availability[0])) return null
+  if (entries.has('availability') && entries.get('availability')!==availability[0]) return null
+  facts.availability=/\b(?:full ?time|plein temps)\b/.test(availability[0])?'full':'part'
+  // Anchor a positional answer to the original questionnaire sequence. A
+  // bare yes elsewhere could instead refer to experience or employment.
+  const positional=verifiedQuestionnaire && !entries.size && (rows.length===8 || rows.length===10 || rows.length===11) &&
+    /^\d{1,2}(?: ?(?:years?|yrs?|ans)(?: old)?)?$/.test(answers[1]) &&
+    /^(?:230)?5\d{7}$/.test(answers[3].replace(/ /g,'')) && answers[rows.length===8?7:9]===availability[0]
+  if (positional && negative.test(answers[4])) return null
+  const sequence=positional &&
+    /^(?:both|car|motorcycle|bike|private car only|car only|valid driving licen[cs]e)$/.test(answers[4])
+  const home=sequence?answers[2]:entries.get('home')
+  if (home) {
+    if (/\b(?:or|ou|and|work|either)\b/.test(home)) return null
+    if (/^[\p{L} ]+$/u.test(home)) facts.home=intakeFacts([{role:'applicant',text:home}]).home
+  }
+  const own=sequence?answers[5]:entries.get('own vehicle')
+  const type=sequence?answers[6]:entries.get('type')
+  if (own && type && negative.test(own)!==negative.test(type)) return null
+  if (own && (!sequence || (type && (vehicle.test(type) || model.test(type) || negative.test(type))))) {
+    if (yes.test(own) || vehicle.test(own) || /^yes (?:car|motorcycle|bike|van|scooter)$/.test(own)) facts.vehicle='own'
+    else if (negative.test(own)) facts.vehicle='none'
+    else return null
+  }
+  const statedOwner=answers.some(s=>/^(?:(?:i have |my )own (?:vehicle|car|bike|van|motorcycle)|own (?:car|bike|van|motorcycle))$/.test(s))
+  const statedNone=answers.some(s=>/^no (?:vehicle|car|bike|van|motorcycle)$/.test(s))
+  if (statedNone) {
+    if (facts.vehicle==='own' || statedOwner) return null
+    facts.vehicle='none'
+  }
+  if (statedOwner) {
+    if (facts.vehicle==='none') return null
+    facts.vehicle='own'
+  }
+  const licence=sequence?answers[4]:entries.get('licence')
+  if (licence && /^(?:no|non|none|n a|nil|pena|awaiting|not yet)\b/.test(licence)) return null
+  if (licence && /^(?:yes )?valid(?: driving licen[cs]e| car| motorcycle| both)?$/.test(licence)) facts.licence='valid'
+  return facts
+}

@@ -1,11 +1,12 @@
-import type { Settings } from './contract'
+import type { Settings, Slot } from './contract'
 import { isTermsAcknowledgement, termsAcknowledgement } from './terms'
 import { classifyRecruitment, recruitmentGreetingLanguage } from './routing'
 import { isAfterSalesMessage } from '../inbox/after-sales'
 import { isCancellationRequest } from '../inbox/cancellation-review'
 import { zoneForLocality } from '../ads-region-zones'
 import { intakeQuestions } from './questions'
-import { LEGACY_STAFF_FORM } from './staff-form'
+import { applicationReceipt } from './application'
+import { continuationFacts, LEGACY_STAFF_FORM } from './staff-form'
 import type { IntakeFacts } from './intake'
 
 const receipt = 'Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
@@ -13,12 +14,14 @@ const formHold = 'Details received. Review the original application and follow u
 const termsHold = 'Confirm the working terms with the applicant in the original conversation. Their question has been acknowledged.'
 
 export function reviewAfterReply(text:string) {
-  return text===receipt ? formHold : isTermsAcknowledgement(text) ? termsHold : null
+  // Retain the exact old markers for history. Current automated questions do
+  // not create a review that blocks the applicant's next answer.
+  return text===receipt ? formHold : isTermsAcknowledgement(text) && /recruitment team|équipe de recrutement|lekip rekritman/.test(text) ? termsHold : null
 }
 
 // Real forms sometimes arrive as individual lines without field labels.
 // Never extract names, numbers or age, infer qualifications or book on them.
-// Only acknowledge receipt. The team still has to check the original form.
+// A clear list may supply independently verified facts for the next question.
 const formStart = LEGACY_STAFF_FORM.slice(0, LEGACY_STAFF_FORM.indexOf('- Full name:')).trim()
 const formEnd = LEGACY_STAFF_FORM.slice(LEGACY_STAFF_FORM.indexOf('Our recruitment team will review'))
 function isApplicationList(text:string, staffForm:boolean) {
@@ -65,11 +68,15 @@ function isApplicationList(text:string, staffForm:boolean) {
     (staffForm && answers.some(s=>/^(?:toyota|suzuki|nissan|honda|kia|hyundai|mazda|mitsubishi|renault|ford|yamaha|bajaj|kawasaki) ?[a-z0-9]{1,14}(?: [a-z0-9]{1,14}){0,2}$/i.test(s)))
 }
 
+export function listFacts(body:string, staffForm:boolean) {
+  return isApplicationList(body,staffForm) ? continuationFacts(body,staffForm) : null
+}
+
 // Used only on an already recognised application. The sending layer still
 // verifies the original exchange, latest message, staff ownership and limits.
 export function routineReply(input:{
   bodies:string[], previous:string|null, staffForm:boolean, facts:IntakeFacts, settings:Settings,
-  acknowledged:boolean, hasNotes:boolean
+  acknowledged:boolean, hasNotes:boolean, window?:Slot
 }) {
   const {bodies,previous,staffForm,facts,settings,acknowledged,hasNotes}=input
   if (settings.mode==='paused'||settings.intake!=='open'||!bodies.length||bodies.length>8||hasNotes) return null
@@ -79,16 +86,32 @@ export function routineReply(input:{
   const parts=bodies.slice()
   while(parts.length>1 && recruitmentGreetingLanguage(parts[0])) parts.shift()
   if (settings.collect && (parts.length===1 || staffForm) && parts.length===bodies.length &&
-      isApplicationList(parts.join('\n'),staffForm)) return receipt
+      isApplicationList(parts.join('\n'),staffForm)) {
+    const fields=continuationFacts(text,staffForm)
+    if (!fields || fields.licence==='invalid') return null
+    const next=intakeQuestions(fields,'en')[0]
+    if (next) return 'Thanks for sending your rider application details. '+next
+    if (fields.licence==='valid' && fields.home && fields.vehicle && fields.availability)
+      return applicationReceipt(fields.availability==='part','en',input.window,settings.location)
+    return null
+  }
+  const explain=(question:string)=>{
+    const answer=termsAcknowledgement(question)
+    if (!answer || !settings.collect || facts.licence==='invalid') return answer
+    const lang=answer.startsWith('Je ')?'fr':answer.startsWith('Mo ')?'mfe':'en'
+    const next=intakeQuestions(facts,lang)[0]
+    if (next) return answer+'\n\n'+next
+    return answer
+  }
   // Keep only a standalone question preceded by a simple courtesy.
   // Never drop an earlier question, refusal, condition or order request.
   if (parts.length===2 && /^(?:ok(?:ay)?|thanks|ok thanks for your reply|thank you)[.! ]*$/i.test(parts[0].trim()) &&
-      (previous || staffForm) && settings.faq) return termsAcknowledgement(parts[1])
+      (previous || staffForm) && settings.faq) return explain(parts[1])
   if (parts.length!==1) return null
   const q=parts[0].trim()
   if (!settings.faq) return null
   if (previous || staffForm || bodies.length>1) {
-    const referred=termsAcknowledgement(q)
+    const referred=explain(q)
     if (referred) return referred
   }
   if (staffForm || !settings.collect || /[\d@#:/]/.test(q) || q.length>180) return null

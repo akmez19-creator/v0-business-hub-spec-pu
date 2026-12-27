@@ -66,8 +66,7 @@ beforeEach(async()=>{
 })
 
 const context={from:businessPhone,id:'invite'}
-async function reply(change:Record<string,unknown>={},body='Wiiii'){
-  const timestamp=String(Math.floor(Date.now()/1000)-10)
+async function reply(change:Record<string,unknown>={},body='Wiiii',timestamp=String(Math.floor(Date.now()/1000)-10)){
   const raw={type:'text',id:'rsvp',from:contact,timestamp,text:{body},context,_inbox:{contentSource:'webhook'},...change}
   await pg.query(`insert into whatsapp_messages(phone_number_id,wa_id,id,direction,body,created_at,raw,type)
     values($1,$2,'rsvp','in',$3,to_timestamp($4),$5,'text')`,[owner,contact,body,timestamp,JSON.stringify(raw)])
@@ -153,4 +152,53 @@ it.each([
   expect((await pg.query("select reason from recruitment.turns where inbound_id='rsvp'")).rows)
     .toEqual([{reason:expect.stringMatching(/original message/)}])
   expect((await pg.query("select count(*)::int n from recruitment.applicants where stage='scheduled'")).rows).toEqual([{n:0}])
+})
+
+const paired='Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?'
+async function splitReply(first:string, second:string, prompt=paired, change:Record<string,unknown>={}, gap=2) {
+  await pg.query("update recruitment.turns set reply=$1,body='I have my own car',received=now()-interval '5 minutes'",[prompt])
+  await pg.query("update whatsapp_messages set body=$1,created_at=now()-interval '4 minutes'",[prompt])
+  const end=Math.floor(Date.now()/1000)-5
+  const raw={type:'text',id:'second',from:contact,timestamp:String(end),text:{body:second},_inbox:{contentSource:'webhook'},...change}
+  await pg.query(`insert into whatsapp_messages(phone_number_id,wa_id,id,direction,body,created_at,raw,type)
+    values($1,$2,'second','in',$3,to_timestamp($4),$5,'text')`,[owner,contact,second,end,JSON.stringify(raw)])
+  await reply({},first,String(end-gap))
+}
+
+it.each([
+  ['Yes I have','Full time',paired,'Which town or village'],
+  ['I have a car','Curepipe','Do you have your own vehicle? Which town or village do you live in?','driving licence'],
+])('uses the second plain text answer to a quoted paired intake prompt (%s)',async(first,second,prompt,next)=>{
+  await splitReply(first,second,prompt)
+  expect(await reserve(db,applicant,{inbound:'rsvp'})).toBeNull()
+  expect((await reserve(db,applicant,{inbound:'second'}))?.text).toContain(next)
+  expect((await pg.query('select slot_id from recruitment.applicants')).rows).toEqual([{slot_id:null}])
+})
+
+it.each([
+  ['Yes I have','Full time',paired,{},0],
+  ['Yes I have','Full time',paired,{},61],
+  ['Yes I have','Full time',paired,{image:{id:'photo'}},2],
+  ['Yes I have','Full time',paired,{referral:{source_id:'ad'}},2],
+  ['Yes I have','Full time',paired,{context},2],
+  ['Yes I have','Full time',paired,{text:{body:'No'}},2],
+  ['Yes I have','Part time or full time',paired,{},2],
+  ['Yes I have','No, expired',paired,{},2],
+  ['Yes I have','Full time, cancel my order',paired,{},2],
+  ['Yes','Yes',offer,{},2],
+] as const)('holds unsafe or conflicting split quote answers %s / %s',async(first,second,prompt,change,gap)=>{
+  await splitReply(first,second,prompt,change,gap)
+  expect((await pg.query("select reason from recruitment.turns where inbound_id='rsvp'")).rows)
+    .toEqual([{reason:expect.stringMatching(/original message/)}])
+  expect(await reserve(db,applicant,{inbound:'second'})).toBeNull()
+  expect((await pg.query('select slot_id from recruitment.applicants')).rows).toEqual([{slot_id:null}])
+})
+
+it.each(['in','out'])('does not allow a split quote with an extra later message (%s)',async direction=>{
+  await pg.query(`insert into whatsapp_messages(phone_number_id,wa_id,id,direction,body,created_at,raw,type)
+    values($1,$2,'extra',$3,'Wait',now()-interval '1 second','{}','text')`,[owner,contact,direction])
+  await splitReply('Yes I have','Full time')
+  expect((await pg.query("select reason from recruitment.turns where inbound_id='rsvp'")).rows)
+    .toEqual([{reason:expect.stringMatching(/original message/)}])
+  expect(await reserve(db,applicant,{inbound:'second'})).toBeNull()
 })
