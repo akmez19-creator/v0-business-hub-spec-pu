@@ -1287,3 +1287,125 @@ it('checks the exact Messenger page, typed answers and uncaptioned file together
   expect((await current()) as {status:unknown}).toMatchObject({status:null})
   await unchanged()
 })
+
+const classOnlyResponses=[
+  ['Full Name: Example Candidate','Age: 30','Residential area: Sample Town','Contact number: 50000000',
+    'Driving Licence: Both (Car & Motorcycle)','Own Vehicle: Yes','Type of Vehicle: Example Car, AB125 (motorcycle)',
+    'Previous Delivery Experience: Local deliveries for two years','Currently Employed: Yes',
+    'Availability Part-time','Earliest Starting Date: Available to start immediately.'],
+  ['Example Candidate','30','Sample Town','Car','Yes','SUV','Example delivery team','Yes','Part time','Anytime'],
+  ['Example Candidate','30','12 Sample Lane, Example Town','50000000','Car licence','Don’t have own vehicle',
+    'Not employed at the moment','Full time availability'],
+  ['Example Candidate','30 years','Sample Town','50000000','Private car license','Own vehicle','Private car',
+    'Pizza delivery boy','Yes','Part time','January'],
+].map(lines=>lines.join('\n'))
+
+it.each([0,1,2,3])('asks once about licence validity after verified staff receipts and a typed class-only form · %i',async index=>{
+  await staffReceipts(classOnlyResponses[index])
+  expect((await desk()).applicants[0]).toMatchObject({replyState:'review',aiReview:'eligible'})
+  await queue()
+  expect(await sweep()).toEqual([])
+  await run()
+  const intro=index===0?'We accept both full-time and part-time applications.':'Thanks for your application.'
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,intro+' Is your driving licence currently valid?')
+  expect(await current()).toMatchObject({status:'sent',outbound_id:'accepted-outbound',reason:null})
+  await pg.query(`insert into whatsapp_messages
+    select $1,$2,outbound_id,'out',reply,sent_at,$3,null,'text','read',null
+    from recruitment.turns where inbound_id='latest'`,[owner,contact,localSend])
+  expect((await desk()).applicants[0].replyState).toBe('answered')
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each([
+  "update whatsapp_messages set status='failed' where id='form'",
+  "update whatsapp_messages set raw=raw||'{\"edit\":{}}' where id='latest'",
+  "update whatsapp_messages set status='failed' where id='ack'",
+  "update whatsapp_messages set body='Will call tomorrow' where id='receipt'",
+  "update recruitment.applicants set owner_name='Team'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'stop','in','Stop',now(),'{}',null,'text',null,null from whatsapp_messages where id='latest'",
+])('holds a typed class-only form if the staff exchange changes before sending · %#',async sql=>{
+  await staffReceipts(classOnlyResponses[1])
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each(['Stop','What is the pay?','Cancel my order','Licence expired'])('protects a mixed typed class-only form · %#',async extra=>{
+  await staffReceipts(classOnlyResponses[2]+'\n'+extra)
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+async function vehicleThenFile(pdf=false){
+  const filename=pdf?'example.pdf':'example.docx'
+  const mime=pdf?'application/pdf':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  await staffReceipts(filename)
+  await pg.exec("delete from whatsapp_messages where id in ('ack','receipt')")
+  await pg.query(`update whatsapp_messages set type='document',media_id='888555999',
+    raw=(raw-'text')||$1::jsonb where id='latest'`,
+    [{type:'document',document:{id:'888555999',mime_type:mime,filename}}])
+  await pg.query("update recruitment.turns set reason=$1 where inbound_id='latest'",[attachmentHold])
+  const {stamp}=(await pg.query<{stamp:number}>("select extract(epoch from created_at)::int as stamp from whatsapp_messages where id='request'")).rows[0]
+  const intro='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
+  for(const [mid,body,offset,prior] of [['intro',intro,20,'request'],['town','Yes I have, I live in Rose Belle',40,null],
+    ['repeat',prompt,60,'town'],['answer','Yes I have',80,null]] as const){
+    const raw=prior?localSend:{type:'text',from:contact,id:mid,timestamp:String(stamp+offset),text:{body},
+      _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+    await pg.query("insert into whatsapp_messages values($1,$2,$3,$4,$5,$6,$7,null,'text',$8,null)",
+      [owner,contact,mid,prior?'out':'in',body,new Date((stamp+offset)*1000),raw,prior?'read':null])
+    if(prior)await pg.query(`update recruitment.turns set status='sent',reply=$1,outbound_id=$2,
+      claimed=received+interval '15 seconds',sent_at=received+interval '21 seconds' where inbound_id=$3`,[body,mid,prior])
+    else await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body)
+      select 'whatsapp',id,$1,created_at,body from whatsapp_messages where id=$2`,[id,mid])
+  }
+}
+it.each([false,true])('asks only for licence and work pattern after a verified vehicle conversation and document · PDF %s',async pdf=>{
+  await vehicleThenFile(pdf)
+  expect((await desk()).applicants[0]).toMatchObject({replyState:'review',aiReview:'eligible'})
+  await queue()
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,
+    'Please reply in text. Do you have a valid driving licence? Are you looking for full-time or part-time work? Please keep personal documents for the interview.')
+  expect(await current()).toMatchObject({status:'sent',outbound_id:'accepted-outbound',reason:null})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each([
+  "update recruitment.control set settings=settings||'{\"adIds\":[]}'",
+  "update whatsapp_messages set status='failed' where id='intro'",
+  "update recruitment.turns set outbound_id='different' where inbound_id='town'",
+  "update recruitment.turns set status='unknown' where inbound_id='request'",
+  "update whatsapp_messages set body='Another prompt' where id='repeat'",
+  "update whatsapp_messages set status='failed' where id='form'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{document,caption}','\"Stop\"') where id='latest'",
+  "update whatsapp_messages set media_id='999888111' where id='latest'",
+  "update recruitment.applicants set owner_name='Team'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'agent','out','Staff reply',now(),'{}',null,'text','read',null from whatsapp_messages where id='latest'",
+])('rechecks the verified vehicle conversation and document before claiming · %#',async sql=>{
+  await vehicleThenFile(true)
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each(['Yes I have, I live in Unknown Place','Yes I have, I live in Rose Belle or Curepipe','No','Stop','Yes I have, cancel my order'])(
+  'protects an unclear or mixed vehicle conversation and document · %#',async text=>{
+    await vehicleThenFile()
+    await pg.query("update whatsapp_messages set body=$1,raw=jsonb_set(raw,'{text,body}',to_jsonb($1::text)) where id='town'",[text])
+    await pg.query("update recruitment.turns set body=$1 where inbound_id='town'",[text])
+    expect(await sweep()).toEqual([])
+    expect(mocks.send).not.toHaveBeenCalled()
+    await unchanged()
+  })

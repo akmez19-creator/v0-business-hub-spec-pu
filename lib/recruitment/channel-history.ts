@@ -469,6 +469,49 @@ function traceReview(turns:Turn[],events:Event[],tail:number,quoteSender?:string
   return registered?'registered':'direct'
 }
 
+// Staff-facing context for the current check. Never return message text,
+// identifiers, filenames or provider metadata. This cannot authorise a send.
+function verificationNote(turns:Turn[],rows:Event[]):string|undefined {
+  const latest=rows.at(-1)
+  if (!latest || !latest.unowned || turns.some(t=>t.restricted)) return
+  if (rows.some(e=>e.failed)) return 'The channel recorded a failed send. Check delivery before following up.'
+  if (rows.some((e,i)=>i>0 && +e.created_at===+rows[i-1].created_at))
+    return 'Two events share a timestamp. Their order may affect the reply.'
+  if (rows.some(e=>e.originalType==='revoke')) return 'A message was removed. Its earlier wording cannot confirm anything.'
+  if (rows.some(e=>e.originalType==='edit' && !e.editTarget)) return 'An edit could not be matched to the original message.'
+  if (latest.capture) return 'A Messenger lead notification is not an answer. The recruitment source and enquiry must match.'
+  if (latest.direction==='out' && turns[0]?.team) {
+    if (!latest.delivered || !latest.externalProof) return 'The last outside reply could not be verified against the channel.'
+    if (latest.channel==='whatsapp' && !latest.deliveryReceipt) return 'WhatsApp has not confirmed delivery of the outside reply.'
+    if (turns[0].staffCheck) return turns[0].staffCheck
+    return 'The conversation continued outside Recruitment. Check which questions were already answered.'
+  }
+  if (latest.channel!=='whatsapp') return
+  const original=new Map(rows.map(e=>[e.id,e]))
+  for (const t of turns) {
+    if (isFollowUpTurn(t)) continue
+    const incoming=original.get(t.inbound_id)
+    if (!incoming || incoming.direction!=='in' || +incoming.created_at!==+t.received ||
+        (incoming.originalType==='text' && t.body!==incoming.body))
+      return 'The application and the latest channel history do not match.'
+    if (t.status==='sent') {
+      const sent=original.get(t.outbound_id??'')
+      if (!sent || sent.direction!=='out' || !sent.delivered || sent.body!==t.reply)
+        return 'A previous Recruitment reply could not be matched to the channel.'
+    }
+  }
+  if (rows.some(e=>e.displayFile)) return 'Files are excluded from AI replies. Only verified text can supply answers.'
+  if (rows.some(e=>e.originalType==='unsupported' && !e.recoveredText && !e.receiptOpening))
+    return 'WhatsApp marked an earlier message as unavailable.'
+  if (rows.some(e=>e.direction==='in' && e.originalType==='text' && (!e.nativeText || !e.reviewable)))
+    return 'An incoming text did not pass the original WhatsApp message checks.'
+  if (rows.some(e=>e.quote || e.quoteSender)) return 'A quoted message needs a matching question and sender.'
+  if (rows.some(e=>e.direction==='out' && !e.plainExchange && !e.outsideReceipt))
+    return 'A previous outgoing message needs a closer check in the original chat.'
+  if (turns.slice(1).some(t=>t.reason)) return 'An earlier message still has a review flag.'
+  if (latest.originalType==='text') return 'No automatic response was verified for this exchange.'
+}
+
 export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<string,Turn[]>, evidence?:Map<string,ReplyEvidence>) {
   if (!histories.size) return
   for (const history of histories.values()) {
@@ -491,6 +534,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
     delete latest.correctedAnswer
     delete latest.channelProof
     delete latest.sourceCheck
+    delete latest.verificationNote
     delete latest.reviewProof
     delete latest.verifiedIntakeQuote
     delete latest.recentExchange
@@ -895,8 +939,10 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
   }
   if (evidence) {
     const reacted=await finishedReactions(db,histories,events.rows)
+    let first=0
     for (const [i,event] of events.rows.entries()) {
       const id=event.app
+      if (events.rows[i-1]?.app!==id) first=i
       if (events.rows[i+1]?.app===id) continue
       const turns=histories.get(id)??[]
       const tail=events.rows.slice(Math.max(i-2,0),i+1).reverse().filter(e=>e.app===id)
@@ -905,6 +951,8 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       const last=turns[0]
       if (last && !state) {
         const activity=outsideActivity(turns,events.rows,i)
+        if (!last.restricted && !last.unsafeHistory && !last.status && !last.resolved)
+          last.verificationNote=verificationNote(turns,events.rows.slice(first,i+1))
         if (turns.some(t=>/\b(?:refund|my order|i ordered|complaint|cancel my delivery)\b/i.test(t.body))) last.sourceCheck='mixed'
         else if (last.team && !last.team.form) last.sourceCheck=activity==='receipt' ? 'receipt' :
           activity==='unverified' ? 'unverified' : activity==='interview' || activity==='intake' ? 'response' : 'activity'

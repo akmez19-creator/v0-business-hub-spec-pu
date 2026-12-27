@@ -100,3 +100,54 @@ it('separates a complete weekend preference from consent and verified work detai
 it.each(['Saturday Sunday both morning 8am?', 'Both mornings 8pm', 'Yes', 'Saturday Sunday both morning 8am and pay?'])('never treats %s as the requested preference',body=>{
   expect(privateAnswer(a,preferences(body),c,diary)?.draft??'').not.toMatch(/Reply YES|preferred days/)
 })
+
+const wednesday={...tuesday,id:'w',start:'2099-12-30T06:00:00Z',end:'2099-12-30T08:00:00Z'}
+function dayReply(body:string) {
+  const h=[line(120,body),line(430,'Part time',offer)]
+  h[0].privateProof='text'
+  h[0].reason=h[0].storedReason=CHECKED
+  return h
+}
+it.each(['No wenesday','No, Wednesday','No Wednesday?'])('asks for clarification without extending or confirming the invitation · %s',body=>{
+  const h=dayReply(body)
+  const closed=privateAnswer(a,h,c,diary)!.draft
+  expect(closed).toContain('prefer Wednesday, or that you can’t attend then?')
+  expect(closed).toContain('don’t have an open interview for Wednesday')
+  expect(closed).not.toMatch(/Reply YES|confirmed|invited|10:00/)
+  expect(acceptedWindow(body,offer,diary,c.settings.location)).toBeNull()
+  h[0].reason=h[0].storedReason=PRIVATE_REVIEW
+  const open=[...diary,wednesday]
+  const current=privateAnswer(a,h,c,open,true)!.draft
+  expect(current).toMatch(/Wednesday.*30 December 2099.*10:00–12:00.*Nothing has been booked/)
+  expect(acceptedWindow('YES',current,open,c.settings.location)).toBeNull()
+  expect(privateAnswer(a,h,c,[...diary,{...wednesday,paused:true}],true)?.draft).toBe(closed)
+  expect(privateAnswer(a,h,c,[],true)).toBeNull()
+})
+it('uses the live day and period only for an explicit alternative request',()=>{
+  const h=dayReply('Could I come on Tuesday afternoon?')
+  expect(privateAnswer(a,h,c,diary)?.draft).toContain('don’t have an open interview for Tuesday afternoon')
+  const slots=[...diary,later]
+  const draft=privateAnswer(a,h,c,slots)!.draft
+  expect(offeredInterview(draft,slots,c.settings.location)?.slot.id).toBe(later.id)
+  expect(acceptedWindow(h[0].body,offer,slots,c.settings.location)).toBeNull()
+  expect(acceptedWindow('YES',draft,slots,c.settings.location)?.slot.id).toBe(later.id)
+  expect(privateAnswer(a,dayReply('Can I come on Wenesday?'),c,diary)?.draft).toContain('don’t have an open interview for Wednesday')
+})
+it('keeps short day replies behind the original invitation and latest channel checks',()=>{
+  const h=dayReply('No wenesday')
+  expect(privateAnswer({...a,owner_id:'staff'},h,c,diary)).toBeNull()
+  expect(privateAnswer({...a,stage:'scheduled',slot_id:tuesday.id},h,c,diary)).toBeNull()
+  expect(privateAnswer(a,h,{...c,settings:{...c.settings,faq:false}},diary)).toBeNull()
+  expect(privateAnswer(a,h,{...c,settings:{...c.settings,location:'Different office'}},diary)).toBeNull()
+  h[0].privateProof=undefined
+  expect(privateAnswer(a,h,c,diary)).toBeNull()
+  h[0].privateProof='text'
+  h[1].status='unknown'
+  expect(privateAnswer(a,h,c,diary)).toBeNull()
+  const split=delay()
+  split.turns[0].body=split.events.at(-1)!.body='No wenesday'
+  expect(split.proof()).toBe(false)
+})
+it.each(['No Wednesday and refund', 'No Wednesday, stop','No Wednesday or Friday','No Wednesday after 4 pm','No Wednesday, I confirm','No Wednesday\nYes'])('does not interpret a mixed or conditional day reply · %#',body=>{
+  expect(privateAnswer(a,dayReply(body),c,diary)).toBeNull()
+})

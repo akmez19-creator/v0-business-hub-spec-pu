@@ -23,6 +23,7 @@ export function bookable(slot: Slot, now = Date.now()) {
   return !slot.paused && (slot.end ? Date.parse(slot.end) > now : Date.parse(slot.start) > now && slot.booked < slot.capacity)
 }
 export type Applicant = {
+  verificationNote?: string
   sourceCheck?: 'edit'|'removed'|'media'|'quoted'|'earlier'|'unavailable'|'reaction'|'activity'|'response'|'receipt'|'mixed'|'text'|'unverified'
   aiReview?: 'eligible' | 'delivery' | 'channel' | 'paused' | 'closed' | 'protected' | 'unclear'
   replyState?: 'queued' | 'sending' | 'answered' | 'finished' | 'review' | 'other'

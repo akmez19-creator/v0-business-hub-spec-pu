@@ -330,3 +330,88 @@ describe('Recruitment files in recent messages', () => {
       expect(html).not.toMatch(/href=|src=/)
     })
 })
+
+describe('Review evidence in the list and the application', () => {
+  const now = Date.parse('2026-12-28T05:00:00Z')
+  const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
+  const message = { direction: 'in' as const, at: at(5), text: 'Private details' }
+  const review: Applicant = { ...sample, replyState: 'review', aiReview: 'channel', lastAt: at(0), messages: [message] }
+  const render = (changes: Partial<Applicant>) => {
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const person = { ...review, ...changes }
+    const source: Desk = { ...desk, applicants: [person], settings: { ...desk.settings, mode: 'automatic' } }
+    return [renderToStaticMarkup(<Applicants desk={source} followUp={false} open={() => {}} save={save} />),
+      renderToStaticMarkup(<ApplicantDetail person={person} desk={source} back={() => {}} save={save} />)]
+  }
+  afterEach(() => vi.restoreAllMocks())
+
+  it('keeps the verification detail inside the admin application view',()=>{
+    const verificationNote='Two events share a timestamp.'
+    const person={...review,verificationNote}
+    for (const role of ['storekeeper','admin'] as const) {
+      const source={...desk,role,applicants:[person]}
+      const detail=renderToStaticMarkup(<ApplicantDetail person={person} desk={source} back={()=>{}} save={save} />)
+      expect(detail.includes(verificationNote)).toBe(role==='admin')
+    }
+    expect(render({verificationNote})[0]).not.toContain(verificationNote)
+  })
+
+  it.each([
+    [1429, 'Incoming activity within 24h'], [1430, 'AI cutoff reached after 23h 50m'],
+    [1439, 'AI cutoff reached after 23h 50m'], [1440, '24h reply window elapsed'],
+    [1500, '24h reply window elapsed'], [-1, 'Incoming time unavailable'],
+  ] as const)('uses the latest incoming event, including the cutoff at %s minutes', (age, timing) => {
+    const messages = [{ ...message, at: at(2000) }, { ...message, at: at(age) },
+      { direction: 'out' as const, at: at(0), text: 'Team activity' }]
+    for (const html of render({ messages, aiReview: 'closed', stage: 'scheduled', slotId: 'future' })) {
+      expect(html).toContain('Interview already booked')
+      expect(html).toContain(timing)
+      expect(html).toContain('Needs attention')
+      if (age < 1440) expect(html).not.toContain('24h reply window elapsed')
+    }
+  })
+
+  it.each([
+    ['removed','The sender removed a message'], ['edit','Check the edited answer'],
+    ['reaction','A reaction alone cannot confirm a visit'], ['file','Check the original attachment'],
+  ] as const)('explains a %s event even when the appointment closes AI review', (eventKind, note) => {
+    const [list, application] = render({ stage:'scheduled', slotId:'future', aiReview:'closed',
+      messages: [{ ...message, eventKind, attachmentRef: 'd'.repeat(64) }] })
+    for (const html of [list, application]) {
+      expect(html).toContain(note)
+      expect(html).toContain('Booked follow-up')
+      expect(html).not.toContain('d'.repeat(64))
+    }
+    expect(list).not.toContain(message.text)
+  })
+
+  it('shows protected, uncertain and outside cases without inferring an answer or hiding the row', () => {
+    const cases: [Partial<Applicant>, string][] = [
+      [{ aiReview:'closed', messages:[] }, 'Incoming time unavailable'],
+      [{ aiReview:'protected', messages:[{...message,text:'Not interested'}] }, 'Applicant opted out'],
+      [{ aiReview:'protected', messages:[{...message,text:'[Recruitment and customer enquiry]'}, message] }, 'Check Lead Desk first'],
+      [{ aiReview:'channel', messages:[{...message,text:'Message content unavailable'}] }, 'Message content unavailable'],
+      [{ aiReview:'closed', sourceCheck:'response' }, 'Check whether an outside reply addressed the request'],
+      [{ sourceCheck:'unverified' }, 'Outside reply or delivery unverified'],
+      [{ sourceCheck:'receipt' }, 'Check for a follow-up after the acknowledgement'],
+      [{ sourceCheck:'reaction', sendStatus:'unknown' }, 'Send unconfirmed. Check before retrying'],
+      [{ aiReview:'eligible' }, 'Eligible for another AI check'],
+    ]
+    for (const [props,note] of cases) {
+      const [list, application] = render(props)
+      expect(list).toContain('All applications · 1')
+      for (const html of [list, application]) {
+        expect(html).toContain(note)
+        expect(html).toContain('Needs attention')
+        expect(html).not.toContain('No reply needed')
+      }
+    }
+    expect(render({messages:[{...message,text:'Not interested in mornings, can I work later?'}]})[0]).not.toContain('Applicant opted out')
+  })
+
+  it('distinguishes waiting for AI from sending and omits pending explanations on completed chats', () => {
+    for (const html of render({replyState:'queued'})) expect(html).toContain('Waiting for AI review')
+    for (const html of render({replyState:'sending'})) expect(html).toContain('Sending in progress')
+    for (const html of render({replyState:'answered'})) expect(html).not.toContain('Incoming activity within 24h')
+  })
+})

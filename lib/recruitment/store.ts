@@ -54,6 +54,7 @@ export type Turn = {
   privateProof?:'text'|'file'
   correctedAnswer?: string
   channelProof?: 'plain'|'attachment'|'quoted'
+  verificationNote?: string
   sourceCheck?: Applicant['sourceCheck']
   recentExchange?: boolean
   weekdayPair?: boolean
@@ -314,6 +315,8 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     if (replyState==='queued' && reviewing(reason)) background.queued++
     if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD)) background.checked++
     return {replyState,aiReview,...(replyState==='review' && last?.sourceCheck ? {sourceCheck:last.sourceCheck} : {}),id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
+      ...(actor.role==='admin' && replyState==='review' && last?.verificationNote &&
+        (aiReview==='unclear' || aiReview==='channel' || aiReview==='closed') ? {verificationNote:last.verificationNote}:{}),
       workRegions:a.slot_id && a.channel!=='manual' ? workRegions(history) : undefined,
       ...(a.channel==='manual'?{}:writtenSummary(history)),
       details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:verified==='failed'?'failed':last?.status??null,

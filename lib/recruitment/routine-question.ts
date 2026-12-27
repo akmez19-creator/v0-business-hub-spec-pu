@@ -23,8 +23,18 @@ const callback='I understand you’d like to know the part-time hours before app
 // evidence of a licence, an application fact, a work assignment or consent.
 function question(turns:Turn[],count:number) {
   const [last,prior,before]=turns, prompt=turns[count]?.reply
-  if (!prompt || count<1 || count>2) return
+  if (!prompt || count<1 || count>3) return
   const text=normalize(last.body)
+  // A question and the answers to both parts of the opening prompt
+  // sometimes arrive separately. A town here is never a route request.
+  if (count===3) {
+    const home=/^i live (?:at|in) ([\p{L} .’'-]{2,60})[.!]?$/iu.exec(text)?.[1]
+    if (turns.length===4 && prompt==='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?' &&
+        /^how much (?:we are|are we|am i|do (?:we|i) get) paid per (?:successful )?delivery *[?.!]?$/i.test(normalize(before.body)) &&
+        /^yes[,.]? (?:i have|i['’]ve|i own) my own (?:car|van|motorcycle|bike|vehicle)[.!]?$/i.test(normalize(prior.body)) &&
+        home && zoneForLocality(home) && !turns.some(t=>t.team || t.acknowledged)) return 'rateAndIntake'
+    return
+  }
   // Asking for both sets of hours does not select a schedule or answer
   // the licence question. Only the entire, standalone FAQ can qualify.
   if (count===1 && prompt===workPattern &&
@@ -63,13 +73,19 @@ function question(turns:Turn[],count:number) {
       (count===1 || !!zoneForLocality(prior.body.trim().replace(/[.!]$/,''))) &&
       /^(?:could|can) we negotiate (?:rs\.? ?)?\d{1,4} per delivery *\?$/i.test(text)) return 'negotiation'
 }
+// These answers depend on earlier facts. Do not fall back to a generic
+// reply to the final "Yes" or town if the original exchange has changed.
+export function needsRoutineProof(turns:Turn[]) {
+  const kind=question(turns,turns.findIndex(t=>t.status==='sent'))
+  return kind==='flexible' || kind==='rateAndIntake'
+}
 export type RoutineQuestion={kind:NonNullable<ReturnType<typeof question>>,count:number}
 
 // Require the whole application to match the original channel. An old
 // tracked greeting can cross a second incoming line during transmission.
 // Match the actual sent message by ID, text and claim time rather than
 // interpreting its position alone as a later staff takeover.
-export function verifiedRoutineQuestion(turns:Turn[],events:PrivateEvent[],sender?:string,scheduled=false):RoutineQuestion|undefined {
+export function verifiedRoutineQuestion(turns:Turn[],events:(PrivateEvent & {receiptOpening?:boolean})[],sender?:string,scheduled=false):RoutineQuestion|undefined {
   const count=turns.findIndex(t=>t.status==='sent')
   const kind=question(turns,count)
   if (!kind || scheduled!==(kind==='bookedContents') || !events.length || turns.length>12) return
@@ -104,16 +120,27 @@ export function verifiedRoutineQuestion(turns:Turn[],events:PrivateEvent[],sende
         ('channel' in t && t.channel!==e.channel) || ('applicant_id' in t && t.applicant_id!==e.app) ||
         (i>0 && t.received>=turns[i-1].received) || t.restricted || t.resolved || t.unsafeHistory ||
         t.reviewProof==='failed' || possiblePurchase(t.body) ||
-        (!(i===0 && (kind==='contents' || kind==='bookedContents')) && !(i===1 && kind==='area') && priorStop(t.body.replace(/[^a-zA-Z0-9]+/g,' '))) ||
-        /\b(?:refund|order|sales|my package|complaint|delivery date|do not reply|dont reply)\b/i.test(t.body)) return
+        (!(i===0 && (kind==='contents' || kind==='bookedContents')) && !(i===1 && kind==='area') && priorStop(t.body.normalize('NFD').replace(/\p{M}/gu,'').replace(/[^a-zA-Z0-9]+/g,' '))) ||
+        /\b(?:refund|order|sales|my package|complaint|delivery date|do not reply|don['’ ]?t reply|dont contact)\b/i.test(t.body)) return
     checked.add(e.id)
     if (!receipts || i<receiptIndex) {
-      if (!e.nativeText || !e.reviewable || e.recoveredText || e.originalType!=='text') return
+      // A duplicate ad callback may keep the placeholder type. Require
+      // the verified registered greeting, never use it as a new answer.
+      const restored=i===turns.length-1 && i>=count && e.receiptOpening &&
+        e.originalType==='unsupported' && e.body==='Hello! Can I get more info on this?' &&
+        !e.quote && !e.quoteSender && !e.original && !e.plainExchange
+      if (!e.reviewable || (!restored && (!e.nativeText || e.recoveredText || e.originalType!=='text'))) return
       if (e.quote) {
-        if (scheduled || !receipts || i!==0 || !known.has(e.quote) || !sender || e.quoteSender!==sender ||
+        // In older intake answers accept a native quote only to the
+        // immediately preceding tracked question, proven below as well.
+        const earlier=i>=count && ['flexible','role','arrival','january','rateAndIntake'].includes(kind) &&
+          turns[i+1]?.status==='sent' && turns[i+1].outbound_id===e.quote &&
+          events[events.indexOf(e)-1]?.id===e.quote
+        const pending=i<count && known.has(e.quote) && (kind==='rateAndIntake' || receipts && i===0)
+        if (scheduled || !(earlier || pending) || !sender || e.quoteSender!==sender ||
             e.original || e.registered || e.plainExchange) return
-      } else if (e.quoteSender || !(e.registered && i===turns.length-1 ||
-          e.original && e.plainExchange && !e.registered)) return
+      } else if (!restored && (e.quoteSender || !(e.registered && i===turns.length-1 ||
+          e.original && e.plainExchange && !e.registered))) return
     }
     if (t.team && !(form && t.team===form)) {
       const old=turns[i+1], out=ids.get(t.team.id)
@@ -161,6 +188,10 @@ export function routineQuestionReply(turns:Turn[],settings:Settings,diary:Slot[]
     // Never promise a later opening or reserve a place on this reply.
     if (!offeredInterview(turns[5].reply!,diary.map(s=>({...s,paused:false})),settings.location)) return null
     return 'Mersi. Pena okenn rezervasion pou lemoman. Si ou anvi vinn an zanvie, reekrir nou isi kan ou pare pou nou get ki dat interview disponib.'
+  }
+  if (kind==='rateAndIntake') {
+    const rate=payAnswer(settings.rate,'own','en')
+    return rate ? rate+' Do you have a valid driving licence? Are you looking for full-time or part-time work?' : null
   }
   if (kind==='role') return 'Riders deliver parcels to customers. Would you like to continue your rider application?'
   if (kind==='flexible') return 'Thanks for clarifying that both work patterns would suit you. Which days and times are you available? We can’t guarantee a particular shift.'

@@ -7,6 +7,7 @@ import {isStaffForm, staffFormReply} from './staff-form'
 import {attachmentHold, CHANNEL_HELD, CHECKED, FOLLOWUP_HELD, maxWait, PRIVATE_REVIEW} from './pending'
 import {possiblePurchase} from './customer-request'
 import {priorStop} from './protected-input'
+import {formClarification} from './form-clarification'
 import {receiptForm} from './staff-receipts'
 import {verifiedRoutineQuestion} from './routine-question'
 import {intakeRegionAnswer} from './work-regions'
@@ -158,6 +159,10 @@ export function receivedApplication(turns:Turn[],rows:Event[],sender?:string):Ev
       +t.received-+prompt.created_at>=86400_000 || now-+t.received>=maxWait ||
       rows.some(e=>e.failed || e.direction==='in' && e.body && risk(e.body))) return
   const form=isStaffForm(prompt.body)
+  // With earlier vehicle and town answers, the upload reader verifies
+  // the complete intake and asks for only the outstanding typed answers.
+  if (form && count===1 && pending[0].originalType==='document' &&
+      turns[count+1]?.reply==='Thanks for the details. Do you have your own vehicle?') return
   if (form) {
     // The established complete-form path has its own stricter checks for
     // interview offers. Never retry one that failed those checks here.
@@ -195,6 +200,11 @@ export function receivedApplication(turns:Turn[],rows:Event[],sender?:string):Ev
   const recent=turns.slice(0,count)
   let kind=form ? pending[0].verifiedDocument?'file':formKind(pending.map(e=>e.body??'')) :
     continuation(prompt.body,pending,recent)
+  // A class or a vehicle description cannot establish current validity.
+  // Only the original, delivered questionnaire plus its exact receipt(s)
+  // may use these additional layouts, and only for a written clarification.
+  if (!kind && form && receipts && count===1 && !pending[0].verifiedDocument && formClarification(t.body))
+    kind='form'
   if (!kind) return
   if (kind==='work' && /\bpart[ -]?time\b/i.test(prior.body)) kind='hours'
   if (kind==='preference' && /\bfuel\b/i.test(pending[0].body??'')) kind='flexible'
@@ -314,7 +324,9 @@ export function originalAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],w
     const input=turns.slice(0,proof.count).reverse().map(x=>x.body)
     const question=staffFormReply({text:input,settings:s})
     const confirmedBefore=turns.slice(proof.count).some(x=>confirmedFullTime(x.body))
-    if (confirmedBefore && proof.receipts && !/\bpart[ -]?time\b/i.test(input.join(' '))) {
+    const clarification=proof.receipts && proof.count===1 && !confirmedBefore ? formClarification(t.body) : null
+    if (clarification) draft=clarification
+    else if (confirmedBefore && proof.receipts && !/\bpart[ -]?time\b/i.test(input.join(' '))) {
       draft=preferredAreas
     } else if (!proof.receipts && question?.endsWith('?') && !question.includes('interview')) draft=question
     else if (/\bvalid\b/i.test(input.join(' '))) return null
@@ -342,7 +354,7 @@ export async function currentEvidence(db:Pick<Client,'query'>,owner:string,conta
 // A verified, later answer from our own sender supersedes only the exact
 // receipt pair. A different outside answer must remain visible.
 export function answeredReceipt(t:Turn,rows:Event[],i:number) {
-  if (t.status!=='sent' || !t.claimed || !t.sent_at || !t.reply || (t.reply!==questions.form && t.reply!==preferredAreas)) return false
+  if (t.status!=='sent' || !t.claimed || !t.sent_at || !t.reply || (t.reply!==questions.form && t.reply!==preferredAreas && t.reply!==formClarification(t.body))) return false
   const start=rows[i]?.body==='Will get back to you' ? i-1 : i
   const first=rows[start], last=rows[start+1]?.body==='Will get back to you'?start+1:start
   if (!first || first.app!==rows[i].app || start<0) return false
