@@ -17,12 +17,22 @@ const days='Which days suit you? For weekends, would you prefer Saturday, Sunday
 const times='Would you prefer mornings (08:00–12:00) or afternoons?'
 export const workApplicationPrompt='We accept applications for both part-time and full-time rider work. We can’t promise specific shifts. '+days+' '+times
 
+// Asking if full-time applications are open isn't a decision to apply.
+// Continue with the next missing intake field, without asking for shifts.
+export function workEnquiryReply(text:string,next:string|undefined) {
+  if (!isWorkApplicationQuestion(text)) return null
+  if (!/\bfull[ ,.!?-]*time\b/i.test(text)) return workApplicationPrompt
+  return 'Yes, we accept applications for full-time and part-time rider work.'+(next?' '+next:'')
+}
+
 // Ask only for the other half of the preference, then resume intake.
 // No day, time or "yes" here can confirm a shift or an interview.
 export function workPreferenceReply(text:string,previous:string,next:string|undefined) {
   if (![workApplicationPrompt,days,times].includes(previous) || text.length>85 ||
-      !/^[a-z ,.!&-]+$/i.test(text)) return null
-  const s=text.trim().toLowerCase().replace(/&/g,' and ').replace(/[ ,.!-]+/g,' ').trim()
+      !/^[a-z ,.!&\r\n-]+$/i.test(text) || text.trim().split(/\r?\n/).length>3) return null
+  const s=text.trim().toLowerCase().replace(/&/g,' and ').replace(/[ ,.!\r\n-]+/g,' ').trim()
+    .replace(/\bsat\b/g,'saturday').replace(/\bsun\b/g,'sunday')
+    .replace(/^saturday sunday\b/,'saturday and sunday')
     .replace(/ (?:please|pls|thanks)$/,'')
   const match=/^(?:(weekdays?|weekends?|saturdays?(?: and sundays?)?|sundays?|both days)(?: |$))?(mornings?|afternoons?)?$/.exec(s)
   if (!match || !s) return null

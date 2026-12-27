@@ -1,3 +1,5 @@
+import { workEnquiryReply } from './work-pattern'
+import { availabilityReply } from './availability-reply'
 import { certificateEditReply } from './certificate-edit'
 import { zoneForLocality } from '../ads-region-zones'
 import type { Control, RecordRow, Turn } from './store'
@@ -304,11 +306,19 @@ function pickupAfterRate(turns:Turn[],settings:Settings) {
 export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
   const t=turns[0], settings=c.settings, now=Date.now()
   const booked=a.stage==='scheduled' && a.slot_id ? diary.find(s=>s.id===a.slot_id) : undefined
-  if ((!t?.privateProof && !t?.staffReceipts) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
+  if ((!t?.privateProof && !t?.staffReceipts && !t?.workPair) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
       a.owner_id || a.owner_name || a.details || !a.contact || !['whatsapp','messenger'].includes(a.channel) ||
       (!booked && (a.stage!=='new' || a.slot_id)) || (booked && (!booked.end || Date.parse(booked.end)<=now)) ||
       !(+t.received<=now && now-+t.received<maxWait) || (t.storedReason && t.storedReason!==t.reason) ||
       (worker ? t.reason!==PRIVATE_REVIEW : t.reason!==null && !oldReasons.has(t.reason))) return null
+  if (t.workPair) {
+    if (booked || !settings.faq || a.channel!=='whatsapp' || t.received<=c.mode_since ||
+        turns.length!==2 || t.received.getTime()!==turns[1].received.getTime() ||
+        (!worker && t.reason!==null)) return null
+    const draft=workEnquiryReply(t.body,'Do you have your own vehicle?') ??
+      workEnquiryReply(turns[1].body,'Do you have your own vehicle?')
+    return draft ? {draft,count:2,history:turns} : null
+  }
   if (t.staffReceipts) {
     const last=t.staffReceipts[1]
     if (booked || turns.length!==2 || !t.team || !last || last.id!==t.team.id || t.received<=c.mode_since ||
@@ -356,6 +366,10 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     const reply=staffFormReply({text:pending,settings,diary,window})
     if (reply && !window && INTAKE_RECEIPTS.some(r=>reply.startsWith(r))) return null
     return result(reply)
+  }
+  if (!booked && settings.faq && t.privateProof==='text') {
+    const availability=availabilityReply(history,count)
+    if (availability) return result(availability)
   }
   if (!booked && previous===roseHillPrompt) return result(intakeReply(text,previous,history,settings,diary))
   if (!previous || /\b(?:orders?|products?|complaint|refund|purchase|withdrawn|stop|cancelled)\b/i.test(previous) ||

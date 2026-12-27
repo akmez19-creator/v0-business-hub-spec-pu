@@ -7,7 +7,7 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
-import { PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
+import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
 import { verifiedClosing } from './verified-closings'
 import { licenceContinuation } from './licence-continuation'
 import { privateAnswer, isTentativeVisit, isLaterInterviewRequest } from './private-answer'
@@ -34,6 +34,7 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  workPair?:boolean
   staffCheck?:string
   staffReceipts?:import('./staff-receipts').Receipts
   repeatGreeting?:boolean
@@ -259,7 +260,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
           !last.sent_at && !last.outbound_id && last.received>c.mode_since && age>=0 && age<maxWait &&
           (!reviewing(reason) || (background.enabled && ((a.stage==='new' && !a.slot_id) ||
             ((reason===FOLLOWUP || reason===PRIVATE_REVIEW) && a.stage==='scheduled' && !!a.slot_id)))) &&
-          (!history[1] || history[1].received<last.received)) capacity.queued++
+          (!history[1] || history[1].received<last.received || (reason===PRIVATE_REVIEW && last.workPair))) capacity.queued++
       else reason='No longer queued. Check the latest conversation before replying.'
     }
     const messages:Applicant['messages']=[]
@@ -340,11 +341,12 @@ async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
     const channel_review=!followup && !direct && !regular && !!channelAction(a,turns,c,diary)
     if (!followup && !direct && !regular && !channel_review) return []
     const t=turns[0]
-    return [{id:a.id,inbound:t.inbound_id,body:t.body,quoted:!!t.verifiedIntakeQuote,reason:t.storedReason,followup,direct,channel_review}]
+    const peer=direct && t.workPair ? turns[1].inbound_id : null
+    return [{id:a.id,inbound:t.inbound_id,body:t.body,peer,quoted:!!t.verifiedIntakeQuote,reason:t.storedReason,followup,direct,channel_review}]
   }).slice(0,limit)
   if (!targets.length) return []
   const updated=await db.query<{id:string,inbound:string}>(`update recruitment.turns t set reason=case when x.direct then $8 when x.channel_review then $7 when x.followup then $5 when x.quoted then $3 else $2 end
-    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text,quoted boolean,reason text,followup boolean,channel_review boolean,direct boolean), recruitment.applicants a
+    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text,peer text,quoted boolean,reason text,followup boolean,channel_review boolean,direct boolean), recruitment.applicants a
     where t.applicant_id=x.id and t.inbound_id=x.inbound and t.body=x.body
       and a.id=x.id and a.channel=t.channel and a.channel in ('whatsapp','messenger')
       and a.owner_id is null and a.owner_name is null and a.details=''
@@ -355,7 +357,8 @@ async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
       and t.sent_at is null and t.outbound_id is null and not t.resolved and not t.restricted
       and t.received>now()-interval '23 hours 50 minutes' and t.received<now()
       and not exists(select from recruitment.turns n where n.applicant_id=a.id
-        and n.inbound_id<>t.inbound_id and n.received>=t.received)
+        and n.inbound_id<>t.inbound_id and n.received>=t.received
+        and not (x.direct and x.peer is not null and n.inbound_id=x.peer and n.received=t.received))
     returning t.applicant_id as id,t.inbound_id as inbound`,[JSON.stringify(targets),RECHECK,RECHECK_QUOTE,attachmentHold,FOLLOWUP,CHECKED,CHANNEL_REVIEW,PRIVATE_REVIEW,FOLLOWUP_HELD,CHANNEL_HELD])
   return updated.rows
 }
@@ -381,7 +384,7 @@ export async function backgroundQueue(db:Client,active:string[]) {
       and t.sent_at is null and t.outbound_id is null and t.claimed is null and t.reply is null
       and not t.restricted and not t.resolved
       and not exists(select from recruitment.turns n where n.applicant_id=a.id and
-        ((n.inbound_id<>t.inbound_id and n.received>=t.received)
+        ((n.inbound_id<>t.inbound_id and n.received>=t.received and not ${workPairCandidateSql})
         or (not n.resolved and (n.restricted or n.status in ('unknown','failed','sending')))))
       and (select count(*) from recruitment.turns p where p.applicant_id=a.id and p.claimed>now()-interval '1 hour')<$4
     order by t.received,a.id`,[active,c.mode_since,attachmentHold,PERSONAL_BASE,CHECKED,FOLLOWUP_HELD,CHANNEL_HELD])

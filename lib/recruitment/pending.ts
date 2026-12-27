@@ -21,6 +21,12 @@ export const reviewing = (reason?:string|null) => reason===PRIVATE_REVIEW || rea
 export const CHECKED = 'AI checked this message and could not verify a safe reply.'
 export const maxWait = 23 * 60 * 60_000 + 50 * 60_000
 
+// Candidate selection only. For simultaneous WhatsApp messages, the larger
+// ID owns the check, never implied chronology. The reader must verify both
+// messages before queueing and again before reserving a non-booking reply.
+export const workPairCandidateSql=`(t.channel='whatsapp' and n.received=t.received and n.inbound_id<t.inbound_id
+  and 'Hello! Can I get more info on this?' in (t.body,n.body))`
+
 const queueBatch = 15
 type Entry = {id:string,inbound:string}
 
@@ -49,7 +55,8 @@ export async function pendingReplies(db:Client) {
     and t.status is null and t.claimed is null and t.sent_at is null and t.outbound_id is null
     and not t.restricted and not t.resolved and t.received>c.mode_since
     and t.received>now()-interval '23 hours 50 minutes' and t.received<now()
-    and not exists(select from recruitment.turns n where n.applicant_id=a.id and n.inbound_id<>t.inbound_id and n.received>=t.received)
+    and not exists(select from recruitment.turns n where n.applicant_id=a.id and n.inbound_id<>t.inbound_id and n.received>=t.received
+      and not (t.reason=$9 and ${workPairCandidateSql}))
     and (select count(*) from recruitment.turns where claimed>now()-interval '1 hour')<$2
     order by limited, t.received, t.inbound_id
     limit $4`,[WAITING,HOURLY_REPLY_LIMIT,PERSONAL_BASE,queueBatch+Math.floor(HOURLY_REPLY_LIMIT/PERSONAL_BASE),RECHECK,RECHECK_QUOTE,FOLLOWUP,CHANNEL_REVIEW,PRIVATE_REVIEW])

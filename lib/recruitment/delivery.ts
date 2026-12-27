@@ -5,7 +5,7 @@ import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
 import { privateAnswer } from './private-answer'
-import { PRIVATE_REVIEW, PRIVATE_HELD, attachmentHold, CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
+import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, attachmentHold, CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
 import { channelAction } from './channel-action'
 import { channelCheck, channelReply, type ChannelVerdict } from './channel-reader'
 import { contextualAction } from './context-reply'
@@ -234,7 +234,15 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
         request.followup || request.review) return null
     const action=privateAnswer(a,turns,c,await slots(db),true)
     const proof=t.privateProof==='file' && t.body==='[Attachment]'?'attachment':'plain'
-    if (!action || !await sameExchange(db,a,action.history,false,0,proof,action.count)) return null
+    if (!action) return null
+    if (t.workPair) {
+      // Recheck both IDs, original texts and the absence of any third
+      // message under the claim lock. Never use the tie for a booking.
+      const pair=await db.query(`select id,body,created_at,direction from public.whatsapp_messages
+        where phone_number_id=$1 and wa_id=$2 order by created_at desc,id desc limit 3`,[ownerOf(a),a.contact])
+      if (pair.rows.length!==2 || pair.rows.some((m,i)=>m.id!==turns[i].inbound_id ||
+          m.direction!=='in' || m.body!==turns[i].body || +m.created_at!==+t.received)) return null
+    } else if (!await sameExchange(db,a,action.history,false,0,proof,action.count)) return null
     const superseded=turns.slice(1,action.count).filter(x=>x.reason===attachmentHold || x.reason===PRIVATE_REVIEW)
       .map(x=>x.inbound_id)
     return {actor:null,applicant:a,inbound:t.inbound_id,text:action.draft,booking:null,personalLimit:PERSONAL_BASE,superseded}
@@ -360,7 +368,7 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
       reason=case when reason=$11 then $12 when reason=$9 then $10 when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
       where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9,$11) and status is null and claimed is null and not resolved
         and (reason<>$11 or not exists(select from recruitment.turns n where n.applicant_id=t.applicant_id
-          and n.inbound_id<>t.inbound_id and n.received>=t.received))`,
+          and n.inbound_id<>t.inbound_id and n.received>=t.received and not ${workPairCandidateSql}))`,
       [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD,PRIVATE_REVIEW,PRIVATE_HELD])
     return null
   }
