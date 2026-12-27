@@ -85,11 +85,14 @@ export function conversation(turns: Turn[]): {
   const progress = progressExchange(turns)
   if (progress) return progress
   const current = turns[0]
+  // A person asking to move an existing visit can explain the conflict
+  // over several lines. Never extend the interval for a booking decision.
+  const afterConfirmation=current?.recentExchange && turns.find(t=>t.status==='sent')?.reply?.startsWith('Thanks, your rider interview is confirmed for ')
   let n = 1
   while (n < turns.length) {
     const t = turns[n]
     if (t.status || t.resolved || t.restricted || t.reason ||
-        current.received.getTime() - t.received.getTime() > 60_000) break
+        current.received.getTime() - t.received.getTime() > (afterConfirmation ? 180_000 : 60_000)) break
     n++
   }
   const prior = turns[n]

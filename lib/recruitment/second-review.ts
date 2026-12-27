@@ -243,7 +243,9 @@ export async function secondReview(input:SecondReviewInput):Promise<SecondReview
         })
         return verdict.parse(result.output)
       } catch(error) {
-        throw new Error(isStandbyWorthy(error)?'Recruitment review unavailable':'Invalid recruitment review')
+        // Keep a retryable class after removing provider and applicant details.
+        if (isStandbyWorthy(error)) throw Object.assign(new Error('Recruitment review unavailable'),{statusCode:503})
+        throw new Error('Invalid recruitment review')
       }
     },{allow:['openai','gateway']})
     const response=await Promise.race([task,deadline])

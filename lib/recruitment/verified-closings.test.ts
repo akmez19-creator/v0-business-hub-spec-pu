@@ -1,0 +1,172 @@
+import { expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { PGlite } from '@electric-sql/pglite'
+import type { Client } from 'pg'
+import { AUTOPILOT_BUSINESSES } from '../inbox-autopilot/contract'
+import { recentTurns } from './store'
+import { applicationReceipt } from './application'
+import type { Settings, Slot } from './contract'
+import { acceptedWindow, languages } from './invitations'
+import { CHECKED, FOLLOWUP, RECHECK, WAITING } from './pending'
+import type { RecordRow, Turn } from './store'
+import { verifiedClosing } from './verified-closings'
+import { withWorkRegionPrompt } from './work-regions'
+
+vi.mock('server-only',()=>({}))
+vi.mock('@/lib/messenger/pg',()=>({}))
+
+const a:RecordRow={id:'app',contact:'test',channel:'whatsapp',business:'MBM',stage:'new',slot_id:null,
+  name:'Example',owner_id:null,owner_name:null,details:'',updated_at:new Date()}
+const settings:Settings={mode:'automatic',intake:'open',collect:true,faq:true,invite:false,rate:75,location:'Test office · https://example.test/maps?q=office',adIds:[]}
+const slot:Slot={id:'a',start:'2099-12-28T06:00:00Z',end:'2099-12-28T08:00:00Z',capacity:1,booked:1,autoInvite:true,paused:false}
+const later:Slot={...slot,id:'b',start:'2099-12-29T06:00:00Z',end:'2099-12-29T08:00:00Z'}
+const booked:RecordRow={...a,stage:'scheduled',slot_id:slot.id}
+const receipt=applicationReceipt(true,'en',slot,settings.location)
+const confirmed=acceptedWindow('YES',receipt,[slot],settings.location)!.reply
+const noDate='Thanks for letting me know you’re available after 10 January. No interview is booked. I don’t have a confirmed date for then yet. You can check back here for the next opening.'
+const noSlot='Je comprends que vous souhaitez obtenir votre certificat de moralité avant l’entretien. Je n’ai pas encore de créneau confirmé pour janvier. Aucun rendez-vous n’a été réservé. Vous pouvez revenir dans cette conversation pour vérifier les prochaines dates.'
+const noException='Thanks for letting me know. We don’t have a confirmed interview on 31 December at the moment. The invitation asks you to bring your Certificate of Character, and I can’t confirm an exception. No appointment has been booked. You can check back here for a later date.'
+const role='You’re welcome to attend your confirmed interview. The recruitment team can discuss the rider role and any questions about the requirements with you there.'
+const ago=(seconds:number)=>new Date(Date.now()-1000*seconds)
+function thread(reply:string,...bodies:string[]):Turn[] {
+  const messages=bodies.map((body,i):Turn=>({inbound_id:'reply-'+i,body,received:ago(10-i),status:null,
+    restricted:false,resolved:false,reason:null,claimed:null,sent_at:null,reply:null,outbound_id:null,acknowledged:true})).reverse()
+  messages[0].recentExchange=true
+  messages.push({inbound_id:'request',body:'Rider application',received:ago(30),status:'sent',restricted:false,
+    resolved:false,reason:null,claimed:ago(25),sent_at:ago(20),outbound_id:'answer',reply,acknowledged:true})
+  return messages
+}
+
+it.each(languages)('understands courtesies for the existing appointment only, without changing any record · %s',lang=>{
+  const sent=applicationReceipt(true,lang,slot,settings.location)
+  const answer=acceptedWindow('Yes',sent,[slot],settings.location)!.reply
+  for (const reply of [answer,withWorkRegionPrompt(answer,lang)]) {
+    for (const text of [['Thnks'],['Thank you',"I'll be there 🙏"],['Ok thank you'],['Merci']]) {
+      const turns=thread(reply,...text)
+      const before=JSON.stringify({turns,booked,slot,settings})
+      expect(verifiedClosing(booked,turns,[{...slot,paused:true}],settings)).toBe(true)
+      expect(verifiedClosing(a,turns,[slot],settings)).toBe(false)
+      expect(verifiedClosing(booked,turns,[{...later,id:slot.id}],settings)).toBe(false)
+      expect(verifiedClosing(booked,turns,[slot],{...settings,location:'Changed'})).toBe(false)
+      expect(JSON.stringify({turns,booked,slot,settings})).toBe(before)
+    }
+  }
+})
+
+it.each([
+  [noDate,['Okay','Thank you']],[noSlot,['Dacor']],[noException,['Ok thank you']],
+  ['I don’t have confirmed details about fuel yet.',['Okay','Thanks!']],
+] as const)('separates a short acknowledgment of a completed answer · %s',(answer,bodies)=>{
+  const turns=thread(answer,...bodies)
+  turns[0].reason=CHECKED
+  expect(verifiedClosing(a,turns,[slot],settings)).toBe(true)
+  expect(verifiedClosing(a,thread(answer+' Which day?',...bodies),[slot],settings)).toBe(false)
+})
+it('the role explanation only counts after booking',()=>{
+  const turns=thread(role,'Ok thank you')
+  expect(verifiedClosing(booked,turns,[slot],settings)).toBe(true)
+  expect(verifiedClosing(a,turns,[slot],settings)).toBe(false)
+})
+it.each(['Ok thanks','Will let you know','I’ll let you know','Thank you'])('an invitation can still be accepted later · %s',text=>{
+  const turns=thread(receipt,text)
+  expect(verifiedClosing(a,turns,[slot],settings)).toBe(true)
+  expect(verifiedClosing(a,turns,[{...slot,paused:true}],settings)).toBe(true)
+  expect(verifiedClosing(a,thread('What do you want?\n\n'+receipt,text),[slot],settings)).toBe(false)
+  expect(acceptedWindow(text,receipt,[slot],settings.location)).toBeNull()
+  expect(verifiedClosing(a,thread(receipt,text,'Yes'),[slot],settings)).toBe(false)
+  expect(a.stage).toBe('new')
+  expect(a.slot_id).toBeNull()
+})
+it('a refusal can still be offered a later date and never changes the application',()=>{
+  const turns=thread(receipt,'No')
+  expect(verifiedClosing(a,turns,[slot],settings)).toBe(true)
+  expect(verifiedClosing(a,turns,[slot,later],settings)).toBe(false)
+  expect(verifiedClosing(booked,turns,[slot],settings)).toBe(false)
+  expect(verifiedClosing(a,thread(receipt,'No','Can I come tomorrow?'),[slot],settings)).toBe(false)
+  expect(a.slot_id).toBeNull()
+})
+it.each(['Ok yes','Yes','No thanks','Thank you?','Thanks, what about my delivery?', 'Thanks if I can',
+  'I’ll be there if I get leave','Thanks, cancel my appointment','[Attachment]','Will let you know by tomorrow',
+  'North and West','My details','Can I visit earlier?','Working hours','I want to change','No sorry','Merci ?'])
+('leaves questions, conditions, answers and opt-outs visible · %s',text=>{
+  for (const parts of [[text],[text,'Thanks'],['Thanks',text]]) {
+    expect(verifiedClosing(a,thread(receipt,...parts),[slot],settings)).toBe(false)
+    expect(verifiedClosing(booked,thread(confirmed,...parts),[slot],settings)).toBe(false)
+    expect(verifiedClosing(a,thread(noDate,...parts),[slot],settings)).toBe(false)
+  }
+})
+it('leaves a plain OK to an invitation and unanswered intake prompts visible',()=>{
+  expect(verifiedClosing(a,thread(receipt,'OK'),[slot],settings)).toBe(false)
+  for (const answer of ['Can you tell me your availability?','Do you have your own vehicle?',
+      'Eski ou pe demann si ou kapav vinn pou interview an zanvie kan ou gagn ou moto? Mo pa finn rezerv okenn plas pou ou.',
+      'Any other questions?', 'I have booked it.', 'Thanks for applying.']) {
+    expect(verifiedClosing(a,thread(answer,'OK thanks'),[slot],settings)).toBe(false)
+  }
+})
+it('requires chronological channel proof and preserves staff, safety, delivery and older holds',()=>{
+  const [last,prior]=thread(receipt,'Will let you know')
+  for (const patch of [{recentExchange:false},{reviewProof:'failed' as const},{reason:RECHECK},{reason:WAITING},{reason:FOLLOWUP},
+      {unsafeHistory:true},{restricted:true},{resolved:true},{claimed:new Date()},{outbound_id:'unknown'},
+      {team:{id:'human',at:new Date(),delivered:true,form:true}},{received:prior.sent_at!}]) {
+    expect(verifiedClosing(a,[{...last,...patch},prior],[slot],settings)).toBe(false)
+  }
+  for (const patch of [{status:'failed' as const},{status:'unknown' as const},{status:'sending' as const},
+    {sent_at:null},{outbound_id:null},{restricted:true},{reason:CHECKED}]) {
+    expect(verifiedClosing(a,[last,{...prior,...patch}],[slot],settings)).toBe(false)
+  }
+  expect(verifiedClosing(a,[last,prior,{...prior,reason:'Check earlier chat'}],[slot],settings)).toBe(false)
+  for (const patch of [{owner_id:'team'},{owner_name:'staff'},{channel:'manual' as const},{contact:null},
+      {details:'manual notes'},{stage:'withdrawn' as const},{slot_id:slot.id}]) {
+    expect(verifiedClosing({...a,...patch},[last,prior],[slot],settings)).toBe(false)
+  }
+})
+
+it('rechecks the actual private exchange, including a scheduled appointment with a paused window',async()=>{
+  const pg=new PGlite()
+  const db={query:(q:string,args?:unknown[])=>pg.query(q,args)} as unknown as Client
+  const id='11111111-1111-4111-8111-111111111111',booking='22222222-2222-4222-8222-222222222222'
+  const person='23051111111'
+  const business=AUTOPILOT_BUSINESSES.made_by_moris.phoneNumberId
+  const now=Math.floor(Date.now()/1000)
+  const record={...booked,id,slot_id:booking,contact:person}
+  const diary=[{...slot,id:booking,paused:true}]
+  const check=async()=>verifiedClosing(record,(await recentTurns(db,id)).get(id)??[],diary,settings)
+  try {
+    await pg.exec(`create role anon; create role authenticated;
+      create table messenger_messages(page_id text,psid text,mid text,direction text,body text,created_at timestamptz,raw jsonb);
+      create table whatsapp_messages(phone_number_id text,wa_id text,id text,direction text,body text,created_at timestamptz,raw jsonb,type text,status text,ad_id text);`)
+    await pg.exec(readFileSync('scripts/sql/20261225_recruitment.sql','utf8'))
+    await pg.query('insert into recruitment.slots(id,starts,capacity,paused) values($1,$2,1,true)',[booking,slot.start])
+    await pg.query(`insert into recruitment.applicants(id,name,business,stage,channel,contact,slot_id)
+      values($1,'Test','MBM','scheduled','whatsapp',$2,$3)`,[id,person,booking])
+    for (const [key,text,age] of [['offer-answer','Yes',200],['confirmation',confirmed,185],['thanks','Thank you',100],['attend','I’ll be there 🙏',90]] as const) {
+      const out=key==='confirmation'
+      const raw=out ? {} : {type:'text',from:person,id:key,timestamp:String(now-age),text:{body:text},
+        _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+      const at=new Date((now-age)*1000)
+      await pg.query("insert into whatsapp_messages values($1,$2,$3,$4,$5,$6,$7,'text',$8,null)",
+        [business,person,key,out?'out':'in',text,at,raw,out?'delivered':null])
+      if (!out) await pg.query("insert into recruitment.turns(channel,inbound_id,applicant_id,received,body) values('whatsapp',$1,$2,$3,$4)",[key,id,at,text])
+    }
+    await pg.query(`update recruitment.turns set status='sent',claimed=received+interval '10 seconds',
+      sent_at=received+interval '16 seconds',reply=$1,outbound_id='confirmation' where inbound_id='offer-answer'`,[confirmed])
+    expect(await check()).toBe(true)
+    await pg.exec("update whatsapp_messages set status='failed' where id='confirmation'")
+    expect(await check()).toBe(false)
+    await pg.exec("update whatsapp_messages set status='read' where id='confirmation'")
+    expect(await check()).toBe(true)
+    await pg.query(`insert into whatsapp_messages values($1,$2,'unseen','in','Can I arrive late?',$3,'{}','text',null,null)`,
+      [business,person,new Date((now-95)*1000)])
+    expect(await check()).toBe(false)
+    expect((await pg.query('select stage,slot_id from recruitment.applicants')).rows).toEqual([{stage:'scheduled',slot_id:booking}])
+    expect((await pg.query("select inbound_id from recruitment.turns where resolved or (inbound_id<>'offer-answer' and claimed is not null)")).rows).toEqual([])
+  } finally { await pg.close() }
+},30000)
+
+it('recognises a combined attendance courtesy but never an extra question',()=>{
+  expect(verifiedClosing(booked,thread(confirmed,"Thank you\nI'll be there 🙏"),[slot],settings)).toBe(true)
+  expect(verifiedClosing(booked,thread(confirmed,"Thank you\nI'll be there 🙏 What time?"),[slot],settings)).toBe(false)
+  const hours='Thanks for clarifying when you’re available. I understand your hours will change after the holidays. I can’t guarantee specific shifts yet.'
+  expect(verifiedClosing(a,thread(hours,'Yes . Thanks anyway'),[slot],settings)).toBe(true)
+  expect(verifiedClosing(a,thread(hours,'Yes . Thanks anyway. Can I come?'),[slot],settings)).toBe(false)
+})
