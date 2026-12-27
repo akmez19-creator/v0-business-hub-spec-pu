@@ -9,6 +9,7 @@ import {possiblePurchase} from './customer-request'
 import {priorStop} from './protected-input'
 import {receiptForm} from './staff-receipts'
 import {verifiedRoutineQuestion} from './routine-question'
+import {intakeRegionAnswer} from './work-regions'
 import {payAnswer} from './questions'
 
 type Event=PrivateEvent & {available:boolean, deliveryReceipt:boolean, editTarget:string|null,
@@ -119,6 +120,8 @@ export function receivedApplication(turns:Turn[],rows:Event[],sender?:string):Ev
   if (!t || receipts<0 || t.staffReceipts || t.acknowledged ||
       turns.some(x=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
         x.status && x.status!=='sent' || risk(x.body))) return
+  if (!receipts && turns.length>2 && turns[1].reply===preferredAreas)
+    return regionAfterForm(turns,rows,sender)
   if (!receipts && turns.length>2 && (turns[1].reply===questions.licence ||
       turns[1].reply===questions.vehicle || turns[1].reply?.endsWith(rateQuestion) ||
       turns[1].reply===questions.area || turns[1].reply===questions.interest))
@@ -240,6 +243,35 @@ function clarificationReply(turns:Turn[],rows:Event[],sender?:string):Evidence|u
   return {kind:photo?'hours':proof.kind==='vehicle'?'vehicleLicence':'offer',count:1,receipts:0,events}
 }
 
+function confirmedFullTime(text:string) {
+  return /^yes[,. ]+(?:i )?(?:do )?have a valid driving licen[cs]e[,. ]+full[ -]?time[.!]?$/i.test(normal(text))
+}
+
+// Staff receipts are ignored after our verified follow-up has gone out.
+// Rebuild the exchange as it stood before that send and prove the original
+// form, acknowledgement, written licence answer and subsequent region reply.
+function regionAfterForm(turns:Turn[],rows:Event[],sender?:string):Evidence|undefined {
+  const [t,prior]=turns, prompt=rows.at(-2), response=rows.at(-1)
+  const original=rows.slice(0,-2), count=receiptCount(original), receipt=original.at(-1)
+  if (!prompt || !response || !receipt || count<1 || !intakeRegionAnswer(t.body) ||
+      !staff(prompt) || prompt.body!==preferredAreas || !answeredReceipt(prior,rows,rows.length-3) ||
+      prior.team || prior.reason || !prior.sent_at || prior.sent_at>=response.created_at ||
+      +response.created_at-+prior.sent_at>=86400000 || +response.created_at>Date.now() ||
+      t.team || t.status || t.reply || t.outbound_id || t.sent_at || t.claimed || !plain(t,response,prompt,sender) ||
+      rows.some((e,i)=>!e.available || !e.unowned || !e.intact || e.failed || e.channel!=='whatsapp' ||
+        !e.id || e.id.startsWith('local-') || e.app!==prompt.app || (i>0 && rows[i-1].created_at>=e.created_at)) ||
+      new Set(rows.map(e=>e.id)).size!==rows.length) return
+  const checked:Turn={...prior,claimed:null,status:null,sent_at:null,outbound_id:null,reply:null,
+    team:{form:false,id:receipt.id,at:receipt.created_at,delivered:true}}
+  const proof=receivedApplication([checked,...turns.slice(2)],original,sender)
+  if (proof?.kind!=='form' || proof.receipts!==count ||
+      turns.slice(1,1+proof.count).some(x=>/\bpart[ -]?time\b/i.test(x.body)) ||
+      !turns.slice(1+proof.count).some(x=>confirmedFullTime(x.body) && original.some(e=>
+        matches(x,e) && e.body===x.body && e.original && e.nativeText && e.plainExchange && e.reviewable))) return
+  const events=rows.map(({id,direction,body,created_at,originalType})=>({id,direction,body,created_at,originalType}))
+  return {kind:'offer',count:1,receipts:0,events}
+}
+
 const preferredAreas='Thanks for your application. We accept full-time applications. Which areas would you prefer for deliveries? You can choose North, Centre, West, South or East. We can’t guarantee a route.'
 const questions={
   vehicleLicence:'Thanks for confirming your vehicle. Do you have a valid driving licence?',
@@ -281,8 +313,7 @@ export function originalAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],w
   } else if (proof.kind==='form') {
     const input=turns.slice(0,proof.count).reverse().map(x=>x.body)
     const question=staffFormReply({text:input,settings:s})
-    const confirmedBefore=turns.slice(proof.count).some(x=>
-      /^yes[,. ]+(?:i )?(?:do )?have a valid driving licen[cs]e[,. ]+full[ -]?time[.!]?$/i.test(normal(x.body)))
+    const confirmedBefore=turns.slice(proof.count).some(x=>confirmedFullTime(x.body))
     if (confirmedBefore && proof.receipts && !/\bpart[ -]?time\b/i.test(input.join(' '))) {
       draft=preferredAreas
     } else if (!proof.receipts && question?.endsWith('?') && !question.includes('interview')) draft=question

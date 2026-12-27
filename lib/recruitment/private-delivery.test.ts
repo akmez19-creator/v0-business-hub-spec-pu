@@ -1085,8 +1085,8 @@ it('carries the verified vehicle correction forward to the licence question only
   expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/valid driving licence/))
   await unchanged()
 })
-it('avoids repeating a verified licence question and recognises the resulting reply',async()=>{
-  await staffReceipts(longerForm)
+async function verifiedRegionPrompt() {
+  const offer=await staffReceipts(longerForm)
   const body='Yes do have a valid driving license\nFull time'
   await pg.query(`insert into whatsapp_messages
     select phone_number_id,wa_id,'valid','in',$1,created_at+interval '20 seconds',
@@ -1101,6 +1101,52 @@ it('avoids repeating a verified licence question and recognises the resulting re
     select $1,$2,outbound_id,'out',reply,sent_at,$3,null,'text','read',null
     from recruitment.turns where inbound_id='latest'`,[owner,contact,localSend])
   expect((await desk()).applicants[0].replyState).toBe('answered')
+  await unchanged()
+  return offer
+}
+it('avoids repeating a verified licence question and recognises the resulting reply',async()=>{
+  await verifiedRegionPrompt()
+})
+
+async function regionReply(body:string) {
+  const offer=await verifiedRegionPrompt()
+  mocks.send.mockReset().mockResolvedValue({id:'invitation'})
+  await pg.exec(`update recruitment.turns set inbound_id='details',claimed=now()-interval '400 seconds',
+    sent_at=now()-interval '395 seconds' where inbound_id='latest';
+    update whatsapp_messages set created_at=now()-interval '397 seconds' where id='accepted-outbound';
+    update whatsapp_messages set id='details',raw=jsonb_set(raw,'{id}','"details"') where id='latest'`)
+  await pg.query(`insert into whatsapp_messages
+    select phone_number_id,wa_id,'latest','in',$1,date_trunc('second',now())-interval '300 seconds',
+      (raw-'referral')||jsonb_build_object('id','latest','text',jsonb_build_object('body',$1::text),
+        'timestamp',(extract(epoch from date_trunc('second',now()))::int-300)::text),
+      null,'text',null,null from whatsapp_messages where id='request'`,[body])
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body)
+    select 'whatsapp',id,$1,created_at,body from whatsapp_messages where id='latest'`,[id])
+  return offer
+}
+it.each(['Centre in preference','I prefer North and East'])('offers an open interview after a region preference without booking · %s', async body=>{
+  const offer=await regionReply(body)
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,offer)
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  await unchanged()
+})
+it.each(['Centre?','Centre or West','I live in Centre','Yes','Centre but I have an order','Centre, stop'])('protects uncertain region preference · %s',async body=>{
+  await regionReply(body)
+  expect(await sweep()).toEqual([])
+  await unchanged()
+})
+it.each(["update whatsapp_messages set body='Changed' where id='valid'",
+  "update whatsapp_messages set status='failed' where id='receipt'",
+  "delete from recruitment.slots",
+  "update whatsapp_messages set body='Yes' where id='latest'"])('rechecks region preference before the invitation · %#',async sql=>{
+  await regionReply('Centre in preference')
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
   await unchanged()
 })
 

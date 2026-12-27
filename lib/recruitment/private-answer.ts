@@ -459,6 +459,25 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
   // exact open offer must go through the existing reservation transaction.
   if (acceptedWindow(text,previous,diary,settings.location) ||
       (count===2 && /^ok$/i.test(pending[0].trim()) && acceptedWindow(pending[1],previous,diary,settings.location))) return null
+  // A driver asking about the role is continuing an application. The first
+  // line is neither a vehicle answer nor consent to an interview. Only reuse
+  // facts predating the two lines when the entire exchange was verified.
+  if (previous===weekendPreference && count===2 && /^yes,? driver[.!]?$/i.test(pending[0].trim()) &&
+      /^can i have more details on the job[.?!]?$/i.test(pending[1].trim())) {
+    if (!settings.faq || a.channel!=='whatsapp' || t.privateProof!=='text' || prior.status!=='sent' ||
+        !prior.claimed || !prior.sent_at || prior.claimed<=prior.received || prior.sent_at<prior.claimed ||
+        prior.sent_at>=history[1].received || +t.received-+prior.sent_at>=86400000 ||
+        t.received<=history[1].received || +t.received-+history[1].received>15*60000 ||
+        history.some(x=>x.team || x.reason || x.acknowledged || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??''))) return null
+    const facts=t.reviewProof==='registered' || t.reviewProof==='direct' ? applicantFacts(history.slice(count)) : null
+    const rate=payAnswer(settings.rate,facts?.vehicle==='none'?'none':'own','en')
+    const role='Riders deliver parcels to customers.'+(rate?' '+rate:'')+' We confirm parcel collection details at the interview.'
+    if (facts?.vehicle==='none' || facts?.licence==='invalid') return result(role)
+    const missing=facts ? intakeQuestions(facts,'en')[0] : 'Do you have your own vehicle?'
+    if (missing) return result(role+' '+missing)
+    const slot=available(diary,settings)[0]
+    return result(slot ? role+'\n\n'+invitation(slot,settings.location,'en') : role+' You can check here for new interview dates.')
+  }
   if (settings.faq && t.privateProof==='text' && !prior.team && (count===1 || count===3)) {
     const availability=interviewAvailability(pending,previous,diary,settings.location,
       history.slice(count+1).map(turn=>turn.reply??''))

@@ -49,6 +49,11 @@ const areas=new Map<string,WorkRegion>([
   ['south','South'],['sud','South'],['sid','South'],
   ['east','East'],['est','East'],['les','East'],
 ])
+// Use only behind a verified question about preferred work areas. This
+// answer is neither a residential location nor acceptance of a visit.
+export function intakeRegionAnswer(body:string) {
+  return parse(body.trim().replace(/ in preference(?=[.!]?$)/i,''))
+}
 function parse(body:string):WorkRegion[]|null {
   if (body.length>180 || !/^[\p{Script=Latin} \r\n,.'’!&+/]+$/u.test(body)) return null
   const answer=body.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/\s+/g,' ').trim()

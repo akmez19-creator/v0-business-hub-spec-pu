@@ -521,3 +521,70 @@ it('quotes the calendar on a relative-day request without interpreting it as acc
     expect(answer(exchange(previous,body))).toBeUndefined()
   }
 })
+
+const weekendContinue='Thanks, I’ve noted your preferred days and times for part-time deliveries. These are preferences. Would you like to continue your rider application?'
+const weekendTimes='Thanks for letting us know you’re free after 6 pm and on weekends. I can’t promise evening shifts. For part-time deliveries, which days suit you, Saturday, Sunday or both? Would you prefer 8 am to noon or the afternoon?'
+function weekendRole() {
+  return [
+    turn('Can I have more details on the job',120,{privateProof:'text',reviewProof:'registered',reason:CHECKED}),
+    turn('Yes driver',124),
+    sent(3854,'Both mornings',weekendContinue),
+    sent(4010,'Part time after 6 pm and weekends free',weekendTimes),
+    sent(4100,'I have a valid driving licence','I don’t have confirmed working hours for full-time or part-time riders yet. Which days and times would suit you?'),
+    sent(4200,'Yes car Curepipe',licenceAndWork),
+    sent(4300,'Hello! Can I get more info on this?',home),
+  ]
+}
+it('answers the two-part driver enquiry and offers only a current interview after complete verified intake',()=>{
+  const h=weekendRole()
+  const windows=[{...slot,paused:true},later]
+  const reply=privateAnswer(applicant,h,control,windows)!
+  expect(reply.count).toBe(2)
+  expect(reply.draft).toMatch(/Riders deliver parcels to customers.*with your own vehicle.*Rs 95 per successful customer delivery.*collection details at the interview/)
+  expect(reply.draft).not.toMatch(/Curepipe|shift|salary|interview is confirmed|booked/)
+  expect(offeredInterview(reply.draft,windows,settings.location)?.slot.id).toBe(later.id)
+  expect(acceptedWindow(h[1].body,reply.draft,windows,settings.location)).toBeNull()
+  expect(acceptedWindow('YES',reply.draft,windows,settings.location)?.slot.id).toBe(later.id)
+  expect(privateAnswer(applicant,h,control,windows,true)).toBeNull()
+  h[0].reason=PRIVATE_REVIEW
+  expect(privateAnswer(applicant,h,control,windows,true)?.draft).toBe(reply.draft)
+  expect(privateAnswer(applicant,h,control,[],true)?.draft).not.toMatch(/invited|reply YES/i)
+  h[2].reply='Can you make Monday?'
+  expect(privateAnswer(applicant,h,control,windows,true)).toBeNull()
+})
+it('never treats a driver enquiry as proof of ownership or a licence',()=>{
+  const h=weekendRole()
+  expect(answer(h.slice(0,4))).toMatch(/Do you have your own vehicle\?$/)
+  h[0].reviewProof=undefined
+  const draft=answer(h)!
+  expect(draft).toMatch(/deliver parcels.*own vehicle\?$/)
+  expect(draft).not.toMatch(/invited|confirming your vehicle|reply YES/i)
+  h[0].reviewProof='direct'
+  const noSlot=answer(h,applicant,[{...slot,autoInvite:false}])!
+  expect(noSlot).toContain('parcel collection')
+  expect(noSlot).not.toContain('Reply YES')
+  expect(answer(h,applicant,[],{...control,settings:{...settings,rate:0}})).not.toMatch(/Rs|salary/)
+})
+it('protects opt-outs, other prompts, stale replies and uncertain sends in a driver enquiry',()=>{
+  const h=weekendRole()
+  expect(answer(h,booked)).toBeUndefined()
+  expect(answer(h,{...applicant,owner_name:'Team'})).toBeUndefined()
+  expect(answer(h,{...applicant,channel:'messenger'})).toBeUndefined()
+  expect(answer(h,applicant,diary,{...control,settings:{...settings,faq:false}})).toBeUndefined()
+  for (const patch of [{body:'Can I have more details on the job and my order?'},{body:'Stop'},
+    {acknowledged:true},{privateProof:undefined},{reviewProof:'failed'},{restricted:true},{received:ago(125)}]) {
+    const changed=weekendRole()
+    Object.assign(changed[0],patch)
+    expect(answer(changed)).toBeUndefined()
+  }
+  for (const patch of [{status:'unknown'},{claimed:null},{sent_at:ago(122)},{reply:offer},{reply:weekendContinue+' Can you come?'}]) {
+    const changed=weekendRole()
+    Object.assign(changed[2],patch)
+    expect(answer(changed)).toBeUndefined()
+  }
+  for (const body of ['No driver','Yes driver?','Yes driver. Cancel','Yes driver, but not interested','Yes driver Monday']) {
+    const changed=weekendRole()
+    changed[1].body=body
+    expect(answer(changed)).toBeUndefined()
+  }
+})
