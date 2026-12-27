@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Activity, ArrowUp, ArrowUpRight, Download, MessageSquareText, Network, RefreshCw } from 'lucide-react'
+import { Activity, ArrowUp, ArrowUpRight, Download, MessageSquareText, RefreshCw } from 'lucide-react'
 import { brief, decisions, links, minutesAgo, scanAge, type Snapshot } from '@/lib/mega-ai/report'
 import { answer, localTopic, topics } from '@/lib/mega-ai/answers'
 import type { ChatTopic } from '@/lib/mega-ai/chat-topic'
@@ -47,7 +47,7 @@ function Ask({s}:{s:Snapshot}) {
     <div className="flex items-center gap-2"><MessageSquareText size={19}/><h2 className="font-semibold">Ask Mega AI</h2>
       <span className="ml-auto rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">Read only</span>
     </div>
-    <p className="mt-2 text-sm text-muted-foreground">Ask about this snapshot. Refresh to check for changes and clear the chat.</p>
+    <p className="mt-2 text-sm text-muted-foreground">Answers use this snapshot. For questions outside the shortcuts, GPT-6.3 Astra can help identify the topic from category labels. Refresh to clear the chat.</p>
     <div ref={transcript} role="log" aria-live="polite" className="mt-4 max-h-80 space-y-3 overflow-y-auto text-sm leading-relaxed">
       {turns.map(({question,topic},i)=>{
         const reply=answer(s,topic)
@@ -85,15 +85,14 @@ export function MegaConsole({snapshot:s}:{snapshot:Snapshot}) {
   const stamp=new Intl.DateTimeFormat('en-GB',{timeZone:'Indian/Mauritius',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(now)
   const info=brief(s)
   const rows=[
-    ['Sales replies',a.sent,'Private sends · 24h',links.sales],['Sales holds',a.held,'Decisions · 24h',links.sales],
+    ['Sales replies',a.sent,'Private sends · 24h',links.sales+'&decision=sent'],['Sales holds',a.held,'Decisions · 24h',links.holds],
     ['Possible staff replies',a.matched,'After a hold · 24h',links.staff],['Recruitment review',j.review,j.queued+' queued separately',links.jobs],
   ] as const
   return <main className="mx-auto max-w-[1360px] space-y-4 pb-10 text-foreground">
     <header className="rounded-2xl bg-gradient-to-r from-[#102e30] to-[#154d48] px-5 py-5 text-white sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="rounded-[14px] bg-white/10 p-3 text-teal-200"><Network size={25}/></div>
-          <div><h1 className="text-2xl font-semibold tracking-tight">Mega AI</h1><p className="text-sm text-teal-100">Private inbox · {stamp} Mauritius</p></div>
+          <div><h1 className="text-2xl font-semibold tracking-tight">Inbox overview</h1><p className="text-sm text-teal-100">Private inbox · {stamp} Mauritius</p></div>
         </div>
         <button className="inline-flex items-center gap-2 rounded-xl border border-white/30 px-3 py-2 text-sm font-medium hover:bg-white/10" disabled={refreshing} onClick={()=>refresh(()=>router.refresh())}><RefreshCw size={15} className={refreshing?'animate-spin':''}/>{refreshing?'Checking…':'Refresh'}</button>
       </div>
@@ -122,12 +121,13 @@ export function MegaConsole({snapshot:s}:{snapshot:Snapshot}) {
             <a className={link} download="mega-ai-review.txt" href={'data:text/plain;charset=utf-8,'+encodeURIComponent(info)}><Download size={16}/> Download</a>
           </div>
           <p className="mt-2 text-sm text-muted-foreground">A summary of recurring issues and tests for the next fix. No private messages or automatic code changes.</p>
+          <a href={links.fixes} className={link+' mt-3'}>Test proposed fixes <ArrowUpRight size={15}/></a>
           <details className="mt-3 text-sm"><summary className="cursor-pointer font-medium">Read the brief</summary><p className="mt-3 whitespace-pre-line leading-relaxed">{info}</p></details>
         </section>
       </div>
       <div className="space-y-4 lg:col-start-1 lg:row-start-1">
         <section className={panel}>
-          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Why Sales held messages</h2><a href={links.sales} className={link}>AI Agent <ArrowUpRight size={15}/></a></div>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Why Sales held messages</h2><a href={links.holds} className={link}>AI Agent <ArrowUpRight size={15}/></a></div>
           <p className="mt-1 text-sm text-muted-foreground">Last 24 hours. Multiple holds can belong to one person. {a.routed} Recruitment handoffs are counted separately.</p>
           {a.reasons.length===0 && <p className="mt-4 text-sm">No private Sales holds recorded.</p>}
           {a.reasons.map(r=><div key={r.reason} className="mt-4">

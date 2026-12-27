@@ -1,4 +1,5 @@
-import { createClient } from '@/lib/supabase/server'
+import type { createClient } from '@/lib/supabase/server'
+import { requireAiAdmin } from '@/lib/mega-ai/management'
 import { NextRequest, NextResponse } from 'next/server'
 import {
   activePinnedDeliveryDate,
@@ -19,19 +20,6 @@ export const runtime = 'nodejs'
  * (extension_settings.pinned_delivery_date). A pin in the past is reported as
  * expired and ignored by every reader.
  */
-const ALLOWED = ['admin', 'manager']
-
-async function requireEditor() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Not signed in', status: 401 as const }
-  const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
-  if (!profile || !ALLOWED.includes(profile.role)) return { error: 'Not allowed', status: 403 as const }
-  return { supabase, user }
-}
-
 async function describe(supabase: Awaited<ReturnType<typeof createClient>>) {
   const { data, error } = await supabase
     .from('extension_settings')
@@ -61,7 +49,7 @@ async function describe(supabase: Awaited<ReturnType<typeof createClient>>) {
 }
 
 export async function GET() {
-  const auth = await requireEditor()
+  const auth = await requireAiAdmin()
   if ('error' in auth) return NextResponse.json({ success: false, error: auth.error }, { status: auth.status })
   try {
     return NextResponse.json(await describe(auth.supabase))
@@ -71,7 +59,7 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
-  const auth = await requireEditor()
+  const auth = await requireAiAdmin()
   if ('error' in auth) return NextResponse.json({ success: false, error: auth.error }, { status: auth.status })
 
   const body = await request.json().catch(() => ({}))

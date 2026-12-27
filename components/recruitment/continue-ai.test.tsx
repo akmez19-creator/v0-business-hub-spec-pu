@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseCommand } from '@/lib/recruitment/validation'
 import type { Applicant, Desk } from '@/lib/recruitment/contract'
 import { ApplicantDetail, Applicants, RecruitmentOverview } from './applicants'
-import { askToContinue, attentionLabels, continuationNotice, ContinueAI, hasDraft, reviewLabel, reviewSummary, type AttentionGroup } from './continue-ai'
+import { askToContinue, attentionLabels, continuationNotice, ContinueAI, hasDraft, PauseRecruitmentAI, reviewLabel, reviewSummary, type AttentionGroup } from './continue-ai'
 
 const person: Applicant = {
   id: '1', name: 'Sample applicant', channel: 'whatsapp', business: 'MBM', details: '', stage: 'new',
@@ -11,7 +11,7 @@ const person: Applicant = {
   replyState: 'review', aiReview: 'eligible', draft: null, reason: 'Check details', canReply: true, sendStatus: null,
 }
 const desk: Desk = {
-  role: 'storekeeper', revision: 1, activity: [], slots: [],
+  role: 'admin', revision: 1, activity: [], slots: [],
   settings: { mode: 'automatic', intake: 'open', rate: 75, collect: true, faq: true, invite: false, location: '', adIds: [] },
   applicants: [person, { ...person, id: '2', aiReview: 'delivery' }, { ...person, id: '3', replyState: 'queued' }],
 }
@@ -20,6 +20,15 @@ const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '
 afterEach(() => vi.unstubAllGlobals())
 
 describe('Continue with AI', () => {
+  it('only offers an admin the global pause control when AI is running', () => {
+    const save = vi.fn(async () => true)
+    const pause = (source: Desk) => renderToStaticMarkup(<PauseRecruitmentAI desk={source} save={save} />)
+    expect(pause(desk)).toContain('Pause recruitment AI')
+    expect(pause({ ...desk, role: 'storekeeper' })).toBe('')
+    expect(pause({ ...desk, settings: { ...desk.settings, mode: 'paused' } })).toBe('')
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it.each(['admin', 'storekeeper'] as const)('shows the complete scope with explicit counts and single-applicant review for %s', role => {
     const source = { ...desk, role }
     const save = vi.fn(async () => true)
@@ -27,15 +36,15 @@ describe('Continue with AI', () => {
     const followUp = renderToStaticMarkup(<Applicants desk={source} save={save} open={() => {}} followUp />)
     for (const html of [summary, followUp]) {
       expect(text(html)).toContain('1 eligible for AI review Across all filters.')
-      expect(text(html)).toContain('Continue with AI 1')
+      expect(text(html).includes('Continue with AI 1')).toBe(role === 'admin')
       expect(text(html)).toContain('1 chat needs a separate check')
       expect(text(html)).toContain('Check delivery 1')
-      expect(html).toContain('aria-describedby=')
-      expect(html).toContain('aria-label="Continue with AI for 1 eligible chat across all filters"')
+      if (role === 'admin') expect(html).toContain('aria-describedby=')
+      expect(html.includes('aria-label="Continue with AI for 1 eligible chat across all filters"')).toBe(role === 'admin')
       expect(html).not.toMatch(/<button[^>]*disabled[^>]*aria-describedby=/)
     }
     const detail = (a: Applicant) => renderToStaticMarkup(<ApplicantDetail desk={source} person={a} save={save} back={() => {}} />)
-    expect(detail(person)).toContain('aria-label="Continue with AI for Sample applicant"')
+    expect(detail(person).includes('aria-label="Continue with AI for Sample applicant"')).toBe(role === 'admin')
     expect(detail(source.applicants[1])).toContain('Check the original chat')
     expect(detail(source.applicants[1])).not.toContain('Continue with AI')
     expect(detail(source.applicants[2])).toContain('Queued')
@@ -62,12 +71,12 @@ describe('Continue with AI', () => {
       expect(copy).toContain('AI review sent no reply in 1 chat.')
       expect(copy).toContain('Why chats are blocked')
       expect(copy).toContain('Lists update every minute while open. Use Refresh to check now.')
-      expect(html).toContain('aria-label="Continue now with AI for 1 eligible chat across all filters"')
+      expect(html.includes('aria-label="Continue now with AI for 1 eligible chat across all filters"')).toBe(role === 'admin')
       expect(html).toContain('aria-live="polite"')
     }
     const detail = renderToStaticMarkup(<ApplicantDetail desk={source} person={person} save={save} back={() => {}} />)
     expect(detail).not.toMatch(/Last scan|Automatic review ·|Queued for review/)
-    expect(detail).toContain('Continue with AI for Sample applicant')
+    expect(detail.includes('Continue with AI for Sample applicant')).toBe(role === 'admin')
     expect(save).not.toHaveBeenCalled()
   })
 
@@ -137,7 +146,7 @@ describe('Continue with AI', () => {
           followUp={followUp} attention={group} onAttention={onAttention} />)
         expect(html.match(/Candidate-\d+/g)).toEqual(expected[group].map(i => 'Candidate-'+i))
         expect(text(html)).toContain('Show all reasons')
-        if (followUp) expect(html).toContain('aria-label="Continue now with AI for 1 eligible chat across all filters"')
+        if (followUp) expect(html.includes('aria-label="Continue now with AI for 1 eligible chat across all filters"')).toBe(role === 'admin')
       }
     }
     const refreshed = renderToStaticMarkup(<Applicants desk={{...source, applicants:[person]}} save={save} open={() => {}}

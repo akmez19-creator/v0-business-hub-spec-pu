@@ -41,9 +41,7 @@ const groupOverrides: Record<string, NavigationGroup> = {
   '/dashboard/order-changes': 'customers',
   '/dashboard/duplicate-orders': 'customers',
   '/dashboard/ads': 'intelligence',
-  '/dashboard/ai-agent': 'intelligence',
   '/dashboard/mega-ai': 'intelligence',
-  '/dashboard/reply-audit': 'intelligence',
 }
 const labelOverrides: Record<string, string> = {
   '/dashboard/deliveries': 'Delivery overview',
@@ -55,9 +53,9 @@ const mcbBanking: NavigationDestination = {
   purpose: 'Open mcb.mu to check a balance or copy an amount for a card repayment or top-up.',
 }
 
-export function getAdminNavigationDestinations(showMcb = false): NavigationDestination[] {
+export function getAdminNavigationDestinations(showMcb = false, showAiManagement = false): NavigationDestination[] {
   return [
-    ...getNavigationDestinations('admin').map(page => {
+    ...getNavigationDestinations('admin', showAiManagement).map(page => {
       const group = groupOverrides[page.href] ?? page.group
       return { ...page, group, label: labelOverrides[page.href] ?? page.label, section: adminNavigationGroups.find(module => module.id === group)?.label ?? page.section }
     }),
@@ -71,4 +69,18 @@ export function findAdminDestination(pathname: string, query: string, destinatio
     return destinations.find(page => page.href === '/dashboard/ads?view=tv')
   }
   return findCurrentDestination(destinations, pathname)
+}
+
+// Two old bookmarks can point to the same workspace. Migrate only to pages
+// available in this session, including when a previous admin signs back in.
+export function adminShortcutHrefs(saved: unknown[], pages: NavigationDestination[]): string[] {
+  const allowed = new Set(pages.map(page => page.href))
+  const pins = new Set<string>()
+  for (const old of saved) {
+    if (typeof old !== 'string') continue
+    const href = old === '/dashboard/ai-agent' || old === '/dashboard/reply-audit' ? '/dashboard/mega-ai' : old
+    if (href !== '/dashboard' && allowed.has(href)) pins.add(href)
+    if (pins.size === 8) break
+  }
+  return [...pins]
 }

@@ -1,12 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CalendarDays, History, Inbox, Pause, RefreshCw, Settings2, Users } from 'lucide-react'
+import { CalendarDays, History, Inbox, RefreshCw, Settings2, Users } from 'lucide-react'
 import { muToday, todayInMauritius } from '../../lib/business-date'
 import type { Action, Desk, Settings, Slot } from '@/lib/recruitment/contract'
 import { ApplicantDetail, Applicants, RecruitmentOverview, interviewTime, needsStaff, when, windowReminder, type ReplyFilter, type Save } from './applicants'
 import { listReader } from './live-list'
-import { continuationNotice, hasDraft, type AttentionGroup } from './continue-ai'
+import { continuationNotice, hasDraft, PauseRecruitmentAI, type AttentionGroup } from './continue-ai'
 import s from './panel.module.css'
 
 const tabs = [
@@ -189,7 +189,7 @@ export function RecruitmentPanel() {
           {desk?.capacity && <small>Last 60 minutes · {desk.capacity.used} of {desk.capacity.limit} reply slots used · {desk.capacity.queued} queued</small>}
         </div>
         <div className={s.row}>
-          {desk && desk.settings.mode !== 'paused' && <button onClick={() => save({ type: 'pause' })}><Pause size={16} /> Pause recruitment AI</button>}
+          {desk && <PauseRecruitmentAI desk={desk} save={save} />}
           <button type="button" onClick={event => {
             if (hasDraft(event.currentTarget.closest('fieldset')) && !window.confirm('Refresh recruitment? Unsaved edits may be lost.')) return
             void load()

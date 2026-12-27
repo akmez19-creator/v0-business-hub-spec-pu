@@ -1,4 +1,5 @@
 import 'server-only'
+import { additionalWording, approved, type Wording } from '@/lib/mega-ai/wording'
 import type { Client } from 'pg'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { AI_AGENT_BUSINESSES, AI_AGENT_EMAIL, type BusinessCode } from './contract'
@@ -13,8 +14,8 @@ function phrase(text:string) {
   return text.toLowerCase().replace(/[’']/g,"'").replace(/[.,?!]+$/g,'').replace(/ +/g,' ').trim()
     .replace(/^(?:hi|hello|please)[, ]+/, '').replace(/,? (?:please|pls|plz|thanks|thank you)$/, '')
 }
-export function staffQuestionCandidate(text:string) {
-  return /^(?:(?:can|could|may) i (?:get|have|order)|(?:i )?(?:want|need)|i would like(?: to order)?|i'll take) (?:one|two|1|2)$/.test(phrase(text))
+export function staffQuestionCandidate(text:string, rules?:Wording) {
+  return additionalWording('sales',text,rules) || /^(?:(?:can|could|may) i (?:get|have|order)|(?:i )?(?:want|need)|i would like(?: to order)?|i'll take) (?:one|two|1|2)$/.test(phrase(text))
 }
 
 function asksProduct(answer:string) {
@@ -40,6 +41,10 @@ export async function staffEvidence(db:Client,business:BusinessCode,channel:Chan
   const source=AI_AGENT_BUSINESSES.find(b=>b.code===business)
   if (!source || (channel!=='messenger' && channel!=='whatsapp')) return questionEvidence([])
   const prefix=channel+':'+(channel==='messenger'?source.pageId:source.phoneNumberId)+':%'
+  // Preserve the original 250-row sample until a three-item request is
+  // approved. The SQL prefilter never substitutes for the exact check.
+  const quantities=approved.sales.some(text=>/\b(?:three|3)\b/.test(text))
+    ? '\\m(one|two|three|1|2|3)\\M' : '\\m(one|two|1|2)\\M'
   // Bind an approved staff send to a single matching Sales hold on that
   // same private thread. Skip ambiguous joins and automated sends.
   const result=await db.query<Example>(String.raw`
@@ -49,13 +54,13 @@ export async function staffEvidence(db:Client,business:BusinessCode,channel:Chan
     from public.inbox_reply_audits r join public.profiles p on p.id=r.user_id
     where r.created_at between now()-interval '7 days' and now() and r.channel=$1 and r.thread_key like $2 and r.business=$3
       and p.approved is true and p.role in ('admin','manager','marketing_agent') and lower(btrim(p.email)) not in ('',lower($4))
-      and length(r.customer_text)<=120 and r.customer_text ~* '\m(one|two|1|2)\M'
+      and length(r.customer_text)<=120 and r.customer_text ~* $5
       and (select count(*)=1 and bool_and(a.decision='held' and a.reason in ('product_unmatched','sales_offer_unverified')
            and a.flagged_at is null and a.delivery_id is null and a.provider_message_id is null
            and a.customer_text=r.customer_text and a.business=$3 and a.channel=$1 and a.decided_at between a.created_at and r.created_at)
         from public.inbox_ai_agent_actions a where a.thread_key=r.thread_key
           and a.created_at between r.created_at-interval '30 minutes' and r.created_at)
-    order by r.created_at desc, r.id desc limit 250`,[channel,prefix,business,AI_AGENT_EMAIL])
+    order by r.created_at desc, r.id desc limit 250`,[channel,prefix,business,AI_AGENT_EMAIL,quantities])
   return questionEvidence(result.rows)
 }
 

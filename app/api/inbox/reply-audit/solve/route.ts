@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { requireAiAdmin } from '@/lib/mega-ai/management'
 import { setReplyAuditsSolved } from '@/lib/inbox/reply-audit-store'
 import { solvePlanAction, type PlanItem } from '@/lib/inbox/reply-review-store'
 
-const ALLOWED = ['admin', 'manager']
 const MAX_IDS = 50
 const MAX_NOTE = 300
 
@@ -13,14 +12,12 @@ const MAX_NOTE = 300
  * `{ reportId, action, solved }` for a whole plan item - an action index, or
  * "coaching" for the plan's agent-habit lines. The server works out which
  * sends the item covers, so the count can never be stale.
- * Admin and manager only; the solver is the session user, never the body.
+ * Approved admins only; the solver is the session user, never the body.
  */
 export async function POST(request: Request) {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
-  const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).single()
-  if (!profile || !ALLOWED.includes(profile.role)) return NextResponse.json({ error: 'Not allowed' }, { status: 403 })
+  const auth = await requireAiAdmin()
+  if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const { user } = auth
 
   let body: { ids?: unknown; solved?: unknown; note?: unknown; reportId?: unknown; action?: unknown }
   try {

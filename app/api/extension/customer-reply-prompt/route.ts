@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server'
+import { requireAiAdmin } from '@/lib/mega-ai/management'
 import { NextRequest, NextResponse } from 'next/server'
 
 export const runtime = 'nodejs'
@@ -16,28 +16,8 @@ export const runtime = 'nodejs'
  * renders fixed approved templates - so editing this cannot change what an
  * unattended reply says.
  */
-const ALLOWED = ['admin', 'manager']
-
-async function requireEditor() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Not signed in', status: 401 as const }
-
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', user.id)
-    .single()
-  if (!profile || !ALLOWED.includes(profile.role)) {
-    return { error: 'Not allowed', status: 403 as const }
-  }
-  return { supabase, user }
-}
-
 export async function GET() {
-  const auth = await requireEditor()
+  const auth = await requireAiAdmin()
   if ('error' in auth) {
     return NextResponse.json({ success: false, error: auth.error }, { status: auth.status })
   }
@@ -57,7 +37,7 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
-  const auth = await requireEditor()
+  const auth = await requireAiAdmin()
   if ('error' in auth) {
     return NextResponse.json({ success: false, error: auth.error }, { status: auth.status })
   }

@@ -114,10 +114,10 @@ export function AiPulseStrip() {
           {today.flagged > 0 && <Stat icon={Hand} value={String(today.flagged)} label="flagged by the team" tone="text-rose-300" />}
         </div>
 
-        <div className="ml-auto hidden items-center gap-3 text-[11px] text-muted-foreground sm:flex">
+        <div className="ml-auto flex items-center gap-3 text-[11px] text-muted-foreground">
           <span className="hidden sm:inline">{ordersOn.length ? `Books orders itself on ${ordersOn.join(' & ')}` : 'Orders stay with the team'}</span>
-          <Link href="/dashboard/ai-agent" prefetch={false} className="inline-flex items-center gap-1 rounded-md border border-border/70 px-2 py-1 font-medium text-foreground hover:bg-accent">
-            Agent console <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+          <Link href="/dashboard/mega-ai?view=agent" prefetch={false} className="inline-flex items-center gap-1 rounded-md border border-border/70 px-2 py-1 font-medium text-foreground hover:bg-accent">
+            Mega AI <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
           </Link>
         </div>
       </div>

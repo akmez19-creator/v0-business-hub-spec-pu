@@ -31,7 +31,8 @@ export function jobSummary(desk:Desk,now:number) {
 }
 
 export const links={
-  jobs:'/dashboard/storekeeper/recruitment',sales:'/dashboard/ai-agent',staff:'/dashboard/reply-audit',
+  jobs:'/dashboard/storekeeper/recruitment',sales:'/dashboard/mega-ai?view=agent',staff:'/dashboard/mega-ai?view=audit',
+  fixes:'/dashboard/mega-ai?view=fixes',holds:'/dashboard/mega-ai?view=agent&decision=held',
   ads:'/dashboard/ads',products:'/dashboard/product-master',leads:'/dashboard/inbox',
 }
 type Decision={title:string,detail:string,href:string}
@@ -43,8 +44,8 @@ export function decisions({jobs,sales}:Snapshot) {
   for (const row of sales.reasons) {
     const detail=row.held+' holds in 24 hours. '+row.matched+' possible staff replies.'
     if (row.reason==='unpriced') items.push({title:'Which selling prices are approved?',detail,href:links.products})
-    if (row.reason==='product_unmatched') items.push({title:'Which ads still need a product match?',detail:detail+' Check the original enquiry first. A missing match can also come from a direct message.',href:links.sales})
-    if (row.reason==='sales_offer_unverified') items.push({title:'Which offers need a pack size or price check?',detail:detail+' Check the offer against the linked product.',href:links.sales})
+    if (row.reason==='product_unmatched') items.push({title:'Which ads still need a product match?',detail:detail+' Check the original enquiry first. A missing match can also come from a direct message.',href:links.holds})
+    if (row.reason==='sales_offer_unverified') items.push({title:'Which offers need a pack size or price check?',detail:detail+' Check the offer against the linked product.',href:links.holds})
   }
   return items
 }

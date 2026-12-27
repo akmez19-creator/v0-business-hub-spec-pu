@@ -142,6 +142,8 @@ describe('Recruitment and the Lead Desk', () => {
     const fallback = { '/api/inbox/ai-agent': { tiles, configs: {} } }
     const pulse = renderToStaticMarkup(createElement(SWRConfig, { value: { fallback, revalidateOnMount: false } }, createElement(AiPulseStrip)))
     expect(pulse).toContain('holds today · includes later replies')
+    expect(pulse).toContain('href="/dashboard/mega-ai?view=agent"')
+    expect(pulse).not.toContain('href="/dashboard/ai-agent"')
   })
 
   it('keeps unanswered private applicants visible while keeping them outside sales automation', () => {

@@ -1,7 +1,7 @@
 import 'server-only'
 import { timingSafeEqual, createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { requireAiAdmin } from '@/lib/mega-ai/management'
 import { AutopilotError } from './contract'
 
 export async function requireAutopilotAdmin(request?:Request) {
@@ -10,12 +10,9 @@ export async function requireAutopilotAdmin(request?:Request) {
     const expected=new URL(request.url).origin
     if (!origin || origin!==expected) throw new AutopilotError('same_origin_required',403)
   }
-  const client=await createClient()
-  const {data:{user},error}=await client.auth.getUser()
-  if (error || !user) throw new AutopilotError('authentication_required',401)
-  const {data:profile,error:roleError}=await client.from('profiles').select('role,approved').eq('id',user.id).single()
-  if (roleError || profile?.role!=='admin' || profile?.approved!==true) throw new AutopilotError('admin_required',403)
-  return user.id
+  const auth=await requireAiAdmin()
+  if ('error' in auth) throw new AutopilotError(auth.status===401?'authentication_required':'admin_required',auth.status)
+  return auth.user.id
 }
 export async function smallJson(request:Request):Promise<Record<string,unknown>> {
   if (!request.headers.get('content-type')?.includes('application/json')) throw new AutopilotError('json_required',415)

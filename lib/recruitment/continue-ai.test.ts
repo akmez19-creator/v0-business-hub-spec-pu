@@ -18,7 +18,7 @@ vi.mock('@/lib/messenger/pg',()=>({}))
 const pg=new PGlite()
 const db={query:(q:string,args?:unknown[])=>pg.query(q,args)} as unknown as Client
 const staff:Actor={id:'11111111-1111-4111-8111-111111111111',role:'storekeeper',name:'Example staff'}
-const admin:Actor={...staff,id:'22222222-2222-4222-8222-222222222222',role:'admin'}
+const admin:Actor={role:'admin',name:'Example admin',id:'22222222-2222-4222-8222-222222222222'}
 const person={id:'33333333-3333-4333-8333-333333333333',channel:'whatsapp',contact:'23050000000'}
 const other={id:'44444444-4444-4444-8444-444444444444',channel:'messenger',contact:'example-contact'}
 const slot:Slot={id:'55555555-5555-4555-8555-555555555555',start:'2099-12-28T06:00:00Z',end:'2099-12-28T08:00:00Z',
@@ -32,7 +32,7 @@ const askLicence='Thanks for the details. Do you have a valid driving licence?'
 const target={id:person.id,inbound:'whatsapp-current'}
 const ago=(seconds:number)=>new Date(Date.now()-1000*seconds)
 const desk=()=>readDesk(db,staff)
-const queue=(ids=[person.id],revision=0,actor=staff)=>continueAI(db,actor,{type:'continueAI',ids,revision})
+const queue=(ids=[person.id],revision=0,actor=admin)=>continueAI(db,actor,{type:'continueAI',ids,revision})
 const claim=()=>reserve(db,person.id,target)
 const current=async()=>(await pg.query('select reason,claimed,status,reply,outbound_id from recruitment.turns where inbound_id=$1',[target.inbound])).rows[0]
 const stage=async()=>(await pg.query('select stage,slot_id from recruitment.applicants where id=$1',[person.id])).rows[0]
@@ -83,6 +83,15 @@ it('only accepts a distinct selection of applications and a revision',()=>{
   for (const patch of [{ids:[]},{ids:[person.id,person.id]},{ids:['bad']},{text:'Injected reply'},{inbound:target.inbound},{revision:-1}])
     expect(()=>parseCommand({...cmd,...patch})).toThrow()
 })
+it('keeps storekeeper visibility without permission to start manual AI retries',async()=>{
+  await setup()
+  const before=await desk()
+  expect(before.applicants[0].aiReview).toBe('eligible')
+  await expect(queue([person.id],before.revision,staff)).rejects.toMatchObject({status:403})
+  expect((await desk()).revision).toBe(before.revision)
+  expect(await pendingReplies(db)).toEqual([])
+  expect(await stage()).toEqual(noBooking)
+})
 it('queues a verified older application without sending, then claims exactly once',async()=>{
   await setup()
   expect((await desk()).applicants[0]).toMatchObject({replyState:'review',aiReview:'eligible'})
@@ -94,7 +103,7 @@ it('queues a verified older application without sending, then claims exactly onc
   const snapshot=await desk()
   expect(snapshot.applicants[0]).toMatchObject({replyState:'queued',sendStatus:null})
   expect(snapshot.capacity?.queued).toBe(1)
-  expect(snapshot.activity[0].actor).toBe(staff.name)
+  expect(snapshot.activity[0].actor).toBe(admin.name)
   await expect(queue()).rejects.toMatchObject({status:409})
   expect(await queue([person.id],snapshot.revision,admin)).toEqual({queued:0,skipped:1})
   expect(await previewRecovery(db,target.id,target.inbound)).toEqual({text:askLicence,appointment:null})
@@ -265,7 +274,7 @@ it('rechecks the selected turn if a newer inbound arrives while the batch is bei
     }
     return pg.query(q,args)
   }} as unknown as Client
-  expect(await continueAI(racing,staff,{type:'continueAI',ids:[person.id],revision:0})).toEqual({queued:0,skipped:1})
+  expect(await continueAI(racing,admin,{type:'continueAI',ids:[person.id],revision:0})).toEqual({queued:0,skipped:1})
   expect(intervened).toBe(true)
   expect(await current()).toMatchObject({reason:null,claimed:null})
   expect(await pendingReplies(db)).toEqual([])

@@ -5,8 +5,7 @@ const mocks=vi.hoisted(()=>({
   model:vi.fn(),phone:vi.fn(),getUser:vi.fn(),from:vi.fn(),select:vi.fn(),eq:vi.fn(),single:vi.fn(),
 }))
 vi.mock('server-only',()=>({}))
-vi.mock('ai',()=>({generateText:mocks.model,Output:{object:()=>({})}}))
-vi.mock('@/lib/ai/standby',()=>({withStandbyModel:async(run:(model:string)=>Promise<unknown>)=>({value:await run('offline')}),isStandbyWorthy:()=>false}))
+vi.mock('@/lib/mega-ai/openai-response',()=>({structuredResponse:mocks.model}))
 vi.mock('@/lib/admin-account-panel/server',()=>({phoneContext:mocks.phone}))
 vi.mock('@/lib/supabase/server',()=>({createClient:async()=>({auth:{getUser:mocks.getUser},from:mocks.from})}))
 
@@ -24,7 +23,7 @@ beforeEach(()=>{
   mocks.select.mockReturnValue({eq:mocks.eq})
   mocks.eq.mockReturnValue({single:mocks.single})
   mocks.single.mockResolvedValue({data:{role:'admin',approved:true}})
-  mocks.model.mockResolvedValue({output:{topic:'recruitment'}})
+  mocks.model.mockResolvedValue({topic:'recruitment'})
 })
 afterEach(()=>vi.resetAllMocks())
 
@@ -33,6 +32,7 @@ it('returns a private label after reading only the approved administrator profil
   expect(response.status).toBe(200)
   expect(response.headers.get('cache-control')).toContain('no-store')
   expect(await response.json()).toEqual({topic:'recruitment'})
+  expect(mocks.model).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({kind:'topic'}))
   expect(mocks.from).toHaveBeenCalledExactlyOnceWith('profiles')
   expect(mocks.select).toHaveBeenCalledExactlyOnceWith('role,approved')
   expect(mocks.eq).toHaveBeenCalledExactlyOnceWith('id','example-admin')
@@ -75,7 +75,7 @@ it('rejects unrecognised fields, malformed bodies and commands with no model cal
 })
 
 it('never returns model text or provider errors',async()=>{
-  mocks.model.mockResolvedValueOnce({output:{topic:'recruitment',reply:'private answer'}})
+  mocks.model.mockResolvedValueOnce({topic:'recruitment',reply:'private answer'})
   expect(await (await post()).json()).toEqual({topic:'unknown'})
   mocks.model.mockRejectedValueOnce(new Error('private API key'))
   expect(await (await post()).json()).toEqual({topic:'unknown'})

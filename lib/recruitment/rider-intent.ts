@@ -1,3 +1,5 @@
+import { additionalWording, type Wording } from '../mega-ai/wording'
+
 // Pure private-inbox signals. A past hiring ad, product label, vehicle or
 // place is never sufficient by itself. Preserve unsupported characters rather
 // than erasing product names, negative clauses or other messages.
@@ -34,9 +36,9 @@ export function explicitRiderEnquiry(text: string): boolean {
 
 // A one-off clarification, not an accepted application or a booking.
 // Unclear vehicle answers from a product conversation must stay with Sales.
-export function jobInterestClue(text: string): boolean {
+export function jobInterestClue(text: string, rules?:Wording): boolean {
   const s = phrase(text)
-  return explicitRiderEnquiry(text) ||
+  return explicitRiderEnquiry(text) || additionalWording('rider',text,rules) ||
     /^(?:(?:i am|i m|im|am) )?interested (?:and )?i have (?:my |a )?(?:own )?(?:car|van|moto|bike|motorbike|motorcycle|vehicle)$/.test(s) ||
     /^(?:for delivery (?:driver|rider)|(?:part|full) ?time delivery service|(?:are )?you (?:are )?looking for delivery|i (?:got|have) (?:a |my )?(?:valid )?driver(?: s|s)? li(?:s?cence|cense|scense)|valid driving licen[cs]e)$/.test(s)
 }

@@ -42,9 +42,7 @@ import {
   CalendarClock,
   History,
   CopyCheck,
-  Bot,
   Megaphone,
-  Sparkles,
 } from 'lucide-react'
 
 interface SubNavItem {
@@ -100,18 +98,6 @@ const navItems: NavItem[] = [
           href: '/dashboard/duplicate-orders',
           label: 'Duplicate Orders',
           icon: CopyCheck,
-          roles: ['admin', 'manager'],
-        },
-        {
-          href: '/dashboard/reply-audit',
-          label: 'AI vs Agents',
-          icon: Bot,
-          roles: ['admin', 'manager'],
-        },
-        {
-          href: '/dashboard/ai-agent',
-          label: 'AI Agent',
-          icon: Sparkles,
           roles: ['admin', 'manager'],
         },
         {
@@ -352,7 +338,7 @@ const navItems: NavItem[] = [
   },
 ]
 
-export function DashboardSidebar({ profile }: { profile: Profile }) {
+export function DashboardSidebar({ profile, showAiManagement = false }: { profile: Profile; showAiManagement?: boolean }) {
   const pathname = usePathname()
   
   // Auto-expand menu based on current path
@@ -447,7 +433,10 @@ export function DashboardSidebar({ profile }: { profile: Profile }) {
                * the parent already went is pure friction - so with one visible
                * child it stays a plain link.
                */
-              const visibleSubItems = item.subItems?.filter((s) => !s.roles || s.roles.includes(effectiveRole)) ?? []
+              const visibleSubItems = item.subItems?.filter(s =>
+                (!s.roles || s.roles.includes(effectiveRole)) &&
+                (s.href !== '/dashboard/mega-ai' || (showAiManagement && profile.role === 'admin' && profile.approved === true))
+              ) ?? []
               const hasSubItems = visibleSubItems.length > 1
               const isExpanded = expandedItem === item.href
               const isHovered = hoveredIndex === index

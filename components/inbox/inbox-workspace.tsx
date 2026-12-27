@@ -45,7 +45,7 @@ type CapabilitiesResponse = {
 
 const fetcher = readInbox
 
-export function InboxWorkspace({ origin, viewer, deliveryConversation }: { origin: string; viewer: InboxViewer | null; deliveryConversation: DeliveryConversation | null }) {
+export function InboxWorkspace({ origin, viewer, deliveryConversation, showAiManagement = false }: { showAiManagement?: boolean; origin: string; viewer: InboxViewer | null; deliveryConversation: DeliveryConversation | null }) {
   const [setupOpen, setSetupOpen] = useState(false)
   const [healthOpen, setHealthOpen] = useState(false)
   const [mobileFocused, setMobileFocused] = useState(true)
@@ -99,7 +99,7 @@ export function InboxWorkspace({ origin, viewer, deliveryConversation }: { origi
       </div>
       {toolsOpen && <nav id="mobile-inbox-tools" aria-label="Inbox tools" className="flex shrink-0 flex-wrap gap-2 border-b px-3 pb-2 lg:hidden">
         <Link href="/dashboard/inbox/confirmations" className="rounded-lg border px-3 py-3 text-sm">Confirmation calls</Link>
-        <button type="button" onClick={() => { setMobileFocused(false); setToolsOpen(false) }} className="rounded-lg border px-3 py-3 text-sm">AI tools & overview</button>
+        {showAiManagement && <button type="button" onClick={() => { setMobileFocused(false); setToolsOpen(false) }} className="rounded-lg border px-3 py-3 text-sm">AI tools & overview</button>}
       </nav>}
       {healthOpen ? <div className="grid max-h-[35dvh] shrink-0 gap-2 overflow-y-auto rounded-lg border bg-card p-3 text-xs sm:grid-cols-2">
         {health?.pages.map((page) => <div key={page.id}><p className="font-medium">{page.name}</p><p className="mt-1 text-muted-foreground">{page.conversationCount} conversations in history</p><p className="text-muted-foreground">Last received event: {page.lastWebhookAt ? new Date(page.lastWebhookAt).toLocaleString() : 'Not recorded'}</p>{page.lastWebhookError || page.lastSyncError ? <p className="mt-1 text-amber-600 dark:text-amber-400">{page.lastWebhookError || page.lastSyncError}</p> : null}</div>)}

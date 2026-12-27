@@ -347,6 +347,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
 // Queue only the exact, still unanswered turn the server can verify. This
 // transaction never transmits a message or reserves an interview.
 export async function continueAI(db:Client,actor:Actor,cmd:Extract<Command,{type:'continueAI'}>) {
+  if (actor.role!=='admin') return deny()
   const c=await control(db,true)
   if (c.revision!==cmd.revision) return conflict()
   const entries=await queueVerified(db,c,cmd.ids,cmd.ids.length)
@@ -435,9 +436,9 @@ export async function backgroundQueue(db:Client,active:string[]) {
 
 const slotDate=(start:string)=>new Date(start).toLocaleString('en-GB',{timeZone:'Indian/Mauritius',dateStyle:'medium',timeStyle:'short'})
 export async function change(db:Client, actor:Actor, cmd:Exclude<Command,{type:'reply'|'continueAI'}>) {
-  const c=await control(db,true)
   const admin=actor.role==='admin'
-  if (cmd.type==='settings' && !admin) return deny()
+  if ((cmd.type==='settings' || cmd.type==='pause') && !admin) return deny()
+  const c=await control(db,true)
   if (cmd.type!=='pause' && cmd.revision!==c.revision) return conflict()
   if (cmd.type==='pause' || cmd.type==='settings') {
     const s=cmd.type==='pause'?{...c.settings,mode:'paused' as const}:cmd.settings

@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { ArrowRight, Flag, FlagOff, History, MessagesSquare, PackageCheck, PackagePlus, PackageX, Sparkles, Undo2 } from 'lucide-react'
 import { ThreadHistoryDialog } from './thread-history-dialog'
 import { ThreadAdviceDialog } from './thread-advice-dialog'
@@ -60,6 +61,10 @@ export function FeedItem({ row, now, onFlag, onResume }: {
   onFlag: (row: ActionRow, note: string | null) => Promise<void>
   onResume: (threadKey: string) => Promise<void>
 }) {
+  const pathname = usePathname()
+  const canCompare = pathname === '/dashboard/mega-ai' &&
+    row.channel !== 'comment' && row.decision !== 'pending' && !!row.customerText?.trim() &&
+    Number.isSafeInteger(row.id) && row.id > 0
   const [flagOpen, setFlagOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [adviceOpen, setAdviceOpen] = useState(false)
@@ -192,6 +197,11 @@ export function FeedItem({ row, now, onFlag, onResume }: {
         <Button variant="outline" size="sm" onClick={() => setAdviceOpen(true)} className="mr-auto">
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />What do we do?
         </Button>
+        {canCompare ? (
+          <Button variant="outline" size="sm" asChild>
+            <Link prefetch={false} href={`/dashboard/mega-ai?view=case&action=${row.id}`}>Compare replies</Link>
+          </Button>
+        ) : null}
         <Button variant="ghost" size="sm" asChild>
           <Link href={`/dashboard/inbox?thread=${encodeURIComponent(row.threadKey)}`} target="_blank" rel="noopener">
             <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />Lead Desk

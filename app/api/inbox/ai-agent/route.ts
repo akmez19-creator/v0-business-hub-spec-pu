@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { canManageAi } from '@/lib/mega-ai/management'
 import { createClient } from '@/lib/supabase/server'
 import { AiAgentError, isBusinessCode, validateConfigPatch } from '@/lib/inbox-ai-agent/contract'
 import { flagAction, getAction, killAll, loadConfigs, pauseThread, resumeThread, saveConfig, touchPresence, unflagAction } from '@/lib/inbox-ai-agent/store'
@@ -6,17 +7,16 @@ import { loadConsoleData, parseConsoleFilters } from '@/lib/inbox-ai-agent/conso
 
 export const dynamic = 'force-dynamic'
 
-const CONTROL_ROLES = ['admin', 'manager']
 const INBOX_ROLES = ['admin', 'manager', 'marketing_agent', 'marketing_back_office', 'marketing_front_office']
 const headers = { 'Cache-Control': 'no-store' }
 
 async function whoAmI() {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return null
-  const { data: profile } = await supabase.from('profiles').select('role, approved, name').eq('id', user.id).single()
-  if (!profile) return null
-  return { id: user.id, role: String(profile.role), approved: profile.approved === true, name: String(profile.name ?? '') }
+  const { data: { user }, error } = await supabase.auth.getUser()
+  if (error || !user?.id) return null
+  const { data: profile, error: roleError } = await supabase.from('profiles').select('role, approved').eq('id', user.id).single()
+  if (roleError || !profile) return null
+  return { id: user.id, role: String(profile.role), approved: profile.approved === true, canManage: await canManageAi(user, profile) }
 }
 
 /**
@@ -27,7 +27,7 @@ async function whoAmI() {
 export async function GET(request: Request) {
   const me = await whoAmI()
   if (!me) return NextResponse.json({ error: 'Not signed in' }, { status: 401, headers })
-  if (!CONTROL_ROLES.includes(me.role)) return NextResponse.json({ error: 'Not allowed' }, { status: 403, headers })
+  if (!me.canManage) return NextResponse.json({ error: 'Not allowed' }, { status: 403, headers })
   try {
     const params = new URL(request.url).searchParams
     // ?history=<thread key>: one customer A to Z (messages, AI verdicts, human replies, orders, calls).
@@ -49,7 +49,7 @@ export async function POST(request: Request) {
   if (!me) return NextResponse.json({ error: 'Not signed in' }, { status: 401, headers })
   let body: Record<string, unknown>
   try { body = (await request.json()) as Record<string, unknown> } catch { return NextResponse.json({ error: 'Invalid body' }, { status: 400, headers }) }
-  const action = body.action
+  const action = body?.action
   try {
     // The heartbeat comes from every inbox user while they have a thread open.
     if (action === 'presence') {
@@ -69,7 +69,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true }, { headers })
     }
 
-    if (!CONTROL_ROLES.includes(me.role)) return NextResponse.json({ error: 'Not allowed' }, { status: 403, headers })
+    if (!me.canManage) return NextResponse.json({ error: 'Not allowed' }, { status: 403, headers })
     if (action === 'config') {
       if (!isBusinessCode(body.business)) return NextResponse.json({ error: 'Unknown business' }, { status: 400, headers })
       const config = await saveConfig(body.business, validateConfigPatch(body.patch), me.id)

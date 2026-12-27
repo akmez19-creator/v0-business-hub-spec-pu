@@ -966,7 +966,7 @@ function renderSettings() {
           ? `<textarea id="set-ai-prompt" class="akmez-ai-prompt" rows="5" placeholder="Describe your business, tone, delivery info, and how replies should sound. E.g. 'We are Made By Moris, a Mauritian online shop. Be warm and helpful, reply in the customer's language, mention free delivery over Rs 1000, ask for the delivery address if not given.'">${aiPrompt.replace(/</g, '&lt;')}</textarea>
           <button class="akmez-set-btn" id="set-save-ai-prompt">Save AI Instructions</button>
           <div class="akmez-hint-text">This steers every AI reply. Keep it short and specific. Do not put prices you don&apos;t want the AI to quote.</div>`
-          : `<div class="akmez-sel-empty">${aiPrompt ? 'Configured by your admin.' : 'Not configured by your admin yet.'}</div>`}
+          : `<div class="akmez-sel-empty">Your admin manages the reply instructions.</div>`}
         
         <div class="akmez-subsection">Page Identification</div>
         ${isAdmin && currentPageId ? `<div class="akmez-hint-text">You are currently viewing page ID <b>${currentPageId}</b>. Use the &#128279; button on a page below to link it to this ID for instant, reliable detection.</div>` : ''}

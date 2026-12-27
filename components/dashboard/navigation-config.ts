@@ -36,10 +36,8 @@ import {
   CalendarClock,
   History,
   CopyCheck,
-  Bot,
   Megaphone,
   Radar,
-  Sparkles,
 } from 'lucide-react'
 
 interface SubNavItem {
@@ -95,18 +93,6 @@ export const navItems: NavItem[] = [
           href: '/dashboard/duplicate-orders',
           label: 'Duplicate Orders',
           icon: CopyCheck,
-          roles: ['admin', 'manager'],
-        },
-        {
-          href: '/dashboard/reply-audit',
-          label: 'AI vs Agents',
-          icon: Bot,
-          roles: ['admin', 'manager'],
-        },
-        {
-          href: '/dashboard/ai-agent',
-          label: 'AI Agent',
-          icon: Sparkles,
           roles: ['admin', 'manager'],
         },
         {
