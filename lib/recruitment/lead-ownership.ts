@@ -20,6 +20,7 @@ type Summary = { lastFromCustomer?: boolean } & (
   { phoneNumberId: string; waId: string; lastMessageAt: string | null; lastSnippet: string | null }
 )
 type Event = {
+  kind: string; application_event: boolean
   idx: number; app: string | null; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
   provider_confirmed: boolean; plain: boolean; fresh: boolean; registered_ad: boolean; other_ad: boolean
   claimed: boolean | null; outbound_id: string | null; sent_reply: string | null
@@ -35,7 +36,7 @@ const scanWindow = `greatest(c.installed_at, now()-interval '2 minutes')`
 // The message sources follow the same rules as the channel summary writers.
 function ownershipQuery(channel: Channel) {
   const messages = channel === 'whatsapp' ? `
-    select id, direction, body, created_at, ad_id,
+    select id, direction, body, created_at, ad_id, m.type as kind,
       (status in ('sent','delivered','read') and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
       m.type = 'text' as plain_close,
       (m.type = 'text' or (${verifiedAdTextSql})) as plain,
@@ -48,7 +49,7 @@ function ownershipQuery(channel: Channel) {
     from public.whatsapp_messages m where phone_number_id = p.owner_id and wa_id = p.contact
       and type <> 'external' and not (direction = 'out' and coalesce(status,'') = 'failed')
     order by created_at desc, (direction = 'in') desc, id desc` : `
-    select mid as id, direction, body, created_at,
+    select mid as id, direction, body, created_at, 'messenger' as kind,
       (raw#>>'{message,is_echo}' = 'true' and raw#>>'{message,mid}' = mid and raw#>>'{message,text}' = body
         and raw#>>'{sender,id}' = page_id and raw#>>'{recipient,id}' = psid
         and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
@@ -63,7 +64,10 @@ function ownershipQuery(channel: Channel) {
     from public.messenger_messages where page_id = p.owner_id and psid = p.contact
     order by created_at desc, mid desc`
   return `
-    select p.idx, m.id, m.direction, m.body, m.created_at, m.plain, m.provider_confirmed,
+    select p.idx, m.id, m.direction, m.body, m.created_at, m.kind, m.plain, m.provider_confirmed,
+      (t.applicant_id=a.id and not t.restricted and not t.resolved and
+        t.received=date_trunc('milliseconds',m.created_at) and
+        t.body=coalesce(nullif(left(m.body,4000),''),'[Attachment]')) as application_event,
       case when a.owner_id is null and t.applicant_id = a.id and t.status = 'sent' then a.id end as app,
       (m.original and t.inbound_id is null and m.created_at between ${scanWindow} and now()
         and c.last_scan >= now()-interval '2 minutes') as fresh,
@@ -155,6 +159,29 @@ function matchesSnapshot(row: Summary, events: Event[]) {
   return true
 }
 
+// A reaction, edit or attachment isn't necessarily a job enquiry. Keep the
+// message visible and unchanged in customer review, with a context hint only
+// if the precise event belongs to an uninterrupted recruitment exchange.
+function applicationContext(row: Summary, events: Event[]) {
+  const last = events[0]
+  if (!('waId' in row) || !row.lastFromCustomer || !row.lastMessageAt ||
+      !last?.application_event || last.direction !== 'in' || last.other_ad ||
+      !['reaction','revoke','edit','image','document','audio','video','location'].includes(last.kind) ||
+      +last.created_at !== Date.parse(row.lastMessageAt) ||
+      row.lastSnippet !== (last.body?.slice(0,200).replace(/[\ud800-\udbff]$/, '\ufffd') || '['+last.kind+']')) return false
+  for (let i=1; i<events.length; i++) {
+    const m=events[i]
+    if (+m.created_at >= +events[i-1].created_at || +last.created_at - +m.created_at >= 86_400_000) return false
+    if (m.direction==='out') {
+      const incoming=events[i+1]
+      return !!(m.body && m.provider_confirmed && incoming?.direction==='in' && incoming.application_event &&
+        incoming.outbound_id===m.id && incoming.sent_reply===m.body && +incoming.created_at<+m.created_at)
+    }
+    if (!m.application_event || m.other_ad || m.plain) return false
+  }
+  return false
+}
+
 function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth, verifiedPay?: Set<string>) {
   const [last] = events
   if (!last?.body || !last.plain) return false
@@ -199,6 +226,29 @@ function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth, ver
           !(whatsapp && i===firstInbound && m.claimed && verifiedPay?.has(m.id)))) return false
   }
   return events.length < limit
+}
+
+// The scanner can claim short replies on an existing application. A possible
+// purchase there needs a person, never a Sales draft. Match complete requests,
+// not an applicant's phone, date, pay question, vehicle count or shift length.
+const count = '(?:[1-9]\\d?|one|two|three|four|five|six|seven|eight|nine|ten|un|une|deux|trois|quatre|cinq)'
+const units = '(?:pcs?|pieces?|units?|sets?|pairs?|packs?|box(?:es)?|kits?)'
+const request = '(?:(?:i |we )?(?:want|need|take)|i(?: would| d) like|(?:can|could|may) (?:i|we) (?:have|get)|' +
+  'send me|je (?:veux|voudrais|prends)|mo (?:bizin|pran|oule))'
+const quantityRequest = new RegExp('^(?:' + request + ' ' + count + '(?: of (?:these|those|them))?|' +
+  '(?:' + request + ' )?' + count + ' ?' + units + '|x ?[1-9]\\d?)$')
+const amountQuestion = new RegExp('^how much (?:is (?:this|it|that)|does (?:this|it|that) cost|for (?:these|those|both|' + count + '))$')
+
+function customerReview(events: Event[]) {
+  for (const event of events) {
+    if (event.direction !== 'in') break
+    if (!event.claimed || event.resolved || !event.body) continue
+    const text = event.body.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+      .replace(/['’,]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '').trim()
+      .replace(/^(?:hi|hello|please|bonjour) /, '').replace(/ (?:please|pls|plz|svp|thanks|merci)$/, '')
+    if (quantityRequest.test(text) || amountQuestion.test(text)) return true
+  }
+  return false
 }
 
 // Only the one inbound directly after a successful answer can close an
@@ -270,7 +320,7 @@ async function answeredFollowUps(db: Pick<Client, 'query'>, channel: Channel, ro
  * conversations, or assume a previous application owns the next message. */
 export async function withRecruitmentOwnership<T extends Summary>(
   channel: Channel, rows: T[], reader?: Pick<Client, 'query'>,
-): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean; recruitmentClosingAck?: boolean })[]> {
+): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean; recruitmentClosingAck?: boolean; recruitmentCustomerReview?: boolean; recruitmentContext?: boolean })[]> {
   const targets = rows.flatMap((row, idx) => {
     const whatsapp = 'waId' in row
     if (whatsapp !== (channel === 'whatsapp')) return []
@@ -309,7 +359,9 @@ export async function withRecruitmentOwnership<T extends Summary>(
     return rows.map((row, idx) => {
       const history = byRow.get(idx)
       if (extra.has(idx)) return { ...row, recruitment: true, recruitmentAnswered: true }
+      if (history && applicationContext(row, history)) return { ...row, recruitmentContext: true }
       if (!history || !matchesSnapshot(row, history) || !verifiedExchange(history, channel === 'whatsapp',depth,pay)) return row
+      if (customerReview(history)) return { ...row, recruitment: true, recruitmentCustomerReview: true }
       // The exchange is answered even when its final message is a verified
       // acknowledgement. Keep the actual sender and direction intact.
       const closed = closingThanks(channel, history)

@@ -4,6 +4,7 @@ import { classifyRecruitment } from '@/lib/recruitment/routing'
 export type MessengerReviewCandidate = {
   recruitment?: boolean
   recruitmentAnswered?: boolean
+  recruitmentCustomerReview?: boolean
   pageId: string; pageName: string; psid: string; conversationId: string | null
   customerName: string | null; lastAt: string; incomingAt: string; latestOutbound: string | null
   messageCount: number; unreadCount: number; product: string | null; adName: string | null
@@ -11,7 +12,7 @@ export type MessengerReviewCandidate = {
   decision: string | null; reason: string | null; intent: string | null
 }
 export type ReviewTopic = 'sales' | 'orders' | 'support' | 'recruitment' | 'review'
-export type ReviewItem = Pick<MessengerReviewCandidate, 'recruitment' | 'recruitmentAnswered' | 'pageId' | 'pageName' | 'psid' | 'conversationId' | 'customerName' | 'lastAt' | 'incomingAt' | 'messageCount' | 'unreadCount' | 'product'> & {
+export type ReviewItem = Pick<MessengerReviewCandidate, 'recruitment' | 'recruitmentAnswered' | 'recruitmentCustomerReview' | 'pageId' | 'pageName' | 'psid' | 'conversationId' | 'customerName' | 'lastAt' | 'incomingAt' | 'messageCount' | 'unreadCount' | 'product'> & {
   key: string
   version: string
   cause: 'capture' | 'handover' | 'short' | 'waiting'
@@ -59,6 +60,7 @@ export function reviewItem(row: MessengerReviewCandidate): ReviewItem | null {
     cause: row.notice ?? (short ? 'short' : 'waiting'), held: row.decision === 'held',
     ...category(row),
     ...(row.recruitment ? { recruitment: true, topic: 'recruitment' as const, canSuggest: false } : {}),
+    ...(row.recruitment && row.recruitmentCustomerReview ? { recruitmentCustomerReview: true, topic: 'review' as const } : {}),
   }
 }
 export function reviewRows(candidates: MessengerReviewCandidate[]) {

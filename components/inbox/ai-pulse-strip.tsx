@@ -72,7 +72,7 @@ function Stat({ icon: Icon, value, label, hint, tone = 'text-foreground' }: { ic
 
 /**
  * How the AI agent is handling the desk right now: mode per business, what it
- * sent today, what it is holding for a human and why, and how fast it answers
+ * sent today, how often it held a reply today, and how fast it answers
  * next to the team. Read-only; the switches live on the AI Agent console.
  */
 export function AiPulseStrip() {
@@ -108,7 +108,7 @@ export function AiPulseStrip() {
 
         <div className="grid w-full grid-cols-4 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-x-6 sm:gap-y-2">
           <Stat icon={anyLive ? Send : Eye} value={String(anyLive ? today.sent : today.watched)} label={anyLive ? 'replies sent today' : anyWatch ? 'replies drafted today (watching)' : 'agent off today'} hint="Counted from the AI agent ledger since midnight Mauritius" />
-          <Stat icon={Hand} value={String(today.held)} label={topHold ? `held for a human · mostly ${HOLD_LABELS[topHold.reason]}` : 'held for a human'} hint="Threads the AI stopped on and left to the team" tone={today.held ? 'text-amber-300' : 'text-foreground'} />
+          <Stat icon={Hand} value={String(today.held)} label="holds today · includes later replies" hint={topHold ? 'Counts each AI hold, including repeat holds and messages answered later. Most common reason today — ' + HOLD_LABELS[topHold.reason] : 'AI hold decisions since midnight in Mauritius'} tone={today.held ? 'text-amber-300' : 'text-foreground'} />
           <Stat icon={Bot} value={handled} label="handled without the team" hint="Sent ÷ (sent + held) today" />
           <Stat icon={Timer} value={`${seconds(today.aiResponseSeconds)} · ${seconds(today.agentResponseSeconds)}`} label="median reply: AI · team" hint="From the customer's message to the first reply" />
           {today.flagged > 0 && <Stat icon={Hand} value={String(today.flagged)} label="flagged by the team" tone="text-rose-300" />}

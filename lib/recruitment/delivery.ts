@@ -214,7 +214,9 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     if (automatic) return null
     return conflict('The original conversation has changed. Review it before following up.')
   }
-  if (automatic && (!await sameExchange(db,a,turns,!!reviewed || pair && !!booking,'checkPrior' in p ? p.checkPrior : 0) || (expected && expected!==text))) return null
+  const visitHandoff = 'verifyVisitOrigin' in p && p.verifyVisitOrigin === true
+  if (automatic && visitHandoff && pending.some(turn => turn.received <= c.mode_since)) return null
+  if (automatic && (!await sameExchange(db,a,turns,visitHandoff || !!reviewed || pair && !!booking,'checkPrior' in p ? p.checkPrior : 0) || (expected && expected!==text))) return null
   if (automatic && isDirectRiderPayQuestion(t.body)) {
     const target={owner:ownerOf(a),contact:a.contact,id:t.inbound_id,body:t.body,created_at:t.received}
     if (a.channel!=='whatsapp' || !(await verifiedRiderPayQuestions(db,[target],'reserve')).has(t.inbound_id)) return null

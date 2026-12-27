@@ -23,15 +23,28 @@ export function needsCall(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' |
   return age >= CALL_AFTER_MS && age <= CALL_WINDOW_MS && callStillOpen(row.call, now)
 }
 
-type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment' | 'recruitmentAnswered' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'> & Partial<Pick<UnifiedThread, 'channel'>>
+type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment' | 'recruitmentAnswered' | 'recruitmentCustomerReview' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'> & Partial<Pick<UnifiedThread, 'channel'>>
 
 /** A direct link may open one matching conversation without inserting it into
  * customer lists or granting the same exception to the next selection. */
 export function visibleSelection(thread: UnifiedThread | null, directKey: string | null, deliveryThreads?: readonly UnifiedThread[], view?: QueueView) {
   if (!thread || thread.key === directKey || deliveryThreads?.some(row => row.key === thread.key)) return thread
   if (view === 'recruitment') return privateRecruitmentWaiting(thread) ? thread : null
-  if (view === 'needs-reply-24h' && privateRecruitmentWaiting(thread)) return null
+  if (view === 'needs-reply-24h' && !isClientThread(thread) && !manualCustomerReview(thread)) return null
   return (view === 'job-comments' ? isJobComment(thread) : isLeadVisible(thread)) ? thread : null
+}
+
+// Display only. Preserve recency inside each group and leave search, AI,
+// delivery lookups and every other view in their original order.
+export function groupCustomerReplies(rows: UnifiedThread[], view: QueueView, query: string, aiOrDelivery: boolean) {
+  if (view !== 'needs-reply-24h' || query.trim() || aiOrDelivery) return { rows, contextCount: 0 }
+  const customers: UnifiedThread[] = []
+  const uncertain: UnifiedThread[] = []
+  for (const row of rows) {
+    if (row.recruitmentContext === true && row.channel !== 'comment' && isClientThread(row)) uncertain.push(row)
+    else customers.push(row)
+  }
+  return { rows: uncertain.length ? customers.concat(uncertain) : rows, contextCount: uncertain.length }
 }
 
 /** Public comments can still need a reply after the sales window. */
@@ -39,21 +52,30 @@ export function jobCommentWaiting(row: Outcome): boolean {
   return isJobComment(row) && isLeadVisible(row) && !row.mark
 }
 
+// This flag only changes where staff see a mixed exchange. Sales drafting,
+// booking and automatic replies continue to require a customer-only thread.
+export function manualCustomerReview(row: Outcome): boolean {
+  return (row.channel === 'messenger' || row.channel === 'whatsapp')
+    && row.recruitment === true && row.recruitmentCustomerReview === true
+}
+
 /** Manual Lead Desk visibility is broader than the shared sales AI queue. */
 export function leadWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
   if (isClientThread(row)) return isWaitingOnUs(row)
+  if (manualCustomerReview(row)) {
+    return isLeadVisible(row) && (row.stage === 'awaiting' || row.stage === 'new') && !isClosed(row) && !row.answeredByPhone
+  }
   // Older summaries may carry only the closing acknowledgement flag.
   return isLeadVisible(row) && !row.mark && !(row.recruitment && row.closingAck)
 }
 
-// Only the current server-verified private exchange moves out of the default
-// queue. A job ad, keyword or previous application is insufficient.
+// Only a verified, exclusively private application belongs in Recruitment.
 export function privateRecruitmentWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
-  return (row.channel === 'messenger' || row.channel === 'whatsapp') && row.recruitment === true && leadWaiting(row)
+  return (row.channel === 'messenger' || row.channel === 'whatsapp') && row.recruitment === true && !manualCustomerReview(row) && leadWaiting(row)
 }
 
 export function leadWaiting24h(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' | 'updatedAt'> & Outcome, now = Date.now()): boolean {
-  return leadWaiting(row) && !privateRecruitmentWaiting(row) && within(row, NEEDS_REPLY_WINDOW_MS, now)
+  return (isClientThread(row) || manualCustomerReview(row)) && leadWaiting(row) && within(row, NEEDS_REPLY_WINDOW_MS, now)
 }
 
 /**
@@ -155,7 +177,7 @@ export function newestConversations<T extends Pick<UnifiedThread, 'key' | 'updat
     if (view === 'all') return true
     // Unread follows the same 24h window as needs-reply. History recovery back-fills months of
     // messages nobody ever read, and an unread pile that deep is not a list an agent can work.
-    // "Needs reply - any age" stays unwindowed as the way back to the older ones.
+    // "All waiting - any age" stays unwindowed as the way back to the older ones.
     if (view === 'unread') return row.unreadCount > 0 && within(row, NEEDS_REPLY_WINDOW_MS, now)
     if (view === 'needs-reply-24h') return leadWaiting24h(row, now)
     if (view === 'client-silent-24h') return clientSilentWithin(row, NEEDS_REPLY_WINDOW_MS, now)

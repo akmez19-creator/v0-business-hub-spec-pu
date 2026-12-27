@@ -58,10 +58,8 @@ export function Tiles({ tiles, live }: { tiles: TileData | null; live: boolean }
   const handledHint = watching
     ? `${t.watched} of ${t.watched + t.held} turns today · ${w.watched} of ${w.watched + w.held} this week`
     : `${t.sent} of ${t.sent + t.held} turns today · ${w.sent} of ${w.sent + w.held} this week`
-  const topHold = w.heldByReason[0]
-  const heldHint = w.heldByReason.length
-    ? w.heldByReason.map((r) => `${HOLD_LABELS[r.reason]} ${r.count}`).join(' · ')
-    : 'nothing held this week'
+  const heldReasons = t.heldByReason.map(r => HOLD_LABELS[r.reason] + ' ' + r.count).join(' · ')
+  const heldHint = ['Counts repeated holds and messages answered later.', heldReasons].filter(Boolean).join(' ')
   const sameAsAi = w.sameAsAi.all
 
   return (
@@ -70,7 +68,7 @@ export function Tiles({ tiles, live }: { tiles: TileData | null; live: boolean }
         <Tile label={handledLabel} value={pct(t.handledShare ?? w.handledShare)} hint={handledHint} tone={watching ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400'}>
           <Bars series={tiles.series} pick={(p) => (watching ? p.watched : p.sent)} tone={watching ? 'bg-sky-500' : 'bg-emerald-500'} label={handledLabel} />
         </Tile>
-        <Tile label="Held for the team" value={String(t.held)} hint={topHold ? `mostly ${HOLD_LABELS[topHold.reason]} · ${heldHint}` : heldHint} tone="text-amber-600 dark:text-amber-400">
+        <Tile label="AI holds today" value={String(t.held)} hint={heldHint} tone="text-amber-600 dark:text-amber-400">
           <Bars series={tiles.series} pick={(p) => p.held} tone="bg-amber-500" label="Held" />
         </Tile>
         <Tile

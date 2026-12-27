@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SWRConfig } from 'swr'
+import { computeTiles } from '@/lib/inbox-ai-agent/metrics'
+import { Tiles } from '../dashboard/ai-agent/tiles'
+import { AiPulseStrip } from './ai-pulse-strip'
 import { LeadsChannel } from './leads-channel'
 import { LeadConversation } from './lead-conversation'
 import { exactOrderThread, filterThreads, findCustomerThreads, fromComment, fromMessenger, fromWhatsApp, isClientThread } from '@/lib/inbox/unified'
@@ -9,7 +12,7 @@ import { queueThreads } from '@/lib/inbox-ai-agent/candidates'
 import { AI_AGENT_BUSINESSES } from '@/lib/inbox-ai-agent/contract'
 import { aiFirst } from '@/lib/inbox-ai-agent/ai-first'
 import {
-  clientSilentWithin, isAwaitingCustomer, isClosed, isWaitingOnUs, jobCommentWaiting, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, needsCall,
+  clientSilentWithin, groupCustomerReplies, isAwaitingCustomer, isClosed, isWaitingOnUs, jobCommentWaiting, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, needsCall,
   needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, visibleSelection, type QueueView,
 } from './inbox-behavior'
 import { applyAssistResult, newLeadSession, stopSalesAssist } from './inbox-session'
@@ -27,13 +30,13 @@ const messenger = {
 }
 
 describe('Recruitment and the Lead Desk', () => {
-  it('separates unanswered private jobs from the default count while retaining uncertain public comments', () => {
+  it('separates verified private and public jobs by default while retaining uncertain public comments', () => {
     const fallback = {
       '/api/inbox?pageId=all': { conversations: [messenger, { ...messenger, id: 'next', customer: { id: '33333', name: 'Waiting rider' }, recruitmentAnswered: false }] },
       '/api/inbox/whatsapp': { contacts: [wa] },
       '/api/inbox/comments?pageId=all': { comments: [
         { id: 'post', message: 'Public job question', createdTime: iso(1), needsReply: true, replies: [] },
-        { id: 'job', message: 'Driver application', createdTime: iso(49), needsReply: true, replies: [], jobAdComment: true },
+        { id: 'job', message: 'Driver application', createdTime: iso(2), needsReply: true, replies: [], jobAdComment: true },
         { id: 'answered', createdTime: iso(1), needsReply: true, replies: [], jobAdComment: true, jobCommentAnswered: true },
       ] },
       '/api/inbox/stars': { stars: {
@@ -46,7 +49,7 @@ describe('Recruitment and the Lead Desk', () => {
     const labels = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
     expect(labels).toMatch(/1 shown · 1 waiting/)
     expect(labels).toMatch(/Starred · flagged by the team 2/)
-    expect(labels).toMatch(/Needs reply · 24h 1/)
+    expect(labels).toMatch(/Customer replies · 24h 1/)
     expect(labels).toMatch(/No reply · 24h 0 All 3/)
     expect(labels).toContain('Job comments 1 waiting · 2 total')
     expect(labels).toContain('Public job question')
@@ -55,6 +58,92 @@ describe('Recruitment and the Lead Desk', () => {
     expect(labels).not.toContain('Recruitment · waiting')
     expect(labels).not.toMatch(/Full time|Applicant|Saved applicant flag|Driver application|Saved job flag/)
   })
+  it('opens customer replies for agents with a mixed request kept for manual support', () => {
+    const mixed = { ...messenger, recruitmentAnswered: false, recruitmentCustomerReview: true, snippet: 'I also want to change my order' }
+    const fallback = {
+      '/api/inbox?pageId=all': { conversations: [mixed] },
+      '/api/inbox/whatsapp': { contacts: [{ ...wa, recruitmentAnswered: false }] },
+      '/api/inbox/comments?pageId=all': { comments: [
+        { id: 'job', message: 'I want a job', createdTime: iso(1), jobAdComment: true, needsReply: true, replies: [] },
+      ] },
+    }
+    const html = renderToStaticMarkup(createElement(SWRConfig, { value: { fallback } },
+      createElement(LeadsChannel, { viewer: { id: 'staff', name: 'Agent' } })))
+    const labels = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+    expect(labels).toContain('1 shown · 1 waiting')
+    expect(labels).toContain('Customer replies · 24h 1')
+    expect(labels).toContain('Recruitment 1 waiting')
+    expect(labels).toContain('Job comments 1 waiting')
+    expect(labels).toContain('I also want to change my order')
+    expect(labels).toContain('Customer support')
+    expect(labels).not.toMatch(/Full time|I want a job/)
+  })
+
+  it('puts ambiguous application context last without hiding possible customers or changing other views', () => {
+    const possible = { ...wa, recruitment: false, recruitmentAnswered: false, recruitmentContext: true, lastSnippet: 'Can you help?' }
+    const client = { ...messenger, recruitment: false, snippet: 'Change the delivery date' }
+    const mixed = { ...messenger, id: 'mixed', recruitmentAnswered: false, recruitmentContext: true, recruitmentCustomerReview: true }
+    const uncertain = fromWhatsApp(possible)
+    const customer = fromMessenger(client)
+    const manual = fromMessenger(mixed)
+    const rows = [uncertain, customer, manual]
+    expect(groupCustomerReplies(rows, 'needs-reply-24h', '', false)).toEqual({ rows: [customer, manual, uncertain], contextCount: 1 })
+    for (const view of ['all', 'starred', 'recruitment', 'job-comments', 'needs-action'] as const)
+      expect(groupCustomerReplies(rows, view, '', false).rows).toBe(rows)
+    expect(groupCustomerReplies(rows, 'needs-reply-24h', 'help', false).rows).toBe(rows)
+    expect(groupCustomerReplies(rows, 'needs-reply-24h', '', true).rows).toBe(rows)
+    expect(isClientThread(uncertain)).toBe(true)
+    expect(isWaitingOnUs(uncertain)).toBe(true)
+    const fallback = {
+      '/api/inbox?pageId=all': { conversations: [client] },
+      '/api/inbox/whatsapp': { contacts: [possible] },
+    }
+    const html = renderToStaticMarkup(createElement(SWRConfig, { value: { fallback } }, createElement(LeadsChannel)))
+    const labels = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+    expect(labels).toContain('2 shown · 2 waiting')
+    expect(labels).toContain('Customer replies · 24h 2')
+    expect(labels).toMatch(/Change the delivery date.*Check context · 1.*Can you help/)
+  })
+
+  it('keeps manual review outside sales AI, applies the 24 hour window and respects closed outcomes', () => {
+    const flags = { recruitmentAnswered: false, recruitmentCustomerReview: true }
+    const customer = fromMessenger({ ...messenger, ...flags })
+    const contact = fromWhatsApp({ ...wa, ...flags })
+    const older = { ...contact, updatedAt: iso(25) }
+    const rows = [customer, contact, older]
+    expect(newestConversations(rows, 'needs-reply-24h', now)).toEqual([contact, customer])
+    expect(newestConversations(rows, 'recruitment', now)).toEqual([])
+    expect(newestConversations(rows, 'needs-action', now)).toContain(older)
+    for (const row of [contact, customer]) {
+      expect(visibleSelection(row, null, undefined, 'needs-reply-24h')).toBe(row)
+      expect(visibleSelection(row, null, undefined, 'recruitment')).toBeNull()
+      expect(isClientThread(row)).toBe(false)
+      expect(isWaitingOnUs(row)).toBe(false)
+      expect(needsReplyWithin(row, NEEDS_REPLY_WINDOW_MS, now)).toBe(false)
+      expect(leadWaiting24h(row, now)).toBe(true)
+      for (const outcome of [{ done: { at: iso(0) } }, { closingAck: true }, { recruitmentAnswered: true },
+        { answeredByPhone: true }, { stage: 'active' as const }, { mark: { key: row.key, kind: 'no-reply' as const, at: iso(0) } }]) {
+        expect(leadWaiting24h({ ...row, ...outcome }, now)).toBe(false)
+      }
+    }
+    expect(queueThreads({ comments: {}, marks: {}, stars: {}, messenger: { conversations: [{ ...messenger, ...flags }] },
+      whatsapp: { contacts: [{ ...wa, ...flags }] } }, now)).toEqual([])
+  })
+
+  it('labels holds as historical AI decisions and uses today’s reasons on today’s tile', () => {
+    const tiles = computeTiles([])
+    tiles.today.held = 2
+    tiles.today.heldByReason = [{ reason: 'agent_has_it', count: 2 }]
+    tiles.week.heldByReason = [{ reason: 'agent_has_it', count: 1234 }]
+    const html = renderToStaticMarkup(createElement(Tiles, { tiles, live: true }))
+    expect(html).toContain('AI holds today')
+    expect(html).toContain('Counts repeated holds and messages answered later.')
+    expect(html).not.toContain('1234')
+    const fallback = { '/api/inbox/ai-agent': { tiles, configs: {} } }
+    const pulse = renderToStaticMarkup(createElement(SWRConfig, { value: { fallback, revalidateOnMount: false } }, createElement(AiPulseStrip)))
+    expect(pulse).toContain('holds today · includes later replies')
+  })
+
   it('keeps unanswered private applicants visible while keeping them outside sales automation', () => {
     const chat = fromWhatsApp({ ...wa, recruitmentAnswered: false })
     const star = { threadKey: chat.key, starredAt: iso(1), note: 'Follow up', starredBy: 'staff', starredByName: null }
@@ -82,8 +171,8 @@ describe('Recruitment and the Lead Desk', () => {
     expect(rows.filter(privateRecruitmentWaiting)).toEqual([old, recent])
     expect(newestConversations(rows, 'recruitment', now)).toEqual([recent, old])
     expect(newestConversations(rows, 'job-comments', now)).toEqual([publicJob])
-    expect(newestConversations(rows, 'needs-reply-24h', now)).toEqual(expect.arrayContaining([mixed, publicJob, uncertain]))
-    expect(rows.filter(row => leadWaiting24h(row, now))).toEqual([mixed, publicJob, uncertain])
+    expect(newestConversations(rows, 'needs-reply-24h', now)).toEqual(expect.arrayContaining([mixed, uncertain]))
+    expect(rows.filter(row => leadWaiting24h(row, now))).toEqual([mixed, uncertain])
     const search = filterThreads(rows, { channel: 'all', query: 'Applicant', ad: 'all', unreadOnly: false })
     expect(newestConversations(search, 'recruitment', now)).toEqual([old])
     expect(visibleSelection(old, null, undefined, 'recruitment')).toBe(old)
@@ -130,7 +219,7 @@ describe('Recruitment and the Lead Desk', () => {
     const rows = [old, client, job, answered, hidden, fromWhatsApp(wa)]
     expect(newestConversations(rows, 'job-comments', now)).toEqual([job, hidden, answered, old])
     expect(newestConversations(rows, 'all', now)).toEqual([job, client, old])
-    expect(newestConversations(rows, 'needs-reply-24h', now)).toEqual([job, client])
+    expect(newestConversations(rows, 'needs-reply-24h', now)).toEqual([client])
     expect(newestConversations(rows, 'needs-action', now)).toEqual([job, client, old])
     expect(jobCommentWaiting(old)).toBe(true)
     expect(jobCommentWaiting(answered)).toBe(false)
@@ -145,6 +234,10 @@ describe('Recruitment and the Lead Desk', () => {
     expect(visibleSelection(old, null, undefined, 'job-comments')).toBe(old)
     expect(visibleSelection(client, null, undefined, 'job-comments')).toBeNull()
     expect(visibleSelection(old, old.key)).toBe(old)
+    expect(visibleSelection(job, null, undefined, 'needs-reply-24h')).toBeNull()
+    expect(visibleSelection(job, job.key, undefined, 'needs-reply-24h')).toBe(job)
+    expect(visibleSelection(job, null, [job], 'needs-reply-24h')).toBe(job)
+    expect(visibleSelection(client, null, undefined, 'needs-reply-24h')).toBe(client)
     const candidates = queueThreads({ comments: { comments: [recent, mixed] }, messenger: {}, whatsapp: {}, marks: {}, stars: {} }, now)
     expect(candidates.map(entry => entry.thread.key)).toEqual([client.key])
   })

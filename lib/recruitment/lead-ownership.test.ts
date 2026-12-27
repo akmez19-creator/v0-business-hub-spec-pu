@@ -7,6 +7,9 @@ import { PGlite } from '@electric-sql/pglite'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { AUTOPILOT_BUSINESSES as B } from '@/lib/inbox-autopilot/contract'
 import { withRecruitmentOwnership } from './lead-ownership'
+import { queueThreads } from '@/lib/inbox-ai-agent/candidates'
+import { fromMessenger, fromWhatsApp } from '@/lib/inbox/unified'
+import { leadWaiting24h, privateRecruitmentWaiting } from '@/components/inbox/inbox-behavior'
 
 const connect = vi.hoisted(() => vi.fn())
 vi.mock('server-only', () => ({}))
@@ -55,6 +58,26 @@ async function claim(time: number, body: string, restricted = false, channel = '
     [String(time), when(time), body, restricted, channel])
 }
 const list = async (row = whatsapp()) => (await withRecruitmentOwnership('whatsapp', [row]))[0].recruitment
+
+it.each(['reaction','edit','revoke','image','document'])('keeps an application %s in customer review without assigning ownership', async kind => {
+  await wa(1,job)
+  await claim(1,job)
+  await wa(2,question,'out')
+  await pg.query("update recruitment.turns set status='sent', outbound_id='2', reply=$1", [question])
+  await wa(3,'','in',kind)
+  await claim(3,'[Attachment]')
+  const row=whatsapp('['+kind+']',3)
+  const result=(await withRecruitmentOwnership('whatsapp',[row]))[0]
+  expect(result).toEqual({...row,recruitmentContext:true})
+  const thread=fromWhatsApp(result)
+  expect(thread.recruitmentContext).toBe(true)
+  expect(leadWaiting24h(thread,Date.parse(when(5)))).toBe(true)
+  expect(privateRecruitmentWaiting(thread)).toBe(false)
+  for(const stale of [whatsapp('Another product',3),whatsapp(row.lastSnippet,2),whatsapp(row.lastSnippet,3,false)])
+    expect((await withRecruitmentOwnership('whatsapp',[stale]))[0]).toEqual(stale)
+  await pg.exec("update whatsapp_messages set status='failed' where id='2'")
+  expect((await withRecruitmentOwnership('whatsapp',[row]))[0]).toEqual(row)
+})
 
 it('marks only matching, registered Messenger applicants and never exposes the application', async () => {
   await pg.query("insert into messenger_messages values ($1,$2,'1','in',$3,$4,null)", [pageId, person, job, when(1)])
@@ -601,4 +624,66 @@ it('keeps ordinary ownership working if extra history is unavailable', async () 
   const rows = await withRecruitmentOwnership('whatsapp', [legacy, ordinary], reader as unknown as Client)
   expect(reader.query).toHaveBeenCalledTimes(2)
   expect(rows).toEqual([legacy, { ...ordinary, recruitment: true }])
+})
+
+
+it.each(['I want 2', 'Can I have two of these?', '2 pcs', 'x2', 'How much for both?', 'How much is this?',
+  'Hi, I need 2 please.', 'Je voudrais deux', 'Mo bizin 2 svp'])(
+  'flags an unanswered purchase cue for humans without admitting the applicant to the Sales AI queue · %s', async text => {
+    await wa(1, job)
+    await claim(1, job)
+    await wa(2, question, 'out')
+    await pg.query("update recruitment.turns set status='sent', outbound_id='2', reply=$1", [question])
+    await wa(3, text)
+    await claim(3, text)
+    const current = whatsapp(text, 3)
+    const marked = await result(current)
+    expect(marked).toEqual({ ...current, recruitment: true, recruitmentCustomerReview: true })
+    const queue = (contact: typeof current) => queueThreads({
+      whatsapp: { contacts: [contact] }, messenger: {}, comments: {}, marks: {}, stars: {},
+    }, Date.parse(when(4)))
+    expect(queue(current)).toHaveLength(1)
+    expect(queue(marked)).toHaveLength(0)
+    expect(leadWaiting24h(fromWhatsApp(marked), Date.parse(when(4)))).toBe(true)
+    expect(privateRecruitmentWaiting(fromWhatsApp(marked))).toBe(false)
+  })
+
+it('checks the entire current Messenger burst, including a short purchase request before a new job message', async () => {
+  for (const [i, text] of [question, 'I want 2', job, 'Thanks'].entries()) {
+    await pg.query("insert into messenger_messages values ($1,$2,$3,$4,$5,$6,null)",
+      [pageId, person, String(i), i === 0 ? 'out' : 'in', text, when(i)])
+    if (i > 0) await claim(i, text, false, 'messenger')
+  }
+  const row = { ...messenger, id: 'thread', updatedTime: when(3), snippet: 'Thanks' }
+  const [marked] = await withRecruitmentOwnership('messenger', [row])
+  expect(marked).toEqual({ ...row, recruitment: true, recruitmentCustomerReview: true })
+  expect(leadWaiting24h(fromMessenger(marked), Date.parse(when(4)))).toBe(true)
+  expect(privateRecruitmentWaiting(fromMessenger(marked))).toBe(false)
+  expect(queueThreads({ messenger: { conversations: [marked] }, whatsapp: {}, comments: {}, marks: {}, stars: {} },
+    Date.parse(when(4)))).toEqual([])
+  await pg.exec("update recruitment.turns set resolved=true where inbound_id='1'")
+  expect(await withRecruitmentOwnership('messenger', [row])).toEqual([{ ...row, recruitment: true }])
+})
+
+it.each(['I want 2 shifts', 'I have 2 cars', 'Can I come at 2?', 'I need 2 days', 'I want to apply',
+  'How much do you pay?', 'How much per delivery?', 'I want 2:30 pm', 'Yes', 'Full time', '2'])(
+  'keeps normal applicant answers and interview questions in Recruitment · %s', async text => {
+    await wa(1, text)
+    await claim(1, text)
+    expect(await result(whatsapp(text))).toEqual({ ...whatsapp(text), recruitment: true })
+  })
+
+it('does not promote an old, unclaimed or stale purchase hint to a new ownership decision', async () => {
+  await wa(1, 'I want 2')
+  const row = whatsapp('I want 2')
+  expect(await result(row)).toEqual(row)
+  await claim(1, 'I want 2')
+  await wa(2, 'Which item?', 'out')
+  await wa(3, job)
+  await claim(3, job)
+  expect(await result(row)).toEqual(row)
+  expect(await result(whatsapp(job,3))).toEqual({ ...whatsapp(job,3), recruitment:true })
+  await wa(4, 'I want to buy a fan')
+  await claim(4, 'I want to buy a fan')
+  expect(await result(whatsapp('I want to buy a fan',4))).toEqual(whatsapp('I want to buy a fan',4))
 })
