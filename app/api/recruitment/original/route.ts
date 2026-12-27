@@ -66,7 +66,8 @@ export async function GET(request:Request) {
         })
       : (await listCachedMessages(business.pageId,contact)).slice(-100).map(m=>({
           id:m.id,direction:m.fromPage?'out':'in',at:m.createdTime,text:m.text,
-          kind:m.attachments.length?'Attachment':'text',status:null,
+          kind:m.attachments.length?'Attachment':
+            m.fromPage && m.text==='Lead information detected and captured'?'System notice':'text',status:null,
           attachments:m.fromPage?[]:m.attachments.flatMap(messengerFile),
         }))
     // An unrelated inbound ends this portion of the transcript. Don't show

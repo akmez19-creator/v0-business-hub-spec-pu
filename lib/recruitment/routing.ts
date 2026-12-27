@@ -5,7 +5,8 @@ import type { Reading } from './understand'
 import { interviewDocuments, invitation, type Lang } from './invitations'
 import { alreadyApplied, applicationReceipt } from './application'
 import { intakeConfirmation, intakeFacts, type IntakeFacts } from './intake'
-import { intakeQuestions, payAnswer } from './questions'
+import { intakeQuestions, jobQuestion, payAnswer } from './questions'
+import { isWorkApplicationQuestion } from './work-pattern'
 
 const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -32,6 +33,7 @@ export function isRecruitmentApplyPrompt(text: string) {
 // These requests identify the work themselves. A standalone "Apply now",
 // "I need a rider" or "Is the driver available?" has no such evidence.
 export function isDirectRiderApplication(text: string) {
+  if (isWorkApplicationQuestion(text)) return true
   const request = sourceWords(text)
     .replace(/^(?:hi|hello|bonjour|bonsoir|bonzur|bonzour|please) /, '')
     .replace(/ (?:please|pls|plz|thanks|svp|merci|how to apply)$/, '')
@@ -104,6 +106,7 @@ const MARCH_MODEL = /\b(?:(?:nissan )?march ak ?12|ak ?12 (?:nissan )?march|niss
 type Intent = { text: string, recentJob: boolean, jobAd?: boolean, recentSales?: boolean }
 export function classifyRecruitment({ text, recentJob, jobAd, recentSales }: Intent): 'job' | 'mixed' | 'other' {
   const s = words(text)
+  if (recentSales && isWorkApplicationQuestion(text)) return 'mixed'
   const job = employment(s) || isDirectRiderApplication(text)
   const orderText = job || recentJob || jobAd ? s.replace(MARCH_MODEL, ' ') : s
   const contractor = CONTRACTOR.test(s)
@@ -266,6 +269,11 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
     if (!initial || !settings.faq) return hold('Check the application status with staff.')
     if (settings.intake === 'closed') return reply(local('Rider recruitment is currently closed.', 'Le recrutement de livreurs est fermé pour le moment.', 'Rekritman pou travay livreur ferme pou lemoman.'))
     return reply(local('Rider recruitment is on a waiting list. Would you like the team to contact you when applications reopen?', 'Le recrutement de livreurs est sur liste d’attente. Souhaitez-vous être contacté à la réouverture ?', 'Pou travay livreur ena enn lalis datant. Eski ou anvi nou kontakte ou kan rekritman reouver?'))
+  }
+  if (isWorkApplicationQuestion(text)) {
+    const draft=collecting && !details && !slot && jobQuestion({text,settings,facts,diary:[],reading,
+      previous:input.lastReply??'',acknowledged:!!input.acknowledged})
+    return draft ? reply(draft) : hold('Check the application and the latest question.')
   }
   if (UNVERIFIED.test(s) || (/\bwhere\b/.test(s) && !apply)) return hold('The team should verify this job detail.')
   if (PAY.test(s) || reading?.intent==='pay' || (VEHICLE.test(s) && /\b(?:how much|combien|komie|konbien)\b/.test(s))) {

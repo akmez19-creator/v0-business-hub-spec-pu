@@ -1,5 +1,6 @@
 import { licenceAnswer as pairedAnswer } from './licence-answer'
 import { zoneForLocality } from '../ads-region-zones'
+import { isWorkApplicationQuestion } from './work-pattern'
 
 export type IntakeFacts = {
   vehicle: 'own' | 'none' | null
@@ -254,6 +255,14 @@ export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): I
       lastPrompt=text
       pending = questions(text)
       allowTown = pending.includes('home')
+      continue
+    }
+    // An enquiry about accepting applications is not a choice of work
+    // pattern, even when the applicant leaves off the question mark.
+    if (isWorkApplicationQuestion(text)) {
+      lastPrompt=''
+      pending=[]
+      allowTown=false
       continue
     }
     const paired=pairedAnswer(lastPrompt,text)

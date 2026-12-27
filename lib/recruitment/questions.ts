@@ -4,6 +4,7 @@ import { isIntakePrompt, needsHomeClarification, type IntakeFacts } from './inta
 import type { Settings, Slot } from './contract'
 import { alternateDateReply, invitation, interviewDocuments, offeredInterview, windowText, type Lang } from './invitations'
 import type { Reading } from './understand'
+import { isWorkApplicationQuestion, workApplicationPrompt, workPreferenceReply } from './work-pattern'
 
 const normalize = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()
 const local = (lang:Lang,en:string,fr:string,mfe:string) => lang==='fr'?fr:lang==='mfe'?mfe:en
@@ -29,10 +30,11 @@ export function payAnswer(rate:number, vehicle:IntakeFacts['vehicle'],lang:Lang)
   return vehicle==='own'?own:own+' '+withoutVehicle
 }
 
-type Topic = 'documents'|'venue'|'time'|'role'|'pay'|'requirements'
+type Topic = 'documents'|'venue'|'time'|'role'|'pay'|'requirements'|'applications'
 // Only self-contained questions qualify without a model. Document numbers,
 // attachments and unsupported combinations never become a provider prompt.
 export function directTopic(text:string):Topic|null {
+  if (isWorkApplicationQuestion(text)) return 'applications'
   const s=normalize(text).replace(/^(?:hi|hello|bonjour|bonsoir|bonzour|please) /,'').replace(/ (?:please|pls|svp|merci|thanks)$/,'')
   if (/^(?:(?:i (?:don t|dont|dnt|do not) (?:have|hv)|can i (?:come|attend|apply) without|can i apply for) (?:my |a |the )?(?:morality|certificate of character)(?: yet| later| afterwards)?|certificate of character need to apply)$/.test(s) ||
       /^(?:je n ai pas (?:de|mon)|puis je venir sans (?:mon|le)|faut il un) certificat de moralite$/.test(s) ||
@@ -101,6 +103,13 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
   if (!settings.faq || settings.intake!=='open' || settings.mode==='paused'||reading?.intent==='staff' ||
       text.length>240 || /[@#]/.test(text)) return null
   const s=normalize(text)
+  if (!booked && !acknowledged && settings.collect && facts.licence!=='invalid' &&
+      !/\b(?:interview|appointment|entretien|order|product|refund|withdraw|cancel|stop)\b/i.test(previous)) {
+    const enquiry=text.replace(/^hello! can i get more info on this\?\r?\n/i,'')
+    if (isWorkApplicationQuestion(enquiry)) return previous===workApplicationPrompt ? null : workApplicationPrompt
+    const answer=workPreferenceReply(text,previous,intakeQuestions(facts,'en')[0])
+    if (answer) return answer
+  }
   // An FAQ following an invitation does not accept, cancel or replace it.
   // Use the exact outstanding offer again so the next YES still has a target.
   if (booked || acknowledged) {
@@ -195,6 +204,7 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
   const pieces=linesIn.join('\n').split(/[?\n]+/u).map(v=>v.trim()).filter(Boolean)
   if (!pieces.length || pieces.length>3) return null
   const topics=new Set<Topic|null>(interviewPlace ? ['venue'] : pieces.map(directTopic))
+  if (topics.has('applications')) return null
   // A free-form question can use only an approved topic. The model cannot
   // choose a date, supply an amount, change a stage or confirm an interview.
   const intent=reading?.intent

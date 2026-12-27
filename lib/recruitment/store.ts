@@ -34,6 +34,7 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  staffCheck?:string
   staffReceipts?:import('./staff-receipts').Receipts
   repeatGreeting?:boolean
   repeatedOffer?:boolean
@@ -140,7 +141,7 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   if (t.staffReceipts && t.reason===PRIVATE_REVIEW && !t.status) return {...empty,reason:PRIVATE_REVIEW}
   if (t.team && (!t.status || t.status==='sent')) {
     if (t.team.form) return empty
-    return {...empty,reason:'A reply outside Recruitment needs checking in the original conversation.'}
+    return {...empty,reason:t.staffCheck??'A reply outside Recruitment needs checking in the original conversation.'}
   }
   if (t.status) {
     const stale = t.status==='sending' && t.claimed && Date.now()-t.claimed.getTime()>180000

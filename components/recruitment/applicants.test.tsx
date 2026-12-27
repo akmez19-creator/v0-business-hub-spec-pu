@@ -175,6 +175,14 @@ describe('Original recruitment conversation', () => {
     expect(renderToStaticMarkup(<OriginalTranscript messages={[]} />)).toContain('No original messages are available')
   })
 
+  it('shows the Messenger capture notice separately from applicant and team replies', () => {
+    const notice = {...messages[1],direction:'out' as const,kind:'System notice',text:'Lead information detected and captured',status:null}
+    const html = renderToStaticMarkup(<OriginalTranscript messages={[notice]} />)
+    expect(html).toContain('System notice · ' + when(notice.at))
+    expect(html).toContain(notice.text)
+    expect(html).not.toMatch(/Team|Applicant|data-out="true"|<button/)
+  })
+
   it('discards late messages even after the previous response started loading, and handles missing content', async () => {
     const controller = new AbortController()
     const get = vi.fn()
