@@ -1,7 +1,11 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { type EditEvent, verifiedEdit } from './channel-edit'
+import { channelHistory } from './channel-history'
+import { channelAction } from './channel-action'
 import { attachmentHold, CHANNEL_REVIEW, FOLLOWUP } from './pending'
-import type { Turn } from './store'
+import type { Control, RecordRow, Turn } from './store'
+
+vi.mock('server-only',()=>({}))
 
 const now=Date.now()
 const at=(age:number)=>new Date(now-age*1000)
@@ -116,4 +120,97 @@ it('rejects older edits and unsafe original messages',()=>{
     Object.assign(row.original,patch)
     expect(row.read()).toBeUndefined()
   }
+})
+
+const paired=vehicle+' Which town or village do you live in?'
+const ad='Hello! Can I get more info on this?'
+const applicant:RecordRow={id:'app',name:'Applicant',business:'MBM',stage:'new',channel:'whatsapp',
+  contact:'test',owner_id:null,owner_name:null,details:'',slot_id:null,updated_at:at(120)}
+const c:Control={revision:1,installed_at:at(1700),mode_since:at(1600),last_scan:at(120),
+  settings:{mode:'automatic',intake:'open',collect:true,faq:true,rate:75,invite:false,location:'Office',adIds:[]}}
+const car=['Yes I do.','Yes I do have a car.'] as const
+const town=['Yess i have my own vehicle and i live inn pailles','Yess i have my own vehicle and i live in pailles'] as const
+const correctedLicence='Part time work. My driving license is valid'
+
+function nested(prompt:string,body:string,edited:string,response:string) {
+  const s=setup(prompt,body,edited)
+  const initial=event('start',1000,ad,{registered:true,original:false,plainExchange:false})
+  const firstPrompt=event('first-prompt',800,opening,{direction:'out',delivered:true,original:false})
+  s.events.unshift(initial,firstPrompt)
+  s.turns.push(turn(initial,{status:'sent',claimed:at(802),sent_at:at(799),outbound_id:firstPrompt.id,reply:opening}))
+  s.prior.body=s.request.body=response
+  return s
+}
+async function check(s:ReturnType<typeof setup>,worker=false) {
+  const db={query:async()=>({rows:s.events})} as unknown as Parameters<typeof channelHistory>[0]
+  await channelHistory(db,new Map([[applicant.id,s.turns]]))
+  return channelAction(applicant,s.turns,c,[],worker)
+}
+
+it.each([
+  [vehicle,...car,'Curepipe',/valid driving licence.*full-time or part-time/],
+  [vehicle,'Ted','Tes','Curepipe',/reply yes or no.*own vehicle\?$/],
+  [licence,first,correctedLicence,'Yes car Curepipe',/days and hours would suit you/],
+  [paired,...town,'More info please',/valid driving licence.*full-time or part-time/],
+ ] as const)('answers only the verified correction after a nested vehicle prompt · %#',async(prompt,body,edited,response,expected)=>{
+  const s=nested(prompt,body,edited,response)
+  const preview=await check(s)
+  expect(preview?.kind).toBe('clarify')
+  if (preview?.kind!=='clarify') throw Error('Expected a verified intake clarification')
+  expect(preview.draft).toMatch(expected)
+  expect(preview.draft).not.toMatch(/appointment|book|interview|Reply YES to confirm|approved|hired|Pailles|Curepipe/i)
+  expect(preview.history.slice(0,2).map(t=>t.body)).toEqual(['[Attachment]',body])
+  expect(s.latest.correctedAnswer).toBe(edited)
+  expect(s.latest.reason).toBe(attachmentHold)
+  s.latest.reason=s.latest.storedReason=CHANNEL_REVIEW
+  expect(await check(s,true)).toMatchObject({kind:'clarify',draft:preview.draft})
+  s.edit.editTarget=s.request.id
+  expect(await check(s,true)).toBeNull()
+  expect(s.latest.correctedAnswer).toBeUndefined()
+})
+it('asks only for a yes/no answer after the ambiguous spelling correction',async()=>{
+  const s=setup(vehicle,'Ted','Tes')
+  const action=await check(s)
+  expect(action).toMatchObject({kind:'clarify',draft:'Just to check, please reply yes or no. Do you have your own vehicle?'})
+  expect(channelAction({...applicant,owner_id:'staff'},s.turns,c,[])).toBeNull()
+  expect(channelAction({...applicant,slot_id:'booked'},s.turns,c,[])).toBeNull()
+  expect(channelAction(applicant,s.turns,{...c,settings:{...c.settings,collect:false}},[])).toBeNull()
+  s.latest.channelProof=undefined
+  s.latest.recentExchange=true
+  expect(channelAction(applicant,s.turns,c,[])).toBeNull()
+})
+it('requires the unchanged chain including earlier incoming text, tracked sends and source',async()=>{
+  const s=nested(vehicle,...car,'Curepipe')
+  expect(await check(s)).toMatchObject({kind:'clarify'})
+  for (const mutate of [
+    (q:typeof s)=>{q.events[0].registered=false},
+    (q:typeof s)=>{q.events[1].delivered=false},
+    (q:typeof s)=>{q.request.body='Something else'},
+    (q:typeof s)=>{q.turns[3].team={id:'manual',at:at(940),form:false,delivered:true}},
+    (q:typeof s)=>{q.events.splice(2,0,event('manual',720,'Staff reply',{direction:'out',delivered:true}))},
+    (q:typeof s)=>{q.events.push(event('late',215,'More info please'))},
+    (q:typeof s)=>{q.edit.editedBody=car[1]+' I want to cancel'},
+    (q:typeof s)=>{q.edit.editedBody=car[1]+' Where is my order?'},
+    (q:typeof s)=>{q.latest.unsafeHistory=true},
+    (q:typeof s)=>{q.latest.status='unknown'},
+    (q:typeof s)=>{q.prior.reason=FOLLOWUP},
+  ]) {
+    const q=nested(vehicle,...car,'Curepipe')
+    mutate(q)
+    expect(await check(q)).toBeNull()
+  }
+})
+it('requires both versions of the correction to refer to the exact same question and town',()=>{
+  expect(setup(vehicle,...town).read()).toBeUndefined()
+  expect(setup(licence,'Ted','Tes').read()).toBeUndefined()
+  expect(setup(licence,...car).read()).toBeUndefined()
+  expect(setup(paired,town[0],town[1].replace('pailles','curepipe')).read()).toBeUndefined()
+  expect(setup(vehicle,car[0],car[1]+' If needed').read()).toBeUndefined()
+  expect(setup(vehicle,'No',car[1]).read()).toBeUndefined()
+  expect(setup(vehicle,'Yes','Tes').read()).toBeUndefined()
+})
+it('does not supersede contradictory information in the preceding reply',async()=>{
+  expect(await check(nested(paired,...town,'I live in Curepipe'))).toBeNull()
+  expect(await check(nested(licence,first,correctedLicence,'My driving licence is expired'))).toBeNull()
+  expect(await check(nested(vehicle,...car,'I do not have a car'))).toBeNull()
 })

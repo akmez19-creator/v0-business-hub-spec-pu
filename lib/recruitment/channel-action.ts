@@ -1,6 +1,7 @@
 import type { Control, RecordRow, Turn } from './store'
 import type { Slot } from './contract'
 import { canReadChannel, readerPrompt } from './channel-reader'
+import { editQuestion } from './channel-edit'
 import { attachmentHold, CHANNEL_REVIEW, CHECKED, maxWait } from './pending'
 import { priorStop } from './protected-input'
 
@@ -37,7 +38,13 @@ export function channelAction(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
   }
   // Keep both original rows for the channel comparison. The reader sees
   // one corrected answer. Neither the original nor the edit is overwritten.
-  if (t.correctedAnswer && (count!==2 || t.body!=='[Attachment]' || proof!=='plain')) return null
+  if (t.correctedAnswer) {
+    if (a.channel!=='whatsapp' || count!==2 || t.body!=='[Attachment]' || t.channelProof!=='plain' ||
+        (t.reason!==attachmentHold && t.reason!==CHANNEL_REVIEW)) return null
+    const draft=editQuestion(history)
+    if (!draft || turns.some(x=>x.reply===draft)) return null
+    if (draft!=='reader') return {kind:'clarify' as const,history,draft}
+  }
   const input=t.correctedAnswer ? [{...history[0],body:t.correctedAnswer},...history.slice(2)] : history
   if (!canReadChannel(input,c.settings,diary)) return null
   return {kind:'reader' as const,history,input}

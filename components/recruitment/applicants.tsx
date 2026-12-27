@@ -230,7 +230,9 @@ export function OriginalTranscript({ messages }: { messages: OriginalMessage[] }
   return <div>
     <small>Original conversation · Read only · Mauritius time</small>
     <div className={s.transcript} role="region" aria-label="Original messages and attachments" tabIndex={0}>
-      {[...messages].reverse().map((msg, i) => <div key={i} className={s.bubble} data-out={msg.direction === 'out'}>
+      {[...messages].reverse().map((msg, i) => msg.direction === 'out' && msg.kind === 'System notice'
+        ? <small key={i} className="self-center text-center">System notice · {when(msg.at)}<br />{msg.text}</small>
+        : <div key={i} className={s.bubble} data-out={msg.direction === 'out'}>
         <small>{msg.direction === 'in' ? 'Applicant' : 'Team'} · {when(msg.at)} · {msg.kind}{msg.status && ' · ' + msg.status}</small>
         {msg.text || (!msg.attachments.length && 'Content unavailable.')}
         {msg.attachments.map((file, j) => <LeadAttachment key={j} type={file.type} url={file.url} />)}

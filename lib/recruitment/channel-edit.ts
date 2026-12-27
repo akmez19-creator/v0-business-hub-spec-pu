@@ -2,6 +2,8 @@ import type { ChannelReviewEvent } from './channel-review-proof'
 import { CHANNEL_REVIEW, attachmentHold, maxWait } from './pending'
 import { protectedInput } from './protected-input'
 import { intakeQuestions } from './questions'
+import { zoneForLocality } from '../ads-region-zones'
+import { intakeFacts } from './intake'
 import type { Turn } from './store'
 
 // Populated only by the channel query after verifying the exact native edit
@@ -13,25 +15,59 @@ const introductions=['Thanks for the details.','Thanks for confirming.','Thanks 
   'Thanks for sending your rider application details.']
 const risk=/\b(?:interview|appointment|booked|confirm(?:ation)?|entretien|reply yes|offer|cancel|decline|reject|approve|hire)\b/i
 
-function harmless(prompt:string,original:string,edited:string) {
+function editKind(prompt:string,original:string,edited:string) {
   const prefix=introductions.find(p=>prompt.startsWith(p+' '))
   if (!prefix || original===edited || [original,edited].some(s=>s.length>140 ||
       !/^[a-z ,.!\r\n-]+$/i.test(s) || protectedInput(s))) return false
   const question=prompt.slice(prefix.length+1)
   const [before,after]=[original,edited].map(s=>s.trim().toLowerCase().replace(/[ .,\r\n!-]+/g,' ').trim())
-  // Only one yes/no question. The new text must explicitly name ownership.
+  // An unclear spelling can prompt a yes/no question only.
   if (question===vehicle || question===vehicle+' '+home) {
+    if (before==='ted' && after==='tes') return 'clarify'
+    if (question===vehicle && before==='yes i do' && after==='yes i do have a car') return 'car'
+    const town=/^yes+ i have my own (?:vehicle|car|motorcycle) and i live in ([a-z ]{2,45})$/.exec(after)
+    if (question===vehicle+' '+home && town && zoneForLocality(town[1]) && !/^(?:fuel|modern)$/.test(town[1]) &&
+        before===after.replace(' live in ',' live inn ')) return 'vehicle-home'
     const own=/^(?:yes )?i (?:do )?have my own vehicle$/
-    return (before==='yes i do' || own.test(before)) && own.test(after)
+    return (before==='yes i do' || own.test(before)) && own.test(after) && 'reader'
   }
   // A spelling correction must preserve BOTH the work preference and the
   // statement of licence validity. No question, condition or category alone.
   if (question===licence+' '+work) {
     const answer=/^(full|part) time work my driving licen[cs]e is valid$/
     const first=answer.exec(before)
-    return !!first && answer.exec(after)?.[1]===first[1]
+    if (!first || answer.exec(after)?.[1]!==first[1]) return false
+    return before==='part time work my driving licence is valid' && after===before.replace('licence','license')
+      ? 'part-time' : 'reader'
   }
   return false
+}
+
+// Use only the immediately preceding verified question and response when
+// deciding what remains to ask. No corrected text becomes a stored fact.
+export function editQuestion(turns:Turn[]) {
+  const [latest,target,prior,earlier]=turns
+  if (!latest?.correctedAnswer || !target || !prior?.reply || prior.status!=='sent' ||
+      !prior.sent_at || prior.sent_at>=target.received || target.received>=latest.received ||
+      +latest.received-+target.received>15*60_000 || turns.some(t=>t.acknowledged || (t.reply && risk.test(t.reply)))) return null
+  const kind=editKind(prior.reply,target.body,latest.correctedAnswer)
+  if (!kind || kind==='reader') return kind || null
+  if (kind==='clarify') return 'Just to check, please reply yes or no. '+vehicle
+  const previous=earlier?.status==='sent' && earlier.sent_at && earlier.sent_at<prior.received && earlier.reply
+  const facts=intakeFacts(previous ? [{role:'team',text:previous},{role:'applicant',text:prior.body}] : [])
+  if (facts.vehicle==='none' || facts.licence==='invalid') return null
+  if (kind==='vehicle-home' && facts.home && facts.home!=='Pailles') return null
+  if (kind==='part-time') {
+    if (facts.availability==='full') return null
+    if (facts.vehicle && facts.home)
+      return 'Thanks for confirming your licence and part-time preference. Which days and hours would suit you?'
+    return 'Thanks for the details. '+[!facts.vehicle && vehicle,!facts.home && home].filter(Boolean).join(' ')
+  }
+  if (kind==='vehicle-home' && facts.home &&
+      facts.home.toLowerCase()!==latest.correctedAnswer.toLowerCase().split(' live in ')[1]?.replace(/[.!]+$/,'').trim()) return null
+  if (kind==='car' && !facts.home) return 'Thanks for the details. '+home
+  const questions=[!facts.licence && licence,!facts.availability && work].filter(Boolean)
+  return questions.length ? 'Thanks for the details. '+questions.join(' ') : null
 }
 
 // Request → tracked question → original text → edit. The caller must still
@@ -70,6 +106,6 @@ export function verifiedEdit(turns:Turn[],events:EditEvent[],tail:number):string
       original.id!==target.inbound_id || original.body!==target.body || +original.created_at!==+target.received ||
       edit.id!==latest.inbound_id || +edit.created_at!==+latest.received || edit.editTarget!==original.id ||
       edit.original || edit.registered || edit.plainExchange || (edit.body!==null && edit.body!=='') ||
-      !edit.editedBody || !harmless(prompt.body,target.body,edit.editedBody)) return
+      !edit.editedBody || !editKind(prompt.body,target.body,edit.editedBody)) return
   return edit.editedBody
 }

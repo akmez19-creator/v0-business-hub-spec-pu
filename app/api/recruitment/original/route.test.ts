@@ -144,6 +144,28 @@ describe('Recruitment original conversations', () => {
     expect(JSON.stringify(messages)).not.toMatch(/Removed content|example\.test|mediaUrl/)
   })
 
+  it('labels only the exact outgoing Messenger capture notice, preserving handoffs and ordinary replies', async () => {
+    mocks.byId.mockResolvedValue({...source,channel:'messenger',business:'MBM'})
+    const text = 'Lead information detected and captured'
+    const incoming = {id:'message-1',createdTime:at(1),fromPage:false,text,attachments:[]}
+    const outgoing = {...incoming,id:'message-2',createdTime:at(2),fromPage:true}
+    mocks.messenger.mockResolvedValue([
+      incoming, outgoing,
+      {...outgoing,id:'message-3',createdTime:at(3),text:text+'.'},
+      {...outgoing,id:'message-4',createdTime:at(4),text:'Your AI agent transferred this chat to you'},
+      {...outgoing,id:'message-5',createdTime:at(5),text:'Thank you'},
+      {...outgoing,id:'message-6',createdTime:at(6),attachments:[{type:'image',url:null}]},
+    ])
+    expect((await (await get()).json()).messages).toMatchObject([
+      {direction:'in',text,kind:'text'}, {direction:'out',text,kind:'System notice'},
+      {direction:'out',text:text+'.',kind:'text'}, {direction:'out',text:'Your AI agent transferred this chat to you',kind:'text'},
+      {direction:'out',text:'Thank you',kind:'text'}, {direction:'out',text,kind:'Attachment'},
+    ])
+    mocks.byId.mockResolvedValue(source)
+    mocks.whatsapp.mockResolvedValue({messages:[wa(1),wa(2,'text',{direction:'out',body:text})]})
+    expect((await (await get()).json()).messages[1]).toMatchObject({direction:'out',text,kind:'text'})
+  })
+
   it('scopes Messenger by Page and contact, allows only native HTTPS CDN files and excludes other exchanges', async () => {
     mocks.byId.mockResolvedValue({...source,channel:'messenger',business:'MBM'})
     const good = ['https://scontent.fbcdn.net/image.jpg?sig=123','https://lookaside.fbsbx.com/file']

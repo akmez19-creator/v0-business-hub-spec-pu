@@ -465,3 +465,24 @@ it('requires interview context before offering calendar information after a cont
   h[1].body='Can I call you about my interview?'
   expect(answer(h)).toContain('10:00–12:00')
 })
+
+it.each([
+  ['Yes i lived in port louis',/live in now/],
+  ['Yes. Flacq and Quatre cocos',/two places/],
+  ['Yes\nP Magnien',/full name of your home/],
+  ['Yes i have my own car\nQborne',/full name of your home/],
+] as const)('asks for a single current home without using an abbreviation as a fact · %#',(text,match)=>{
+  const history=exchange(home,...text.split('\n'))
+  expect(answer(history)).toMatch(match)
+  expect(answer(history)).not.toMatch(/booked|Reply YES|confirmed for/)
+  expect(answer([{...history[0],privateProof:undefined},...history.slice(1)])).toBeUndefined()
+  expect(answer(exchange(home,text+' but cancel my order'))).toBeUndefined()
+})
+it('answers a later-month question with current morality guidance and no booking',()=>{
+  const text='I need to get my morality certificate first. Can i schedule the meeting in january?'
+  const ask=exchange(offer,text)
+  expect(answer(ask)).toMatch(/apply for your Certificate.*afterwards.*January.*Nothing has been booked/)
+  expect(answer(ask,applicant,[...diary,{...slot,id:'jan',start:'2100-01-03T06:00:00Z',end:'2100-01-03T08:00:00Z'}])).toMatch(/January 2100/)
+  expect(answer(exchange(offer,text+' Do not contact me'))).toBeUndefined()
+  expect(answer(exchange(home,text))).toBeUndefined()
+})

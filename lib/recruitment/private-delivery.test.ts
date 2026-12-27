@@ -471,3 +471,76 @@ it('keeps a split later-time request waiting for a real second window and offers
   expect(await sweep()).toEqual([])
   await unchanged()
 })
+
+async function formWithQuote() {
+  await staffReceipts(missingTown)
+  await pg.query("update whatsapp_messages set raw=$1::jsonb where direction='out'",[localSend])
+  await pg.query("update whatsapp_messages set type='unsupported' where id='request'")
+  await pg.query("update whatsapp_messages set raw=raw||$1::jsonb where id='latest'",[
+    {context:{id:'form',from:'23050002222'}}])
+  await pg.query("update recruitment.turns set reason=$1",[attachmentHold])
+}
+it('continues an exact quoted form after locally sent staff acknowledgements once, even with a recovered greeting',async()=>{
+  await formWithQuote()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,townQuestion)
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each([
+  "update whatsapp_messages set raw=jsonb_set(raw,'{context,id}','\"receipt\"') where id='latest'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{context,from}','\"23051111111\"') where id='latest'",
+  "update whatsapp_messages set raw=raw||'{\"context\":{\"id\":\"form\",\"from\":\"23050002222\",\"forwarded\":true}}' where id='latest'",
+  "update whatsapp_messages set raw=raw||'{\"timestamp\":\"1\"}' where id='request'",
+  "update whatsapp_messages set raw=raw||'{\"errors\":[{\"code\":400}]}' where id='request'",
+  "update whatsapp_messages set raw=raw||'{\"document\":{}}' where id='request'",
+  "update whatsapp_messages set raw=raw||'{\"image\":{}}' where id='latest'",
+  "update whatsapp_messages set raw=raw||'{\"edit\":{}}' where id='latest'",
+  "update recruitment.turns set restricted=true where inbound_id='latest'",
+  "update recruitment.control set settings=settings||'{\"adIds\":[]}'",
+  "update whatsapp_messages set status='failed' where id='ack'",
+  "update recruitment.applicants set owner_name='Staff'",
+])('re-verifies the original ad, quoted questionnaire and staff receipts at reservation · %#',async sql=>{
+  await formWithQuote()
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+const orderedForm=['Alex Example','25 yrs','Port Louis','51111111','Car','Yes','EK9','Yes','No','Part Time','Any time']
+it('understands a separate home and age in the complete sequence of staff fields',async()=>{
+  await staffReceipts(orderedForm.join('\n'))
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.send.mock.calls[0][2]).not.toMatch(/Alex|51111111|EK9|confirmed your visit/)
+  expect(await sweep()).toEqual([])
+  await unchanged()
+})
+it.each([[1,'Port Louis'],[2,'25 yrs'],[3,'555'],[4,'Expired'],[5,'No'],[6,'Please call'],[9,'Can you call me'],[10,'Stop']] as const)(
+  'does not infer an answer from missing or conflicting fields · %#',async(i,v)=>{
+    const lines=[...orderedForm]
+    lines[i]=v
+    await staffReceipts(lines.join('\n'))
+    expect(await sweep()).toEqual([])
+    expect(mocks.send).not.toHaveBeenCalled()
+    await unchanged()
+  })
+
+it('verifies a merged ad placeholder from the retained native text and exact registered source only',async()=>{
+  await staffReceipts(missingTown)
+  await pg.query("update whatsapp_messages set raw=$1::jsonb where direction='out'",[localSend])
+  await pg.query("update whatsapp_messages set type='unsupported',raw=raw||$1::jsonb where id='request'",[
+    {type:'unsupported',errors:[{code:131060}],unsupported:{type:'unknown',raw_type:'unknown'}}])
+  await pg.query("update recruitment.turns set reason=$1 where inbound_id='request'",[attachmentHold])
+  await queue()
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{referral,source_id}','\"another-ad\"') where id='request'")
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})

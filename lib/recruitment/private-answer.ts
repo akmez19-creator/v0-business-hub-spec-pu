@@ -1,3 +1,4 @@
+import { zoneForLocality } from '../ads-region-zones'
 import type { Control, RecordRow, Turn } from './store'
 import type { Settings, Slot } from './contract'
 import { mauritiusNow, todayInMauritius } from '../business-date'
@@ -102,6 +103,15 @@ function visitReply(text:string,previous:string,settings:Settings,diary:Slot[]) 
       (current?' The open interview is '+windowText(current,'en')+' (Mauritius time).':'')
   if (/^no (?:too )?far thank you next time provide address of work$/.test(s))
     return 'Thanks for letting us know. The interview venue is separate from the delivery area. I don’t have a confirmed work area to share.'
+  // A request to come in a later month is a question, never consent.
+  // Use only current availability in Mauritius. Don't assume a year.
+  const month=/^i need to get my (?:morality certificate|certificate of character) first can i (?:schedule|book) (?:the |an? )?(?:meeting|interview) in (january|february|march|april|may|june|july|august|september|october|november|december)$/.exec(s)
+  if (month && settings.faq) {
+    const name=month[1][0].toUpperCase()+month[1].slice(1)
+    const match=open.find(slot=>windowText(slot,'en').includes(' '+name+' '))
+    return match ? offer(certificateGuidance.en+' Nothing has been booked yet.',match) :
+      certificateGuidance.en+' I don’t have an open interview in '+name+' yet. Nothing has been booked. You can check here again for new dates.'
+  }
   if (text.includes('?')) return null
   if (/^(?:no|no i can t|i can t make it|i cannot attend|sorry i can t attend)$/.test(s)) {
     return later ? offer('Thanks for letting us know. There’s a later interview if that suits you better.',later) :
@@ -188,6 +198,26 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
     return 'Could you type the name of your home town or village so I can record it correctly?'
   if (/which town or village do you live in\?$/i.test(previous) && /^r ?hill$/.test(s))
     return roseHillPrompt
+  // A past residence, an abbreviation or two different locations
+  // cannot establish a current home. Ask for one unambiguous answer.
+  if ((previous===repeatedIntake || previous==='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?') &&
+      !history.some(x=>x.team || x.acknowledged || /interview|entretien|appointment/i.test(x.reply??''))) {
+    if (/^yes i lived (?:in|at) [a-z ]{2,42}$/.test(s))
+      return 'Thanks. Which town or village do you live in now?'
+    if (/^yes (?:[a-z ]{2,32}) (?:and|or) [a-z ]{2,32}$/.test(s) &&
+        !/\b(?:work|job|time|salary|pay|hours|days|vehicle|car|bike|licen[cs]e|not|no|need|want|call|interested|shift|later|instead|appointment|interview)\b/.test(s)) {
+      const places=s.slice(4).split(/ (?:and|or) /)
+      if (places.length===2 && places.every(place=>zoneForLocality(place) || place==='flacq'))
+        return 'Thanks. You mentioned two places. Which one is your home town or village?'
+    }
+    if (/^yes(?: i (?:have|hv) my own (?:car|vehicle|motorcycle))? (?:q ?bornes?|p magnien)$/.test(s))
+      return 'Thanks. Could you write the full name of your home town or village?'
+    if (/^yes i (?:have|hv) my own (?:car|vehicle|motorcycle) (?:i )?am from rose ?hill$/.test(s)) {
+      const facts=known ? applicantFacts(history) : null
+      if (facts?.vehicle==='none' || facts?.licence==='invalid' || (facts?.home && facts.home!=='Rose Hill')) return null
+      if (facts?.availability && !facts.licence) return 'Thanks for the details. Do you have a valid driving licence?'
+    }
+  }
   if (/do you have your own vehicle\? which town or village do you live in\?$/i.test(previous) &&
       /^yes i (?:do )?(?:hv|have)(?: my own (?:vehicle|car|motorbike))? (?:i )?am from rose ?hill$/.test(s))
     return 'Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?'
@@ -238,6 +268,19 @@ function courtesy(text:string,previous:string) {
   return null
 }
 
+// "Customer" normally protects a sales conversation. Only an exact rider
+// rate question and its tracked answer can explain this pickup follow-up.
+// Keep the exception local to the immediately preceding turn and this reply.
+function pickupAfterRate(turns:Turn[],settings:Settings) {
+  const [latest,prior]=turns
+  if (!settings.faq || latest.privateProof!=='text' || prior?.status!=='sent' || prior.reason ||
+      turns.some(x=>x.acknowledged || x.team || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??'')) ||
+      !/^where to (?:take|collect|pick up) (?:the )?parcels[.?!]?$/i.test(latest.body.trim()) ||
+      !/^what (?:do you |you )?mean by (?:a )?successful customer delivery(?: pls| please)?[.? ]*$/i.test(prior.body.trim())) return false
+  const rate=payAnswer(settings.rate,'own','en')
+  return !!rate && prior.reply==='A successful delivery means the customer has received the parcel. '+rate
+}
+
 // Every answer is derived from the native question and all the pending bubbles.
 // Never claim a scheduled visit, alter a stage or update a delivery in this path.
 export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
@@ -260,10 +303,11 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     return draft && draft.length<=1500 ? {draft,count:1,history:turns} : null
   }
   const count=turns.findIndex(x=>x.status==='sent' || x.team)
+  const pickup=!booked && count===1 && pickupAfterRate(turns,settings)
   if (count<1 || count>6 || turns.some((x,i)=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
       (x.team && (!x.team.form || !x.team.delivered)) || possiblePurchase(x.body) || stop.test(words(x.body)) ||
       (x.status && (x.status!=='sent' || !x.claimed || !x.reply || !x.outbound_id || !x.sent_at)) ||
-      (i>=count && priorStop(words(x.body).replace(/^(?:hello )?thanks for (?:the )?prompt response\b/,'thanks for responding'))) ||
+      (i>=count && !(pickup && i===count) && priorStop(words(x.body).replace(/^(?:hello )?thanks for (?:the )?prompt response\b/,'thanks for responding'))) ||
       (i<count && (x.status || x.team || x.sent_at || x.outbound_id || x.reply || x.claimed || x.received<=c.mode_since)))) return null
   const history=turns.map((x,i)=>i<count?{...x,reason:null}:x)
   const prior=turns[count],previous=prior.reply??''
@@ -273,6 +317,7 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     if (!draft?.trim() || draft.length>1500 || turns.some(x=>x.reply===draft)) return null
     return {draft,count,history}
   }
+  if (pickup) return result('At the interview, we’ll confirm where riders collect parcels. You can apply for full-time or part-time work. If you prefer part-time, which days and times would suit you? We can’t guarantee specific shifts.')
   if (t.repeatGreeting) {
     if (booked || count!==4 || history.length!==5 || a.channel!=='whatsapp' || t.privateProof!=='text') return null
     return result('Merci, j’ai bien noté que vous avez une moto. Vous avez mentionné deux localités. Dans quelle ville ou quel village habitez-vous ?')
