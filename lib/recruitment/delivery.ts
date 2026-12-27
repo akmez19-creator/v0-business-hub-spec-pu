@@ -3,6 +3,7 @@ import type { Client } from 'pg'
 import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
+import { verifiedOpening } from './verified-opening'
 import { isDirectRiderPayQuestion } from './role-questions'
 import { captureSql } from './capture-notice'
 import { privateAnswer } from './private-answer'
@@ -370,6 +371,9 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     return conflict('The original conversation has changed. Review it before following up.')
   }
   const visitHandoff = 'verifyVisitOrigin' in p && p.verifyVisitOrigin === true
+  if (automatic && 'verifyOpening' in p && p.verifyOpening && (turns.length!==1 || booking || reviewed ||
+      !await verifiedOpening(db,{channel:a.channel,owner:ownerOf(a),contact:a.contact,
+        id:t.inbound_id,body:t.body,created_at:t.received}))) return null
   if (automatic && visitHandoff && pending.some(turn => turn.received <= c.mode_since)) return null
   if (automatic && (!await sameExchange(db,a,turns,visitHandoff || !!request.review || pair && !!booking,
       dated ? 1 : 'checkPrior' in p ? p.checkPrior : 0,undefined,weekdayPair ? 2 : 0) || (expected && expected!==text))) return null

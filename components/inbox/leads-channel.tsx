@@ -1219,7 +1219,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             </button>
           )}
           {!deliveryFocus && jobCheckView && <p className="text-xs leading-relaxed text-muted-foreground">
-            These WhatsApp messages followed a hiring ad or a verified Recruitment reply. Check the latest exchange before replying.
+            These Messenger and WhatsApp messages followed a hiring ad or a verified Recruitment reply. Check the latest exchange before replying.
           </p>}
           {!deliveryFocus && !pageOnly && viewer?.canReviewMessenger ? (
             <MessengerReview active={active} onOpen={row => {
@@ -1431,7 +1431,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             <p className="p-6 text-sm text-muted-foreground">Loading leads...</p>
           ) : deliveryFocus && rows.length === 0 ? null : rows.length === 0 ? (
             <p className="p-6 text-sm leading-relaxed text-muted-foreground text-pretty">
-              {jobCheckView ? wError ? 'WhatsApp could not load. Refresh to retry.'
+              {jobCheckView ? mError || wError ? 'Some job chats could not load. Refresh to retry.'
                 : query.trim() ? 'No job ad checks match this search.' : 'No job ad checks are waiting in the loaded chats.'
                 : jobView ? cError ? 'Job comments could not load. Refresh to retry.' : query.trim() ? 'No loaded job comments match this search.' : 'No job comments on the selected Pages.'
                 : recruitmentView ? mError || wError ? 'Some recruitment chats could not load. Refresh to retry.'
@@ -1455,7 +1455,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
               {rows.map((r, index) => {
                 const Icon = CHANNEL_ICON[r.channel]
                 const active = r.key === selectedKey
-                const jobLabel = jobAdList(r) === 'job-review' ? 'Check job ad' : jobAdList(r) === 'recruitment' ? 'Recruitment · waiting'
+                const jobLabel = jobAdList(r) === 'finished' ? 'Recruitment · finished'
+                  : jobAdList(r) === 'job-review' ? 'Check job ad' : jobAdList(r) === 'recruitment' ? 'Recruitment · waiting'
                   : isClientThread(r) ? null : manualCustomerReview(r) ? 'Customer support' : leadWaiting(r) ? 'Recruitment · waiting'
                   : r.commentHidden ? 'Recruitment · hidden' : r.mark ? 'Recruitment · marked' : 'Recruitment · answered'
                 return (

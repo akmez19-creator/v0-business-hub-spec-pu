@@ -342,7 +342,7 @@ export async function providerHolds(threadKeys: string[], hasScheduledReleases =
       const threadKey = String(row.thread_key)
       if (!released && !(Date.parse(String(row.inbound_at)) > (latestAudit.get(threadKey) ?? 0))) continue
       out.push({ id: Number(row.id), threadKey, inboundMessageId: String(row.inbound_message_id), decidedAt: str(row.decided_at),
-        inboundAt: str(row.inbound_at), decision: row.decision as 'held' | 'failed', released })
+        requestedAt: str(row.retry_requested_at), inboundAt: str(row.inbound_at), decision: row.decision as 'held' | 'failed', released })
     }
   }
   return out
@@ -455,11 +455,31 @@ export async function releasedHolds(input: { sinceIso: string; limit: number }):
   return ((data ?? []) as Row[]).map((r) => ({ id: Number(r.id), threadKey: String(r.thread_key), business: r.business as BusinessCode }))
 }
 
-/** One attempt per release: the mark is spent whether the turn was drafted, skipped or its thread is gone. */
-export async function spendReleases(ids: number[]): Promise<void> {
-  if (!ids.length) return
+/** Consume only the exact manual retry this worker is starting. If another
+ * pass already won, or the release was withdrawn and requested again, stop.
+ * Keep all other requests available, including work deferred by the budget. */
+export async function claimReleasedRetry(hold: ProviderHold): Promise<boolean> {
+  if (!hold.released || !hold.requestedAt || hold.decision !== 'held' || !hold.inboundAt ||
+      !Number.isSafeInteger(hold.id) || !hold.threadKey || !hold.inboundMessageId) return false
+  const now = Date.now()
+  const age = now - Date.parse(hold.inboundAt)
+  if (!Number.isFinite(age) || age < 0 || age >= REPLY_WINDOW_MS) return false
   const db = createAdminClient()
-  await db.from('inbox_ai_agent_actions').update({ retry_requested_at: null, retry_requested_by: null }).in('id', ids)
+  const { data, error } = await db.from('inbox_ai_agent_actions').select(RETRY_FIELDS)
+    .eq('id', hold.id).eq('thread_key', hold.threadKey).eq('inbound_message_id', hold.inboundMessageId)
+    .eq('retry_requested_at', hold.requestedAt).eq('decision', 'held').maybeSingle()
+  if (error || !data || data.inbound_at !== hold.inboundAt ||
+      !(RELEASABLE_HOLD_REASONS as readonly string[]).includes(data.reason) || !(await noIntervention(db, data, now))) return false
+  const result = await db.from('inbox_ai_agent_actions').update({
+    retry_requested_at: null, retry_requested_by: null,
+    reason: 'send_unavailable', reason_detail: RECOVERY_NOTE,
+  }).eq('id', hold.id).eq('thread_key', hold.threadKey).eq('inbound_message_id', hold.inboundMessageId)
+    .eq('inbound_at', hold.inboundAt).eq('retry_requested_at', hold.requestedAt)
+    .eq('decision', 'held').eq('reason', data.reason)
+    .is('delivery_id', null).is('provider_message_id', null).is('audit_id', null)
+    .is('flagged_at', null).is('flagged_by', null)
+    .select('id').maybeSingle()
+  return !result.error && Number(result.data?.id) === hold.id
 }
 
 /** A release older than the reply window can no longer be answered (WhatsApp closes at 24h): cleared, so the backlog count is honest. */

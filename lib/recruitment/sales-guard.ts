@@ -1,5 +1,6 @@
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
-import { recruitmentSignal } from './lookup'
+import { recruitmentSignal, freshJobClue } from './lookup'
+import { explicitRiderEnquiry, jobInterestClue, newRoutingTurn } from './rider-intent'
 import { topicCandidate } from './topic-candidate'
 
 type Message = {
@@ -34,7 +35,8 @@ export function salesView<T extends Message>(messages: readonly T[]) {
       const text = typeof m.text === 'string' ? m.text : ''
       // While a new applicant's topic check is pending, withhold sales
       // automation. This does not mark the chat as a verified application.
-      held = classifyRecruitment({ text, recentJob: held }) !== 'other' || (!out && topicCandidate(text))
+      held = classifyRecruitment({ text, recentJob: held }) !== 'other' || (!out && (topicCandidate(text) ||
+        (newRoutingTurn(new Date(time(m))) && explicitRiderEnquiry(text))))
     }
     if (!held) sales.push(m)
   }
@@ -49,6 +51,11 @@ export async function jobReply(input: Parameters<typeof recruitmentSignal>[0] & 
   // Explicit applications and mixed requests do not depend on an ad lookup or
   // the next recruitment scan. Only ambiguous short replies need that context.
   const text = input.text ?? ''
+  if ((input.channel==='whatsapp' || input.channel==='messenger') && jobInterestClue(text)) {
+    if (explicitRiderEnquiry(text)) return true
+    if (!input.adId && !input.adName && !input.campaignName && !input.outboundId &&
+        await freshJobClue(input)) return true
+  }
   if (classifyRecruitment({ text, recentJob: false }) !== 'other' || topicCandidate(text)) return true
   if (classifyRecruitment({ text, recentJob: true }) === 'other') return false
   return isRecruitmentAdName(input.adName) || isRecruitmentAdName(input.campaignName) || recruitmentSignal(input)

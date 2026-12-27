@@ -31,6 +31,9 @@ describe('admin workspace navigation', () => {
     expect(pages.find(page => page.href === '/dashboard/ads')?.group).toBe('intelligence')
     expect(pages.find(page => page.href === '/dashboard/ai-agent')?.group).toBe('intelligence')
     expect(getNavigationDestinations('manager')).toEqual(before)
+    expect(pages.find(page=>page.href==='/dashboard/mega-ai')?.group).toBe('intelligence')
+    for (const role of ['manager','marketing_agent','storekeeper','rider','contractor','supplier'] as const)
+      expect(getNavigationDestinations(role).some(page=>page.href==='/dashboard/mega-ai')).toBe(false)
     expect(before.find(page => page.href === '/dashboard/ads')?.group).toBe('customers')
   })
 

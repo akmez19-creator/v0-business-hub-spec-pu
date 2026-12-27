@@ -378,3 +378,61 @@ describe('Hiring ad checks in Lead Desk', () => {
     expect(newestConversations([{...fromWhatsApp(check),done:{at:iso(0)}}],'job-review',now)).toEqual([])
   })
 })
+
+describe('Private recruitment display evidence on both channels',()=>{
+  const application={...messenger, recruitmentAnswered:false, snippet:'Apply now',recruitmentCustomerReview:true,jobAdReview:true,jobAdPrompt:true}
+  const correction={...wa,recruitment:false,recruitmentAnswered:false,product:'Glue',productId:'product',
+    lastSnippet:'No im asking for the work application',jobAdCorrection:true,jobAdFollowup:true}
+  const finished={...messenger,id:'ended',customer:{id:'30000',name:'Completed'},recruitmentAnswered:false,jobAdFinished:true,snippet:'Thanks a lot!'}
+  it('separates the verified prompt, explicit correction and finished exchange while keeping all searchable',()=>{
+    const review=fromMessenger(application), job=fromWhatsApp(correction), closed=fromMessenger(finished)
+    const rows=[review,job,closed]
+    expect(newestConversations(rows,'needs-reply-24h',now)).toEqual([])
+    expect(newestConversations(rows,'recruitment',now)).toEqual([job])
+    expect(newestConversations(rows,'job-review',now)).toEqual([review])
+    expect(newestConversations(rows,'closed',now)).toEqual([closed])
+    expect(newestConversations(rows,'all',now)).toHaveLength(3)
+    expect(rows.filter(leadWaiting)).toEqual([review,job])
+    expect(filterThreads(rows,{channel:'all',ad:'all',query:'recruitment',unreadOnly:false})).toEqual(rows)
+    expect(visibleSelection(closed,null,undefined,'all')).toEqual(closed)
+    expect(visibleSelection(closed,null,undefined,'needs-reply-24h')).toBeNull()
+    expect(job.productId).toBe('product')
+    expect(job.recruitment).toBeUndefined()
+    expect(review.recruitmentCustomerReview).toBe(true)
+    expect(closed.recruitmentAnswered).toBe(false)
+    expect(closed.unreadCount).toBe(finished.unreadCount)
+    expect(isClosed(closed)).toBe(false)
+    expect(isWaitingOnUs(job)).toBe(true)
+    expect(needsReplyWithin(job,NEEDS_REPLY_WINDOW_MS,now)).toBe(true)
+  })
+  it('preserves unverified or mixed cases, new questions, and conflicting outcomes',()=>{
+    const customer=[
+      fromMessenger({...application,jobAdPrompt:false}),
+      fromMessenger({...application,snippet:'Where is my order?'}),
+      fromWhatsApp({...correction,lastSnippet:'Apply now'}),
+      fromWhatsApp({...correction,orderOnFileAt:iso(2)}),
+      fromWhatsApp({...correction,jobAdCorrection:false}),
+      fromWhatsApp({...correction,jobAdReview:true}),
+    ]
+    expect(customer.every(row=>leadWaiting24h(row,now))).toBe(true)
+    expect(newestConversations(customer,'job-review',now)).toEqual([])
+    expect(newestConversations(customer,'recruitment',now)).toEqual([])
+    expect(privateRecruitmentWaiting(fromMessenger({...finished,snippet:'Thanks, when can I start?'}))).toBe(true)
+    expect(privateRecruitmentWaiting(fromMessenger({...finished,jobAdReview:true}))).toBe(true)
+    expect(leadWaiting({...fromMessenger(application),done:{at:iso(0)}})).toBe(false)
+  })
+  it('keeps the sales processing queue identical and displays the same counts with private Messenger hints',()=>{
+    const check={...messenger,recruitment:false,recruitmentAnswered:false,snippet:'Interested I have a van',jobAdReview:true}
+    const payloads={comments:{},marks:{},stars:{},messenger:{conversations:[check,finished]},whatsapp:{contacts:[correction]}}
+    const previous={...payloads,messenger:{conversations:[{...check,jobAdReview:false},{...finished,jobAdFinished:false}]},
+      whatsapp:{contacts:[{...correction,jobAdFollowup:false,jobAdCorrection:false}]}}
+    expect(queueThreads(payloads,now).map(t=>t.key)).toEqual(queueThreads(previous,now).map(t=>t.key))
+    const fallback={'/api/inbox?pageId=all':payloads.messenger,'/api/inbox/whatsapp':payloads.whatsapp}
+    const html=renderToStaticMarkup(createElement(SWRConfig,{value:{fallback}},createElement(LeadsChannel)))
+    const labels=html.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')
+    expect(labels).toContain('Customer replies · 24h 0')
+    expect(labels).toContain('Job ad checks 1')
+    expect(labels).toContain('Recruitment 1 waiting')
+    expect(labels).not.toContain(check.snippet)
+  })
+})

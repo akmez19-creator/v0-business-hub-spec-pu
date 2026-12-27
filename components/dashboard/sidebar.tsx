@@ -114,6 +114,12 @@ const navItems: NavItem[] = [
           icon: Sparkles,
           roles: ['admin', 'manager'],
         },
+        {
+          href: '/dashboard/mega-ai',
+          label: 'Mega AI',
+          icon: Network,
+          roles: ['admin'],
+        },
     ],
   },
   {

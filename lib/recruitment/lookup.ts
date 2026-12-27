@@ -31,3 +31,28 @@ export async function recruitmentSignal(input: {
   } catch { return false }
   finally { await owned?.end().catch(() => {}) }
 }
+
+// Sales may only have the last few bubbles. Consult the original channel
+// before treating a vehicle or licence clue as an isolated first message.
+export async function freshJobClue(input: {
+  channel:string, inboundId:string|null, text:string|null, db?:Reader
+}):Promise<boolean> {
+  if (!input.inboundId || !input.text || !['messenger','whatsapp'].includes(input.channel)) return false
+  const owned=input.db ? null : await connectInboxDatabase().catch(()=>null)
+  const db=input.db??owned
+  if (!db) return false
+  try {
+    const {rows}=await db.query(input.channel==='messenger'
+      ? `select page_id as owner,psid as contact,created_at from public.messenger_messages
+          where mid=$1 and direction='in' and body=$2 and created_at>=now()-interval '10 minutes' limit 2`
+      : `select phone_number_id as owner,wa_id as contact,created_at from public.whatsapp_messages
+          where id=$1 and direction='in' and body=$2 and created_at>=now()-interval '10 minutes' limit 2`,
+      [input.inboundId,input.text])
+    if (rows.length!==1) return false
+    const row=rows[0]
+    const {verifiedOpening}=await import('./verified-opening')
+    return await verifiedOpening(db as import('pg').Client,{channel:input.channel,owner:String(row.owner),
+      contact:String(row.contact),id:input.inboundId,body:input.text,created_at:row.created_at as Date})
+  } catch { return false }
+  finally { await owned?.end().catch(()=>{}) }
+}

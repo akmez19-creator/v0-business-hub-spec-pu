@@ -22,7 +22,14 @@ export async function GET(request:Request) {
     // Only an explicitly deferred, unclaimed turn can return on a later scan.
     // An optional classifier outage cannot stall the existing sales or job paths.
     let topics:Set<string>|undefined
-    try { topics=await checkTopics(await transaction(topicOpenings,true)) } catch { /* normal routing below */ }
+    try {
+      // Preserve the classifier's 12-item privacy and response validation
+      // boundary. A rejected batch must not discard other verified results.
+      const items=await transaction(topicOpenings,true)
+      const batches=items.slice(0,36).filter((_,i)=>i%12===0).map((_,i)=>checkTopics(items.slice(i*12,i*12+12)))
+      const results=await Promise.allSettled(batches)
+      topics=new Set(results.flatMap(r=>r.status==='fulfilled'?[...r.value]:[]))
+    } catch { /* normal routing below */ }
     const fresh=await transaction(db=>ingest(db,topics))
     const pending=[...new Map(fresh.map(entry=>[entry.id,entry])).values()]
     // Prioritise live replies and work explicitly deferred by the sender.

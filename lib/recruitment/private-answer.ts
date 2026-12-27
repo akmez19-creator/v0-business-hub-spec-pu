@@ -1,3 +1,4 @@
+import { enquiryAnswer } from './fresh-enquiry'
 import { overlapAnswer } from './overlapping-enquiry'
 import { workEnquiryReply } from './work-pattern'
 import { intakeFollowup } from './intake-followup'
@@ -399,6 +400,8 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     const window=available(diary,settings)[0]
     const reply=staffFormReply({text:pending,settings,diary,window})
     if (reply && !window && INTAKE_RECEIPTS.some(r=>reply.startsWith(r))) return null
+    if (!reply && count===1 && t.privateProof==='text' && !prior.status)
+      return result(enquiryAnswer(t,settings,diary,'You can answer the rider questions here in writing. Please keep personal documents for the interview.'))
     return result(reply)
   }
   if (!booked && settings.faq && t.privateProof==='text') {
@@ -563,6 +566,18 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
   }
   const standard=standardAnswer()
   if (standard) return result(standard)
+  // Keep the existing interview, intake and FAQ paths first. A question
+  // about a date isn't consent. Resume with the last unanswered prompt.
+  if (count===1 && t.privateProof==='text' && prior.status==='sent' && prior.sent_at &&
+      prior.sent_at<t.received && +t.received-+prior.sent_at<86400000 &&
+      !history.some(x=>x.team || x.acknowledged || x.reason || x.storedReason===attachmentHold ||
+        /appointment|interview|entretien|booked/i.test(x.reply??'')) &&
+      (isIntakePrompt(previous) || previous===weekendPreference)) {
+    const next=previous===weekendPreference ? 'Would you like to continue your rider application?' :
+      intakeQuestions({vehicle:null,licence:null,availability:null,home:null},'en').find(q=>previous.endsWith(q))
+    const followup=next && enquiryAnswer(t,settings,diary,next)
+    if (followup) return result(followup)
+  }
   if (pending.some(x=>/\b(?:parcel|customer|order|purchase|price|invoice|complaint|ordered|buy|product)\b/.test(words(x)))) return null
   return result(visitReply(text,previous,settings,diary) ?? intakeReply(text,previous,history,settings,diary) ?? courtesy(text,previous))
 }

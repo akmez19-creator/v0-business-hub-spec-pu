@@ -1381,3 +1381,48 @@ it.each(['later inbound','staff reply','new ad','edited','paused','wrong recipie
   expect(await ingest(db,new Set([item.id]))).toEqual([])
   expect((await desk()).applicants).toHaveLength(0)
 })
+
+it.each([
+  ['No im asking for the work application',true,/rider recruitment/i],
+  ["No, I’ve seen the post for delivery driver!",true,/own vehicle/i],
+  ['Hello! Am in this field 2 years i have a van how much do you pay per parcel please',false,/Rs 75 per successful customer delivery/],
+  ['I got driver\'s liscense',false,/asking about applying/],
+  ['Am interested I have my own car',false,/asking about applying/],
+  ['Part time delivery service',false,/asking about applying/],
+  ['Interested for delivery have own car',false,/town or village/],
+] as const)('verifies a new private rider opening once · %s',async (text,product,expected)=>{
+  vi.stubEnv('BUILD_AT',new Date(Date.now()-120000).toISOString())
+  try {
+    await pg.exec("update recruitment.control set settings=settings||'{\"mode\":\"automatic\"}'::jsonb")
+    if (product) {
+      await pg.query("insert into inbox_ad_clicks values('messenger',$1,$2,'882','Glue',now()-interval '55 seconds')",[page,person])
+      await message('product','The price of the glue is Rs 400.',40,'out')
+    }
+    await message('fresh',text)
+    const [work]=await ingest(db)
+    expect(work?.inbound).toBe('fresh')
+    const pending=await reserve(db,work.id,work)
+    expect(pending?.text).toMatch(expected)
+    expect(pending?.text).not.toMatch(/scheduled|appointment|interview|glue/i)
+    expect(await reserve(db,work.id,work)).toBeNull()
+    expect(await ingest(db)).toEqual([])
+  } finally {vi.unstubAllEnvs()}
+})
+
+it.each(['old','product clue','agent','later purchase','mixed','order','paused'])('protects a rider candidate with %s',async scenario=>{
+  vi.stubEnv('BUILD_AT',new Date(Date.now()-(scenario==='old'?5000:120000)).toISOString())
+  try {
+    if (scenario!=='paused') await pg.exec("update recruitment.control set settings=settings||'{\"mode\":\"automatic\"}'::jsonb")
+    if (scenario==='product clue') await pg.query("insert into inbox_ad_clicks values('messenger',$1,$2,'882','Glue',now()-interval '55 seconds')",[page,person])
+    if (scenario==='order') await message('order','I confirmed your order for the wallet.',30,'out')
+    await message('fresh',scenario==='mixed'?'For delivery driver. Cancel my order':scenario==='order'?'No im asking for the work application':'Am interested I have my own car')
+    const [work]=await ingest(db)
+    if (scenario==='agent' || scenario==='later purchase') {
+      expect(work?.inbound).toBe('fresh')
+      if (scenario==='agent') await message('new','Someone already helped you',1,'out')
+      else await message('new','I would like to buy a wallet',1)
+    }
+    if (work) expect(await reserve(db,work.id,work)).toBeNull()
+    expect((await pg.query('select 1 from recruitment.turns where claimed is not null')).rows).toEqual([])
+  } finally {vi.unstubAllEnvs()}
+})

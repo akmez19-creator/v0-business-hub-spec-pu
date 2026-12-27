@@ -588,3 +588,34 @@ it('protects opt-outs, other prompts, stale replies and uncertain sends in a dri
     expect(answer(changed)).toBeUndefined()
   }
 })
+
+it.each([
+  ['Hi, I’m still interested in the rider job',/following up/],
+  ['Can I have more details on the job?',/Riders deliver parcels.*Rs 95 per successful customer delivery/],
+  ['Are there any interview slots available?',/interview calendar shows.*Mauritius time/],
+] as const)('resumes the verified intake question after a fresh standalone enquiry: %s',(body,response)=>{
+  vi.stubEnv('BUILD_AT',ago(180).toISOString())
+  try {
+    const history=exchange(own,body)
+    const reply=answer(history)
+    expect(reply).toMatch(response)
+    expect(reply).toMatch(/Do you have your own vehicle\?$/)
+    expect(reply).not.toMatch(/Reply YES|you're invited|interview is confirmed/i)
+    expect(answer(history,{...applicant,owner_id:'manager'})).toBeUndefined()
+    history[0].privateProof=undefined
+    expect(answer(history)).toBeUndefined()
+  } finally {vi.unstubAllEnvs()}
+})
+
+it('leaves unverified, mixed and older enquiries alone and skips unavailable interviews',()=>{
+  vi.stubEnv('BUILD_AT',ago(180).toISOString())
+  try {
+    const history=exchange(own,'Are there any interview slots available?')
+    expect(answer(history,applicant,[{...slot,paused:true}])).toContain('don’t have another published')
+    expect(answer(exchange(own,'More details please. Cancel my order'))).toBeUndefined()
+    expect(answer(exchange(own,'More details please. Stop'))).toBeUndefined()
+    expect(answer(exchange(own,'More details please','yes'))).toBeUndefined()
+    vi.stubEnv('BUILD_AT',ago(60).toISOString())
+    expect(answer(history)).toBeUndefined()
+  } finally {vi.unstubAllEnvs()}
+})

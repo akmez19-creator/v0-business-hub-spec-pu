@@ -24,6 +24,7 @@ const pagePurpose: Record<string, string> = {
   '/dashboard/order-changes': 'Every edit made to an order after it was booked.',
   '/dashboard/duplicate-orders': 'Same phone, same product twice: merge or cancel.',
   '/dashboard/reply-audit': 'Side by side: what the AI replied vs what the team would have.',
+  '/dashboard/mega-ai': 'Review recurring holds, staff corrections and the next decisions for Sales and Recruitment.',
   '/dashboard/ai-agent': 'Switch the AI agent live, watch or off; see what it sent, held or flagged.',
   '/dashboard/inbox': 'Every Messenger, comment and WhatsApp lead. The AI answers, you confirm what it holds, you call who went silent.',
   '/dashboard/clients': 'Every customer, their orders, phones and localities.',

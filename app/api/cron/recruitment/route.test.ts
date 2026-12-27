@@ -127,3 +127,11 @@ it('defers only an exact verified reply if ordinary overflow deferral was blocke
   expect(preview).toHaveBeenCalledTimes(3)
   expect(defer.mock.calls.filter(c=>c[3])).toEqual([[undefined,'60','m60','Verified job answer']])
 })
+
+it('checks up to three independent topic batches and keeps other verdicts on one outage',async()=>{
+  topicOpenings.mockResolvedValueOnce(enquiries(36))
+  checkTopics.mockResolvedValueOnce(new Set(['10'])).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(new Set(['33']))
+  expect((await run()).status).toBe(200)
+  expect(checkTopics.mock.calls.map(args=>args[0].length)).toEqual([12,12,12])
+  expect(collect).toHaveBeenCalledWith(undefined,new Set(['10','33']))
+})
