@@ -1,7 +1,7 @@
 import { overlapAnswer } from './overlapping-enquiry'
 import { workEnquiryReply } from './work-pattern'
 import { intakeFollowup } from './intake-followup'
-import { deferredRegionQuestions, routineQuestionReply } from './routine-question'
+import { deferredRegionQuestions, needsRoutineProof, routineQuestionReply } from './routine-question'
 import { availabilityReply } from './availability-reply'
 import { interviewAvailability } from './interview-availability'
 import { certificateEditReply } from './certificate-edit'
@@ -333,6 +333,7 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     const draft=routineQuestionReply(turns,settings,diary,booked)
     return draft && draft.length<=1500 && !turns.some(x=>x.reply===draft) ? {draft,count,history:turns} : null
   }
+  if (a.channel==='whatsapp' && needsRoutineProof(turns)) return null
   if (t.overlap) return overlapAnswer(a,turns,c,worker)
   if (t.noticeOpening) {
     if (booked || !settings.faq || a.channel!=='messenger' || !t.team ||

@@ -1,8 +1,10 @@
 import { INTAKE_RECEIPTS, isFollowUpInvitation } from './application'
 import { isRecruitmentThanks } from './closing'
 import type { Settings, Slot } from './contract'
-import { languages, offeredInterview, windowText } from './invitations'
+import { isReceiptInvitation, languages, offeredInterview, windowText } from './invitations'
+import { isIntakePrompt } from './intake'
 import { CHECKED } from './pending'
+import { protectedInput } from './protected-input'
 import type { RecordRow, Turn } from './store'
 import { isTermsAcknowledgement } from './terms'
 import { isWorkRegionAcknowledgement, withWorkRegionPrompt, workRegionLanguage, workRegions } from './work-regions'
@@ -113,6 +115,24 @@ export function verifiedClosing(a:RecordRow,turns:Turn[],diary:Slot[],settings:S
       before.reply==='Thanks for letting us know. The interview invitation asks you to bring your Certificate of Character. Our recruitment team needs to confirm what to do if it’s still pending. Please don’t send documents here.' &&
       !turns.slice(1).some(t=>!t.status && /[?？]/.test(t.body))) return true
   if (finalAnswer(before.reply)) return thankYou(text)
+  // The private intake flow also sends an invitation after completing
+  // the application. Only an explicit deferral can end that turn. Require
+  // the entire original thread, including a sent answer to every earlier
+  // message, and match the offer as it was when the applicant replied.
+  const completed='Thanks for completing the rider application.'
+  if (index===1 && later.test(text) && before.reply.startsWith(completed+'\n\n') &&
+      settings.location.trim() && last.privateProof==='text' &&
+      (last.reviewProof==='direct' || last.reviewProof==='registered') && turns.length<12 &&
+      !turns.some(t=>t.hasUpload || t.displayEvent || t.correctedAnswer || t.storedReason || t.reason) &&
+      turns.slice(1).every((t,i)=>t.status==='sent' && t.claimed && t.sent_at &&
+        t.claimed>t.received && t.sent_at>=t.claimed && t.sent_at<turns[i].received &&
+        (!i || !!t.reply && isIntakePrompt(t.reply)) && !protectedInput(t.body) &&
+        (!/[?？]|\b(?:how|what|when|where|why|which|can i|could you|please|call|salary|rate|pay|fuel|interview|hours|maybe|unless|if|learner|expired)\b/iu.test(t.body) ||
+          (t===turns.at(-1) && last.reviewProof==='registered' && t.body==='Hello! Can I get more info on this?')))) {
+    return diary.filter(s=>s.autoInvite && s.end && Date.parse(s.end)>Date.parse(s.start) &&
+      Date.parse(s.end)>+last.received && languages.some(lang=>
+        isReceiptInvitation(before.reply!,[completed],s,settings.location,lang))).length===1
+  }
   const offered=trackedOffer(before.reply,diary,settings.location)
   if (!offered) return false
   // A lone OK is ambiguous. Even an explicit refusal should remain visible

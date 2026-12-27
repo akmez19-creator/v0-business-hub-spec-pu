@@ -20,7 +20,7 @@ export const captureSql=`coalesce(m.direction='out' and m.body='Lead information
 // the first inbound text, scoped to this one non-booking response. The channel
 // query checks the registered ad independently. Both run again at reservation.
 const referral="coalesce(m.raw->'referral',m.raw#>'{message,referral}')"
-export const captureReferralSql=`case when m.direction='in' and jsonb_typeof(m.raw)='object'
+const referralSql=(shape:string)=>`case when m.direction='in' and jsonb_typeof(m.raw)='object'
   and jsonb_typeof(m.raw->'message')='object' and jsonb_typeof(${referral})='object'
   then coalesce(to_jsonb(m)->'is_echo'='false'::jsonb and to_jsonb(m)->>'app_id' is null
   and m.raw->'sender'=jsonb_build_object('id',m.psid) and m.raw->'recipient'=jsonb_build_object('id',m.page_id)
@@ -33,12 +33,33 @@ export const captureReferralSql=`case when m.direction='in' and jsonb_typeof(m.r
   and jsonb_typeof(${referral}->'ad_id')='string' and ${referral}->>'ad_id' ~ '^[0-9]+$'
   and (not (${referral} ? 'source') or ${referral}->>'source'='ADS')
   and (not (${referral} ? 'type') or ${referral}->>'type'='OPEN_THREAD')
-  and (${referral}-array['ad_id','source','type'])='{}'::jsonb,false) else false end`
+  and (${shape}),false) else false end`
+export const captureReferralSql=referralSql(`(${referral}-array['ad_id','source','type'])='{}'::jsonb`)
+
+// The webhook can also save an optional campaign ref. Never use the ref as
+// evidence of a job by itself. Require the same registered ad, exact original
+// envelope and matching click recorded for this page and person at receipt.
+const taggedReferralSql=referralSql(`${referral}->>'source'='ADS' and ${referral}->>'type'='OPEN_THREAD'
+  and jsonb_typeof(${referral}->'ref')='string' and ${referral}->>'ref' ~ '^[a-zA-Z0-9_.:-]{1,255}$'
+  and (${referral}-array['ad_id','source','type','ref'])='{}'::jsonb`)
 
 type Event={id:string,app:string,channel:string,available:boolean,created_at:Date,direction:string,
   capture:boolean,captureReferral:boolean,body:string|null,intact:boolean,failed:boolean,plainExchange:boolean,
   original:boolean,registered:boolean,reviewable:boolean,quote:string|null,adId:string|null}
 export type NoticeOpening={draft:string,notices:string[]}
+
+async function savedReferral(db:Pick<Client,'query'>,e:Event,page:string) {
+  const {rows}=await db.query(`select 1 from public.messenger_messages m
+    join recruitment.applicants a on a.id=$1 and a.channel='messenger' and a.contact=m.psid
+    join recruitment.control c on c.singleton and c.settings->'adIds' ? $2::text
+    join public.inbox_ad_clicks k on k.channel='messenger' and k.page_id=m.page_id and k.customer_id=m.psid
+      and k.ad_id=$2 and k.source='ADS' and k.ref=${referral}->>'ref'
+      and k.clicked_at between m.created_at and m.created_at+interval '1 minute'
+    where m.page_id=$3 and m.mid=$4 and m.created_at=$5 and m.body=$6
+      and ${referral}->>'ad_id'=$2 and (${taggedReferralSql}) limit 1`,
+    [e.app,e.adId,page,e.id,e.created_at,e.body])
+  return rows.length===1
+}
 
 // Verify the entire private chat. A town alone never establishes a job enquiry.
 // Require an attributable registered job ad and exclude conflicting clicks.
@@ -54,7 +75,7 @@ export async function verifyNoticeOpening(db:Pick<Client,'query'>,turns:Turn[],e
       (i>=n && !e.capture))) return
   for (const [i,t] of turns.entries()) {
     const e=events[n-1-i]
-    const native=e===first && e.captureReferral && e.registered && !!e.adId
+    const native=e===first && e.registered && !!e.adId && (e.captureReferral || await savedReferral(db,e,page))
     const plain=e.plainExchange && e.original && !e.adId
     if (e.direction!=='in' || !e.intact || !e.reviewable || (!native && !plain) || e.quote ||
         e.id!==t.inbound_id || e.body!==t.body ||

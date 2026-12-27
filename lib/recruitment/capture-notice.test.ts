@@ -19,7 +19,8 @@ beforeAll(async()=>{
   await pg.exec(`create role anon;create role authenticated;
     create table messenger_messages(page_id text,psid text,mid text primary key,direction text,body text,created_at timestamptz,raw jsonb,
       is_echo boolean default false,app_id text,attachments jsonb);
-    create table inbox_ad_clicks(channel text,page_id text,customer_id text,ad_id text,clicked_at timestamptz);
+    create table inbox_ad_clicks(channel text,page_id text,customer_id text,ad_id text,clicked_at timestamptz,
+      source text,ref text);
     create table whatsapp_conversations(phone_number_id text,wa_id text,display_phone text);
     create table whatsapp_messages(phone_number_id text,wa_id text,id text,direction text,body text,created_at timestamptz,
       raw jsonb,ad_id text,ad_headline text,type text,status text,media_id text);`)
@@ -101,6 +102,52 @@ async function referred(company=false, nested=false) {
     where mid=$3`,[nested?'{message,referral}':'{referral}',ref,company?'vehicle':'last'])
   await pg.exec('update recruitment.turns t set received=m.created_at from messenger_messages m where t.inbound_id=m.mid')
 }
+
+async function tagged(company=false, twice=false) {
+  await setup(company,company?'I live at Poudre Dor village':twice?'Vacoas':'Quatre bornes',twice)
+  const ref={ad_id:'101',source:'ADS',type:'OPEN_THREAD',ref:'example_1'}
+  // Webhook messages have millisecond timestamps, Graph notices whole seconds.
+  // Keep the two clocks distinct, including when the local time zone changes.
+  await pg.exec(`update messenger_messages set created_at=date_trunc('second',now())-interval '8 minutes'+
+    case mid when 'vehicle' then interval '0.407 seconds' when 'last' then interval '${company?'30.639':twice?'0.166':'0.692'} seconds'
+      when 'capture' then interval '${company?'35':twice?'5':'6'} seconds' else interval '7 seconds' end`)
+  await pg.query(`update messenger_messages set raw=jsonb_set(raw,$1::text[],$2::jsonb)
+    ||jsonb_build_object('timestamp',(extract(epoch from created_at)*1000)::bigint) where mid=$3`,
+    [twice?'{message,referral}':'{referral}',ref,company?'vehicle':'last'])
+  await pg.query(`update inbox_ad_clicks set source='ADS',ref='example_1',
+    clicked_at=(select min(created_at) from messenger_messages)+interval '400 milliseconds'`)
+  await pg.exec('update recruitment.turns t set received=m.created_at from messenger_messages m where t.inbound_id=m.mid')
+}
+it.each([[false,false],[false,true],[true,false]])('matches the exact tagged click on the registered job ad · %#',async(company,twice)=>{
+  await tagged(company,twice)
+  expect(await queue()).toEqual([{id,inbound:'last'}])
+  const claim=await send()
+  expect(claim?.text).toMatch(company?/can’t confirm whether a company vehicle.*own vehicle/:/rider recruitment.*own vehicle/)
+  expect((await desk()).applicants[0]).toMatchObject({stage:'new',slotId:null})
+  expect(await send()).toBeNull()
+})
+it.each([
+  "delete from inbox_ad_clicks",
+  "update inbox_ad_clicks set source='SHORTLINK'",
+  "update inbox_ad_clicks set ref='different'",
+  "update inbox_ad_clicks set customer_id='other'",
+  "update inbox_ad_clicks set page_id='other'",
+  "update inbox_ad_clicks set clicked_at=clicked_at-interval '1 second'",
+  "update inbox_ad_clicks set clicked_at=clicked_at+interval '1 minute'",
+  "update recruitment.control set settings=settings||'{\"adIds\":[]}'::jsonb",
+  "insert into inbox_ad_clicks select channel,page_id,customer_id,'777',clicked_at from inbox_ad_clicks",
+  "update messenger_messages set raw=jsonb_set(raw,'{referral,extra}','true') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{referral,ref}','null') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,reply_to}','{}') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{timestamp}',to_jsonb((raw->>'timestamp')::bigint+1)) where mid='last'",
+  "update messenger_messages set attachments='[{}]' where mid='last'",
+  "update messenger_messages set is_echo=true where mid='capture'"
+])('rechecks the tagged referral, competing clicks and envelope · %#',async sql=>{
+  await tagged()
+  expect(await queue()).toHaveLength(1)
+  await pg.exec(sql)
+  expect(await send()).toBeNull()
+})
 
 it.each([[false,false],[true,true]])('accepts a native registered job referral with a capture notice · %#',async(company,nested)=>{
   await referred(company,nested)

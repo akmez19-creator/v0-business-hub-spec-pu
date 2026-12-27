@@ -296,3 +296,63 @@ it('does not continue a rate conversation after a change of pay',async()=>{
   await run()
   expect(mocks.send).not.toHaveBeenCalled()
 })
+
+const splitRate:Line[]=[start,open,[2047,'pay','How much we are paid per delivery ?'],
+  [2031,'vehicle',"Yes, I've my own car",undefined,'intro'],[2024,'latest','I live at Roches Brunes',undefined,'intro']]
+it('answers a pay question beside quoted ownership and home details without repeating intake',async()=>{
+  await exchange(splitRate)
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/Rs 75 per successful customer delivery.*valid driving licence.*part-time/))
+  expect(await sweep()).toEqual([])
+  expect(mocks.model).not.toHaveBeenCalled()
+})
+it.each(["update whatsapp_messages set raw=jsonb_set(raw,'{context,id}','\"other\"') where id='vehicle'",
+  "update whatsapp_messages set body='Do not reply' where id='pay'",
+  "update whatsapp_messages set status='failed' where id='intro'"])('rechecks each part of a split rate question · %#',async sql=>{
+  await exchange(splitRate)
+  expect(await sweep()).toHaveLength(1)
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+
+it.each(['I want one','No thanks','pa anvi','do not reply','my customer is waiting','don’t contact me'])(
+  'protects prior input even after a repeated question · %#',async text=>{
+    await exchange(now.map(row=>row[1]==='home'?[row[0],row[1],text]:row))
+    expect(await sweep()).toEqual([])
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+it('rechecks the original intake before a delayed answer',async()=>{
+  await exchange(now)
+  expect(await sweep()).toHaveLength(1)
+  await pg.exec("update whatsapp_messages set body='Stop' where id='home'")
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+it('recognises a reply to the preceding vehicle and town prompt on the same number',async()=>{
+  await exchange(now.map(row=>row[1]==='home'?[row[0],row[1],row[2],undefined,'intro']:row))
+  expect(await sweep()).toHaveLength(1)
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('days and times'))
+})
+it.each(['again','before','unrelated'])('rejects a quote to a later or unrelated question · %#',async target=>{
+  await exchange(now.map(row=>row[1]==='home'?[row[0],row[1],row[2],undefined,target]:row))
+  expect(await sweep()).toEqual([])
+})
+it('allows a recovered registered ad greeting and keeps the complete intake proof',async()=>{
+  await exchange(now)
+  await pg.exec("update whatsapp_messages set type='unsupported' where id='start'")
+  expect(await sweep()).toHaveLength(1)
+  await pg.exec("update whatsapp_messages set ad_id='222' where id='start'")
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+it('shows an admin why the original text cannot be reused without disclosing the conflicting text',async()=>{
+  await exchange(now)
+  await pg.exec("update whatsapp_messages set body='Stop' where id='home'")
+  const admin=await transaction(db=>readDesk(db,{id:'admin',name:'Admin',role:'admin'}),true)
+  expect(admin.applicants[0].verificationNote).toBe('The application and the latest channel history do not match.')
+  expect((await desk()).applicants[0].verificationNote).toBeUndefined()
+  expect(await sweep()).toEqual([])
+})

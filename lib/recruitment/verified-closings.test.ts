@@ -6,7 +6,7 @@ import { AUTOPILOT_BUSINESSES } from '../inbox-autopilot/contract'
 import { recentTurns } from './store'
 import { applicationReceipt } from './application'
 import type { Settings, Slot } from './contract'
-import { acceptedWindow, languages } from './invitations'
+import { acceptedWindow, invitation, languages } from './invitations'
 import { CHECKED, FOLLOWUP, RECHECK, WAITING } from './pending'
 import type { RecordRow, Turn } from './store'
 import { verifiedClosing } from './verified-closings'
@@ -280,4 +280,32 @@ it('respects an explicit decision to recontact after getting the certificate',()
   expect(check()).toBe(true)
   turns[0].body=text+' can I come first?'
   expect(check()).toBe(false)
+})
+
+it('needs a verified application and the exact private invitation to recognise a decision to respond later',()=>{
+  const offer='Thanks for completing the rider application.\n\n'+invitation(slot,settings.location,'en')
+  const [last,prior]=thread(offer,'Ok I will let you know')
+  const current:Turn={...last,reviewProof:'direct',privateProof:'text'}
+  const preference:Turn={...prior,body:'Full time better'}
+  const location:Turn={...prior,body:'I live in Rose Hill',inbound_id:'home',outbound_id:'pattern',
+    received:ago(75),claimed:ago(65),sent_at:ago(60),reply:'Thanks for the details. Are you looking for full-time or part-time work?'}
+  const check=(now:Turn=current,answer:Turn=preference,older:Turn=location,diary:Slot[]=[slot])=>
+    verifiedClosing(a,[now,answer,older],diary,settings)
+  const before=JSON.stringify({current,preference,location,a,slot})
+  expect(check()).toBe(true)
+  expect(acceptedWindow(current.body,offer,[slot],settings.location)).toBeNull()
+  expect(check(current,preference,location,[later])).toBe(false)
+  expect(check(current,preference,location,[slot,{...slot,id:'other'}])).toBe(false)
+  for(const body of ['OK','Yes','I will let you know?','OK I will let you know. What is the rate?','Stop'])
+    expect(check({...current,body})).toBe(false)
+  for(const patch of [{reviewProof:undefined},{privateProof:undefined},{recentExchange:false},{unsafeHistory:true},
+      {correctedAnswer:'Yes'},{hasUpload:true},{storedReason:WAITING}])
+    expect(check({...current,...patch})).toBe(false)
+  for(const patch of [{status:'unknown' as const},{claimed:null},{sent_at:null},{reply:offer+' More?'},
+      {body:'What is the pay?'},{body:'I want to buy a fan'},{restricted:true}])
+    expect(check(current,{...preference,...patch})).toBe(false)
+  for(const patch of [{body:'Can I come tomorrow?'},{body:'What is the rate'},{displayEvent:{kind:'edit' as const,text:'Yes'}},
+      {hasUpload:true},{status:null,claimed:null,sent_at:null,reply:null,outbound_id:null}])
+    expect(check(current,preference,{...location,...patch})).toBe(false)
+  expect(JSON.stringify({current,preference,location,a,slot})).toBe(before)
 })

@@ -1,4 +1,5 @@
 import type {Client} from 'pg'
+import {zoneForLocality} from '../ads-region-zones'
 import type {ApplicationEvent} from './application-events'
 import {readerPrompt} from './channel-reader'
 import {intakeFacts, isFormQuestion} from './intake'
@@ -16,6 +17,33 @@ export type UploadIntake={count:number,draft:string,originals:Original[]}
 const blank='Please keep personal documents for the interview.'
 const visit=/\b(?:interview|entretien|appointment|book|accept|attend|invite|reply yes|reschedule)\b/i
 const routine=/^(?:I have my own (?:car|van|vehicle|motorcycle)|I have a valid driving licen[cs]e|(?:full|part)[- ]time(?: work)?)[.!]?$/i
+
+// The caller has already checked the delivered staff questionnaire and
+// captionless upload. Require both earlier questions and the original
+// answers before omitting the vehicle and town questions.
+function vehicleThenDocument(turns:Turn[],events:Event[]) {
+  if (turns.length!==4 || events.length!==7) return false
+  const [ad,opening,town,repeat,answer,form,file]=events
+  const [,last,place,start]=turns
+  if (file.channel!=='whatsapp' || file.originalType!=='document' || !file.attachmentOnly ||
+      !last.team?.form || !form.nativeText || !ad.registered || ad.body!=='Hello! Can I get more info on this?' ||
+      opening.body!=='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?' ||
+      repeat.body!=='Thanks for the details. Do you have your own vehicle?' ||
+      !/^yes i have[.!]?$/i.test(answer.body?.trim()??'') ||
+      +form.created_at-+answer.created_at>=86400000 || +file.created_at-+ad.created_at>=7*86400000) return false
+  const locality=/^yes i have, i live in ([\p{L} .’'-]{2,55}?)[.!]?$/iu.exec(town.body?.trim()??'')?.[1]
+  if (!locality || !zoneForLocality(locality) || !intakeFacts([{role:'applicant',text:locality}]).home) return false
+  const incoming=(t:Turn,e:Event)=>!t.reason && !t.storedReason && e.direction==='in' && e.nativeText &&
+    e.originalType==='text' && e.reviewable && (e===ad || e.original && e.plainExchange && !e.registered) &&
+    t.inbound_id===e.id && t.body===e.body && +t.received===+e.created_at
+  const tracked=(t:Turn,e:Event,next:Event)=>!t.team && t.status==='sent' && t.reply===e.body &&
+    t.outbound_id===e.id && e.direction==='out' && e.delivered && e.nativeText && e.plainExchange &&
+    !!t.claimed && !!t.sent_at && t.received<t.claimed && t.claimed<=e.created_at &&
+    e.created_at<=t.sent_at && t.sent_at<next.created_at
+  return incoming(start,ad) && tracked(start,opening,town) && incoming(place,town) &&
+    tracked(place,repeat,answer) && incoming(last,answer) && !last.status && !last.claimed &&
+    !last.sent_at && !last.outbound_id && !last.reply
+}
 
 // An upload never supplies an answer or consent. Require the original job
 // opening, the delivered intake question and every intervening event. Only
@@ -64,7 +92,9 @@ export function uploadIntake(turns:Turn[],events:Event[]):UploadIntake|null {
     }
   }
   let draft:string
-  if (!text.length) {
+  if (!text.length && count===1 && vehicleThenDocument(turns,events)) {
+    draft='Please reply in text. Do you have a valid driving licence? Are you looking for full-time or part-time work? '+blank
+  } else if (!text.length) {
     // Without typed answers allow only the very first, verified exchange.
     if (turns.length!==count+1 || events.length!==count+2 || question.inbound_id!==source.id ||
         question.body!==source.body || +question.received!==+source.created_at || question.reason ||

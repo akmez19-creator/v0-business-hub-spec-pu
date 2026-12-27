@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Paperclip, Pencil, Send } from 'lucide-react'
 import { MAURITIUS_TZ } from '../../lib/business-date'
 import { interviewDocuments } from '@/lib/recruitment/invitations'
+import { maxWait, WAITING } from '@/lib/recruitment/pending'
 import { bookable, type Action, type Applicant, type Desk, type Slot, type Stage } from '@/lib/recruitment/contract'
 import { attentionGroup, attentionLabels, ContinueAI, needsAttention, replyGroup, reviewLabel, type AttentionFilter } from './continue-ai'
 import { LeadAttachment } from '../inbox/lead-attachment'
@@ -40,6 +41,67 @@ export const needsStaff = (a: Applicant) => replyGroup(a) === 'review'
 function replyLabel(a: Applicant) {
   const group = replyGroup(a)
   return group === 'queued' && (a.replyState === 'sending' || a.sendStatus === 'sending') ? 'Sending' : replies[group]
+}
+
+// Explain the visible evidence only. A recent event does not grant permission
+// to send, and a closed AI check may refer to the stage or automation period.
+const sourceNotes = {
+  activity: 'Check for activity outside Recruitment',
+  response: 'Check whether an outside reply addressed the request',
+  receipt: 'Check for a follow-up after the acknowledgement',
+  unverified: 'Outside reply or delivery unverified',
+  edit: 'Check the edited answer against the original',
+  removed: 'The sender removed a message',
+  reaction: 'A reaction alone cannot confirm a visit',
+  media: 'Check the original media',
+  file: 'Check the original attachment',
+  earlier: 'An earlier message still needs verification',
+  unavailable: 'Message content unavailable',
+  quoted: 'Check which message the applicant answered',
+  text: 'The next step is unclear',
+  mixed: 'Possible customer request. Check Lead Desk first',
+}
+
+function ReviewContext({ person: a, desk }: { person: Applicant, desk: Desk }) {
+  const group = replyGroup(a)
+  if (a.channel === 'manual' || (group !== 'review' && group !== 'queued')) return null
+  // lastAt may point to a team reply. Only incoming messages are relevant
+  // to the elapsed time shown here. Do not expose their contents in the list.
+  const incoming = a.messages.filter(m => m.direction === 'in')
+  const last = incoming.at(-1)
+  const age = last ? Date.now() - Date.parse(last.at) : NaN
+  const timing = !Number.isFinite(age) || age < 0 ? 'Incoming time unavailable'
+    : age >= 24 * 60 * 60_000 ? '24h reply window elapsed'
+    : age >= maxWait ? 'AI cutoff reached after 23h 50m · Under 24h'
+    : 'Incoming activity within 24h'
+  const booked = a.stage === 'scheduled' && a.slotId
+  const source = a.sourceCheck
+  const mixed = source === 'mixed' || incoming.some(m => m.text === '[Recruitment and customer enquiry]') ||
+    a.reason?.startsWith('Mixed enquiry.')
+  const stop = last && !last.eventKind && !last.attachmentRef &&
+    /^(?:not interested|stop|unsubscribe|opt out|please stop|(?:please )?(?:do not|don['’]t) contact me(?: again)?)[.!]*$/i.test(last.text.trim())
+  const event = last?.eventKind ?? (last?.attachmentRef ? 'file' : undefined)
+  const noContent = last && (!last.text.trim() || last.text === 'Message content unavailable' || last.text === '[Attachment]')
+  const note = a.sendStatus === 'unknown' ? 'Send unconfirmed. Check before retrying'
+    : a.sendStatus === 'failed' ? 'Send failed. Check the original chat'
+    : a.sendStatus === 'sending' || a.replyState === 'sending' ? 'Sending in progress. Avoid duplicate replies'
+    : a.aiReview === 'delivery' ? 'Verify delivery before retrying'
+    : stop ? 'Applicant opted out. Do not follow up'
+    : mixed ? sourceNotes.mixed
+    : a.owner || a.mine ? 'Staff takeover. AI on hold'
+    : group === 'queued' ? a.reason === WAITING ? 'Waiting for sending capacity' : 'Waiting for AI review'
+    : attentionGroup(a, desk.settings.mode) === 'eligible' ? 'Eligible for another AI check'
+    : event ? sourceNotes[event]
+    : source && source !== 'text' ? sourceNotes[source]
+    : noContent ? sourceNotes.unavailable
+    : a.aiReview === 'protected' ? 'Protected application history'
+    : a.aiReview === 'closed' ? booked ? 'Check the latest follow-up' : 'Outside the current AI review period'
+    : a.aiReview === 'paused' ? 'Automatic replies on hold'
+    : a.draft ? 'Draft awaiting review'
+    : source === 'text' ? sourceNotes.text : 'Check the original conversation'
+  return <small className="mt-1 font-normal">
+    {booked && 'Interview already booked · '}{note} · {timing}
+  </small>
 }
 
 export function RecruitmentOverview({ desk, filter, onFilter, save, attention, onAttention }: AttentionFilter & {
@@ -184,7 +246,9 @@ export function Applicants({ desk, followUp, save, open, filter = 'all', attenti
           <strong>{a.name}</strong>
           <small>{a.business} · {channel[a.channel]} · {when(a.lastAt)}{a.owner && ' · ' + a.owner}
             {!followUp && ' · ' + replyLabel(a)}</small>
-          <span className={s.preview}>{a.reason || a.messages.at(-1)?.text || a.details}</span>
+          {(a.reason || !needsStaff(a) && replyGroup(a) !== 'queued') &&
+            <span className={s.preview}>{a.reason || a.messages.at(-1)?.text || a.details}</span>}
+          <ReviewContext person={a} desk={desk} />
         </span>
         <span className={s.pill}>{stages[a.stage]}</span>
         {needsStaff(a) && <span className={attentionGroup(a, desk.settings.mode) === 'eligible' ? 'text-xs text-[var(--mint)]' : 'text-xs text-amber-200'}>{reviewLabel(a, desk.settings.mode)}</span>}
@@ -430,6 +494,8 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
             <h3>Recent recruitment messages</h3>
             <span className={s.pill}>{replyLabel(a)}</span>
           </div>
+          <ReviewContext person={a} desk={desk} />
+          {admin && a.replyState==='review' && a.verificationNote && <p className="mt-1 text-sm">{a.verificationNote}</p>}
           <RecentMessages key={[id, a.channel, a.lastAt, desk.revision, desk.role].join(':')} person={a} admin={admin} />
           {a.sendStatus && <small>{sentLabel[a.sendStatus]}</small>}
           {a.reason && <p className={needsStaff(a) ? s.warn : s.hint}>{a.reason}</p>}
