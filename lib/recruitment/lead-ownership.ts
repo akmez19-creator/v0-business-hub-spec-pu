@@ -14,6 +14,8 @@ import { channelHistory, isFollowUpTurn } from './channel-history'
 import type { Turn } from './store'
 import { verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
+import { protectedInput } from './protected-input'
+import { zoneForLocality } from '../ads-region-zones'
 
 type Channel = 'messenger' | 'whatsapp'
 type Summary = { lastFromCustomer?: boolean } & (
@@ -21,6 +23,7 @@ type Summary = { lastFromCustomer?: boolean } & (
   { phoneNumberId: string; waId: string; lastMessageAt: string | null; lastSnippet: string | null }
 )
 type Event = {
+  source?: string; reviewable?: boolean; review_target?: string; edit_text?: string; blocked?: boolean
   kind: string; application_event: boolean
   idx: number; app: string | null; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
   provider_confirmed: boolean; plain: boolean; fresh: boolean; original: boolean; registered_ad: boolean; other_ad: boolean
@@ -38,6 +41,23 @@ const scanWindow = `greatest(c.installed_at, now()-interval '2 minutes')`
 function ownershipQuery(channel: Channel) {
   const messages = channel === 'whatsapp' ? `
     select id, direction, body, created_at, ad_id, m.type as kind,
+      (raw->>'id'=id and raw->>'from'=wa_id and raw#>>'{_inbox,contentSource}'='webhook'
+        and coalesce(raw#>>'{_inbox,receiptOnly}','false')='false'
+        and coalesce(raw#>>'{_inbox,provisionalTimestamp}','false')='false'
+        and coalesce(raw->>'imported','false')='false' and to_jsonb(m)->>'media_id' is null
+        and not (raw ?| array['audio','image','video','document','contacts','location','sticker','interactive','button','forwarded'])
+        and (ad_id is not null or not (raw ? 'referral'))
+        and case when m.type='text' then raw->>'type'='text' and raw#>>'{text,body}'=body
+          and not (raw ?| array['reaction','edit','revoke','errors','unsupported'])
+          and (not (raw ? 'context') or raw#>>'{context,id}' is not null)
+        when m.type='unsupported' then raw->>'type'='text'
+        else m.type in ('reaction','edit','revoke') and raw->>'type'=m.type and raw->'context' is null
+          and ad_id is null and nullif(m.body,'') is null and raw->'text' is null end) as reviewable,
+      case m.type when 'reaction' then raw#>>'{reaction,message_id}'
+        when 'edit' then raw#>>'{edit,original_message_id}'
+        when 'revoke' then coalesce(raw#>>'{revoke,original_message_id}',raw#>>'{revoke,message_id}')
+        else raw#>>'{context,id}' end as review_target,
+      case when m.type='edit' and raw#>>'{edit,message,type}'='text' then raw#>>'{edit,message,text,body}' end as edit_text,
       (status in ('sent','delivered','read') and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
       m.type = 'text' as plain_close,
       (m.type = 'text' or (${verifiedAdTextSql})) as plain,
@@ -71,6 +91,10 @@ function ownershipQuery(channel: Channel) {
     order by created_at desc, mid desc`
   return `
     select p.idx, m.id, m.direction, m.body, m.created_at, m.kind, m.plain, m.original, m.provider_confirmed,
+      ${channel==='whatsapp' ? `m.ad_id as source, m.reviewable, m.review_target, m.edit_text,
+        (t.inbound_id is not null and (t.restricted or t.resolved or t.applicant_id is distinct from a.id
+          or t.received<>date_trunc('milliseconds',m.created_at)
+          or t.body<>coalesce(nullif(left(m.body,4000),''),'[Attachment]'))) as blocked,` : ''}
       (t.applicant_id=a.id and not t.restricted and not t.resolved and
         t.received=date_trunc('milliseconds',m.created_at) and
         t.body=coalesce(nullif(left(m.body,4000),''),'[Attachment]')) as application_event,
@@ -187,6 +211,77 @@ function applicationContext(row: Summary, events: Event[]) {
     if (!m.application_event || m.other_ad || m.plain) return false
   }
   return false
+}
+
+function clearJobFollowup(text:string) {
+  const s=text.toLowerCase().trim().replace(/[.!?]+$/,'').replace(/\s+/g,' ').trim()
+  return clearApplication(text) || isRecruitmentApplyPrompt(text) || isDirectRiderPayQuestion(text) ||
+    /^(?:full information on the delivery driver|(?:part|full)[ -]?time work[.,]? my driving licen[cs]e is valid)$/.test(s) ||
+    /^(?:yes[,.]? )?(?:i (?:do )?have (?:a )?(?:valid )?driving licen[cs]e|(?:can i (?:have|get) |please send (?:me )?)?(?:more )?(?:info(?:rmation)?|details) (?:on|about|for) (?:the )?(?:delivery (?:driver|rider)(?: job| position)?|rider application)|(?:i am )?replying to (?:the |your )?(?:delivery )?(?:rider|driver) application|when is the interview|how (?:can|do) i apply (?:as|for) (?:a )?(?:delivery )?(?:rider|driver))(?: please| pls| plz)?$/.test(s)
+}
+
+// A job ad is context for review, never permission to answer. An open-ended
+// keyword check here would also move customers asking about a product or COD.
+function reviewText(text: string) {
+  if (!text || text.length>240 || possiblePurchase(text) || isCancellationRequest(text) || isAfterSalesMessage(text)) return false
+  if (isDirectRiderPayQuestion(text)) return true
+  if (recruitmentGreetingLanguage(text) || clearJobFollowup(text) || courtesy(text)) return true
+  if (/^\?{1,3}$/.test(text.trim())) return true
+  if (protectedInput(text)) return false
+  const s=text.toLowerCase().trim().replace(/[.!?]+$/,'').replace(/\s+/g,' ').trim()
+  return /^(?:(?:yes[,. ]+)?(?:i )?(?:have |hv |got )?(?:my )?(?:own )?(?:transport|car|motorcycle|moto|vehicle|van|scooter)|car driver|no vehicle|yes (?:i )?(?:have )?(?:a )?(?:valid )?driving licen[cs]e(?: ok)?|(?:yes )?(?:part|full)[ -]?time(?: is better)?|is it a (?:part|full)[ -]?time job|from what time to what time is it|(?:and )?how many working days per week|from \d{1,2}h to \d{1,2}h monday to friday|i think it will be easier via a phone call)$/.test(s)
+    || /^(?:yes|no|ok|hello|hi|interested|details?(?: please| pls| plz)?|full[ -]?time|part[ -]?time|weekends?|i have a (?:car|van|bike|motorcycle|driving licen[cs]e))$/.test(s)
+    || /^(?:what(?: is| are) (?:the |your )?(?:pay|salary|wages|working hours|shifts|job requirements)|how much (?:do you pay|(?:do i get |am i )?paid per delivery|per delivery)|(?:is it )?full[ -]?time or part[ -]?time|do you have (?:a )?company vehicle|how (?:do|can) i apply|when is the interview|salary|pay|working hours)(?: please| pls| plz)?$/.test(s)
+    || (!/^(fuel|modern)$/i.test(s) && !!zoneForLocality(s.replace(/^i live (?:in|at) /,'')))
+}
+
+// Separate from ownership. Verify every bubble back to the original ad in
+// this number/contact pair. Unknown files and unlinked quotes stay in Leads.
+function jobAdReview(row:Summary, events:Event[]) {
+  const last=events[0]
+  if (!('waId' in row) || !row.lastFromCustomer || !row.lastMessageAt || last?.direction!=='in' ||
+      +last.created_at!==Date.parse(row.lastMessageAt) ||
+      row.lastSnippet!==(last.body?.slice(0,200).replace(/[\ud800-\udbff]$/, '\ufffd') || '['+last.kind+']')) return false
+  const start=events.findIndex(e=>e.source)
+  const ad=events[start]
+  if (!ad?.registered_ad || !ad.original || !ad.plain || ad.direction!=='in' ||
+      +last.created_at-+ad.created_at>86400000 || events[start+1]?.direction==='in' ||
+      (start===events.length-1 && events.length===depth)) return false
+  // Older typed answers may include several details in one message.
+  // Only accept those already recorded by Recruitment and followed by
+  // its exact sent reply. This never substitutes for a check on a new turn.
+  const settled=(e:Event,next?:Event)=>{
+    if (!e.application_event || !e.body || !e.plain || !e.outbound_id || !e.sent_reply ||
+        next?.direction!=='out' || next.id!==e.outbound_id || next.body!==e.sent_reply || !next.provider_confirmed ||
+        possiblePurchase(e.body) || isCancellationRequest(e.body) || isAfterSalesMessage(e.body) ||
+        classifyRecruitment({text:e.body,recentJob:true})!=='job' || protectedInput(e.body)) return false
+    const text=e.body.toLowerCase()
+    return /\b(?:driv(?:er|ing)|licen[cs]e|full[ -]?time|part[ -]?time|job|hiring|interview|moto|own car|motorcycle|vehicle|work(?:ing)? hours|livreur|emploi)\b/.test(text) &&
+      !/\b(?:money|paid|payment|rs|price|warranty|delivery date|package|tracking|article|discount|shipment|return|exchange|sale|faulty|broken|deliver my|livraison)\b/.test(text)
+  }
+  const verified=new Map<string,Event>()
+  for (let i=start;i>=0;i--) {
+    const e=events[i]
+    if (!e.id || verified.has(e.id) || e.blocked || e.other_ad ||
+        (i<start && e.created_at<=events[i+1].created_at)) return false
+    if (e.direction==='out') {
+      const prior=events[i+1]
+      if (!e.provider_confirmed || !e.plain || !e.body || !prior?.application_event ||
+          !(prior.outbound_id===e.id && prior.sent_reply===e.body || isStaffForm(e.body))) return false
+    } else {
+      if (!e.reviewable) return false
+      const target=e.review_target && verified.get(e.review_target)
+      if (e.kind==='edit' || e.kind==='revoke') {
+        if (!target || target.direction!=='in' || !target.plain ||
+            (e.kind==='edit' && !reviewText(e.edit_text??''))) return false
+      } else {
+        if ((e.review_target!=null || e.kind==='reaction') && (!target || target.direction!=='out')) return false
+        if (e.kind!=='reaction' && (!e.plain || (!reviewText(e.body??'') && !(i>0 && settled(e,events[i-1]))))) return false
+      }
+    }
+    verified.set(e.id,e)
+  }
+  return true
 }
 
 function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth, verifiedPay?: Set<string>) {
@@ -316,7 +411,7 @@ async function answeredFollowUps(db: Pick<Client, 'query'>, channel: Channel, ro
  * conversations, or assume a previous application owns the next message. */
 export async function withRecruitmentOwnership<T extends Summary>(
   channel: Channel, rows: T[], reader?: Pick<Client, 'query'>,
-): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean; recruitmentClosingAck?: boolean; recruitmentCustomerReview?: boolean; recruitmentContext?: boolean })[]> {
+): Promise<(T & { recruitment?: boolean; recruitmentAnswered?: boolean; recruitmentClosingAck?: boolean; recruitmentCustomerReview?: boolean; recruitmentContext?: boolean; jobAdReview?: true; jobAdFollowup?: true })[]> {
   const targets = rows.flatMap((row, idx) => {
     const whatsapp = 'waId' in row
     if (whatsapp !== (channel === 'whatsapp')) return []
@@ -355,8 +450,15 @@ export async function withRecruitmentOwnership<T extends Summary>(
     return rows.map((row, idx) => {
       const history = byRow.get(idx)
       if (extra.has(idx)) return { ...row, recruitment: true, recruitmentAnswered: true }
-      if (history && applicationContext(row, history)) return { ...row, recruitmentContext: true }
-      if (!history || !matchesSnapshot(row, history) || !verifiedExchange(history, channel === 'whatsapp',depth,pay)) return row
+      if (!history) return row
+      const context=applicationContext(row,history)
+      if (context || !matchesSnapshot(row, history) || !verifiedExchange(history, channel === 'whatsapp',depth,pay)) {
+        const visible=context ? {...row,recruitmentContext:true} : row
+        if (channel!=='whatsapp' || !jobAdReview(row,history)) return visible
+        const last=history[0]
+        return last.application_event && last.kind==='text' && last.original && clearJobFollowup(last.body??'')
+          ? {...visible,jobAdFollowup:true as const} : {...visible,jobAdReview:true as const}
+      }
       if (customerReview(history)) return { ...row, recruitment: true, recruitmentCustomerReview: true }
       // The exchange is answered even when its final message is a verified
       // acknowledgement. Keep the actual sender and direction intact.

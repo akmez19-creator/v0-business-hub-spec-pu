@@ -746,3 +746,124 @@ it('accepts empty Messenger attachment lists but never a conflicting referral, r
     expect(leadWaiting24h(await read())).toBe(true)
   }
 })
+
+async function adReviewFixture() {
+  const text='Apply now'
+  await pg.exec(`update recruitment.control set settings='{"adIds":["111"]}'`)
+  await wa(1,text)
+  await pg.query("update whatsapp_messages set status=null,ad_id='111',raw=$1 where id='1'", [
+    {id:'1',from:person,type:'text',text:{body:text},referral:{source_type:'ad',source_id:'111'},_inbox:{contentSource:'webhook'}}])
+}
+
+async function reviewMessage(body:string,kind='text',extra:Record<string,unknown>={},n=3) {
+  await wa(n,body,'in',kind)
+  await pg.query('update whatsapp_messages set status=null, raw=$1 where id=$2', [
+    {type:kind,id:String(n),from:person,...(kind==='text'?{text:{body}}:{}),_inbox:{contentSource:'webhook'},...extra},String(n)])
+  return whatsapp(body || '['+kind+']',n)
+}
+
+it.each(['Yes','How much do you pay?','What are the shifts?','Do you have a company vehicle?','Can I get more info on this?'])(
+  'adds only a review hint to a verified ad exchange, without claiming it · %s',async text=>{
+    await adReviewFixture()
+    const row=await reviewMessage(text)
+    expect(await result(row)).toEqual({...row,jobAdReview:true})
+    for(const stale of [{...row,lastSnippet:'Other'},{...row,lastMessageAt:when(1)},{...row,lastFromCustomer:false},
+      {...row,phoneNumberId:B.destockage.phoneNumberId},{...row,waId:'23051111999'}])
+      expect(await result(stale)).toEqual(stale)
+  })
+it.each(['I have a valid driving licence','Can I get more info about the delivery driver job?','Replying to your rider application'])(
+  'distinguishes an exact confirmed employment follow-up from an unclaimed message · %s',async text=>{
+    await adReviewFixture()
+    const row=await reviewMessage(text)
+    expect(await result(row)).toEqual({...row,jobAdReview:true})
+    await claim(3,text)
+    expect(await result(row)).toEqual({...row,jobAdFollowup:true})
+    await claim(1,'Apply now')
+    expect(await result(row)).toEqual({...row,recruitment:true})
+  })
+it('requires a registered webhook for an older unclaimed opening',async()=>{
+  await adReviewFixture()
+  const row=whatsapp('Apply now')
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  await pg.exec("update recruitment.control set settings='{}'")
+  expect(await result(row)).toEqual(row)
+})
+it.each(['Stop','not interested','I want one','Can I buy this?','When is my delivery?','Where is my order?',
+  'I need a refund','It is broken','Can I apply as a rider and return this?', 'I have a driving licence and need a wallet',
+  'Price?', 'How much?', 'I want to cancel','My customer is waiting','Do not reply'])(
+  'keeps a sales, opt-out or uncertain message in customer review even before another short line · %s',async text=>{
+    await adReviewFixture()
+    const first=await reviewMessage(text,'text',{},2)
+    expect(await result(first)).toEqual(first)
+    const row=await reviewMessage('Okay')
+    expect(await result(row)).toEqual(row)
+  })
+it.each([
+  "update whatsapp_messages set ad_id='product' where id='1'",
+  "update whatsapp_messages set ad_id='product' where id='3'",
+  "update whatsapp_messages set ad_id=null where id='1'",
+  "update whatsapp_messages set wa_id='other' where id='1'",
+  "update whatsapp_messages set phone_number_id='other' where id='1'",
+  "update whatsapp_messages set created_at=created_at-interval '24 hours' where id='1'",
+  "update whatsapp_messages set raw=raw||'{\"imported\":true}' where id='3'",
+  "update whatsapp_messages set raw=raw||'{\"from\":\"other\"}' where id='3'",
+  "update whatsapp_messages set raw=raw||'{\"image\":{}}' where id='3'",
+  "update whatsapp_messages set raw=raw||'{\"text\":{\"body\":\"Stop\"}}' where id='3'",
+])('drops the display hint on absent evidence or competing sources · %#',async sql=>{
+  await adReviewFixture()
+  const row=await reviewMessage('Yes')
+  await pg.exec(sql)
+  expect(await result(row)).toEqual(row)
+})
+it('rejects restricted applications and preceding sales',async()=>{
+  await adReviewFixture()
+  const row=await reviewMessage('Yes')
+  await wa(0,'Price?')
+  expect(await result(row)).toEqual(row)
+  await pg.exec("delete from whatsapp_messages where id='0'")
+  await claim(1,'[Recruitment and customer enquiry]',true)
+  expect(await result(row)).toEqual(row)
+})
+it.each(['reaction','edit','revoke','quote'])('checks the exact linked %s while preserving existing context', async kind=>{
+  await adReviewFixture()
+  await claim(1,'Apply now')
+  await wa(2,question,'out')
+  await pg.query("update recruitment.turns set status='sent', outbound_id='2',reply=$1",[question])
+  const row=kind==='quote'?await reviewMessage('Yes','text',{context:{id:'2'}}):
+    await reviewMessage('',kind,kind==='reaction'?{reaction:{message_id:'2',emoji:'👍'}}:
+      kind==='edit'?{edit:{original_message_id:'1',message:{type:'text',text:{body:'Full time'}}}}:
+        {revoke:{original_message_id:'1'}})
+  if(kind!=='quote') await claim(3,'[Attachment]')
+  const visible=kind==='quote'?row:{...row,recruitmentContext:true}
+  expect(await result(row)).toEqual({...visible,jobAdReview:true})
+  if(kind==='edit'){
+    await pg.exec(`update whatsapp_messages set raw=jsonb_set(raw,'{edit,message,text,body}','"My order"') where id='3'`)
+    expect(await result(row)).toEqual(visible)
+  }
+  await pg.exec("update whatsapp_messages set raw='{}' where id='3'")
+  expect(await result(row)).toEqual(visible)
+})
+it.each(['Yes, I have my own motorcycle and a valid driving licence','I can work full time on weekdays'])(
+  'recognises earlier typed details only after the matching reply has been verified · %s',async text=>{
+    await adReviewFixture()
+    await claim(1,'Apply now')
+    await reviewMessage(text,'text',{},2)
+    await claim(2,text)
+    await wa(3,question,'out')
+    await pg.query("update recruitment.turns set status='sent', outbound_id='3',reply=$1 where inbound_id='2'",[question])
+    const row=await reviewMessage('How much do you pay?','text',{},4)
+    expect(await result(row)).toEqual({...row,jobAdReview:true})
+    await pg.query("update whatsapp_messages set body='Other reply' where id='3'")
+    expect(await result(row)).toEqual(row)
+  })
+it.each(['My order is late. I have a driving licence','I would like to apply for the job and buy a wallet','Refund for my car please','Do not contact me about this job'])(
+  'keeps earlier customer issues and protected exchanges visible · %s',async text=>{
+    await adReviewFixture()
+    await claim(1,'Apply now')
+    await reviewMessage(text,'text',{},2)
+    await claim(2,text)
+    await wa(3,question,'out')
+    await pg.query("update recruitment.turns set status='sent', outbound_id='3',reply=$1 where inbound_id='2'",[question])
+    const row=await reviewMessage('How much do you pay?','text',{},4)
+    expect(await result(row)).toEqual(row)
+  })

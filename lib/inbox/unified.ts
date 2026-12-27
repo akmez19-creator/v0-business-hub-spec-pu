@@ -28,6 +28,9 @@ export type UnifiedThread = {
   recruitmentCustomerReview?: boolean
   /** Sort uncertain application events after customers. Never hide them or infer ownership. */
   recruitmentContext?: boolean
+  /** Display only. Never authorise a reply or identify an applicant from these hints. */
+  jobAdReview?: boolean
+  jobAdFollowup?: boolean
   /** Public job questions have their own queue and manual reply path. */
   jobAdComment?: boolean
   jobCommentAnswered?: boolean
@@ -202,6 +205,8 @@ export function effectiveDone(doneAt: string | null | undefined, updatedAt: stri
 }
 
 export type WhatsAppRow = AttributedRow & {
+  jobAdReview?: boolean
+  jobAdFollowup?: boolean
   waId: string
   recruitment?: boolean
   recruitmentAnswered?: boolean
@@ -280,6 +285,9 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
     ...(c.recruitment === true ? { recruitment: true, recruitmentAnswered: c.recruitmentAnswered === true } : {}),
     ...(c.recruitment && c.recruitmentCustomerReview ? { recruitmentCustomerReview: true } : {}),
     ...(c.recruitmentContext && !c.recruitment ? { recruitmentContext: true } : {}),
+    ...(!c.recruitment && !c.recruitmentCustomerReview && !c.productId && !c.orderOnFileAt && lastFromCustomer
+      ? c.jobAdFollowup === true && !c.jobAdReview ? { jobAdFollowup: true }
+        : c.jobAdReview === true && !c.jobAdFollowup ? { jobAdReview: true } : {} : {}),
     nativeId: c.waId,
     name: c.profileName?.trim() || c.waId,
     snippet: c.lastSnippet ?? '',

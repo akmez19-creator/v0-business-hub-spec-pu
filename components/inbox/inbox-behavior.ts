@@ -2,7 +2,7 @@ import { isClientThread, isJobComment, isLeadVisible, type UnifiedThread } from 
 import type { LeadMessage } from '@/lib/inbox/lead-actions'
 import { CALL_AFTER_MS, CALL_WINDOW_MS, callStillOpen } from '@/lib/inbox/call-list'
 
-export type QueueView = 'all' | 'needs-reply-24h' | 'client-silent-24h' | 'needs-action' | 'client-silent' | 'closed' | 'unread' | 'starred' | 'to-call' | 'recruitment' | 'job-comments'
+export type QueueView = 'all' | 'needs-reply-24h' | 'client-silent-24h' | 'needs-action' | 'client-silent' | 'closed' | 'unread' | 'starred' | 'to-call' | 'recruitment' | 'job-comments' | 'job-review'
 
 /**
  * A WhatsApp lead who went quiet 24 h+ ago after our last message: Meta no
@@ -23,14 +23,15 @@ export function needsCall(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' |
   return age >= CALL_AFTER_MS && age <= CALL_WINDOW_MS && callStillOpen(row.call, now)
 }
 
-type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment' | 'recruitmentAnswered' | 'recruitmentCustomerReview' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'> & Partial<Pick<UnifiedThread, 'channel'>>
+type Outcome = Pick<UnifiedThread, 'done' | 'closingAck' | 'mark' | 'recruitment' | 'recruitmentAnswered' | 'recruitmentCustomerReview' | 'jobAdReview' | 'jobAdFollowup' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'> & Partial<Pick<UnifiedThread, 'channel'>>
 
 /** A direct link may open one matching conversation without inserting it into
  * customer lists or granting the same exception to the next selection. */
 export function visibleSelection(thread: UnifiedThread | null, directKey: string | null, deliveryThreads?: readonly UnifiedThread[], view?: QueueView) {
   if (!thread || thread.key === directKey || deliveryThreads?.some(row => row.key === thread.key)) return thread
   if (view === 'recruitment') return privateRecruitmentWaiting(thread) ? thread : null
-  if (view === 'needs-reply-24h' && !isClientThread(thread) && !manualCustomerReview(thread)) return null
+  if (view === 'job-review') return jobReviewWaiting(thread) ? thread : null
+  if (view === 'needs-reply-24h' && (jobAdList(thread) || (!isClientThread(thread) && !manualCustomerReview(thread)))) return null
   return (view === 'job-comments' ? isJobComment(thread) : isLeadVisible(thread)) ? thread : null
 }
 
@@ -69,13 +70,27 @@ export function leadWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'
   return isLeadVisible(row) && !row.mark && !(row.recruitment && row.closingAck)
 }
 
+// Lead Desk display only. Do not use an ad label, a previous contact or
+// a generic context hint as authority for rerouting or sending a message.
+export function jobAdList(row: Outcome) {
+  if (row.channel !== 'whatsapp' || row.recruitment || row.recruitmentCustomerReview) return null
+  if (row.jobAdReview === true && !row.jobAdFollowup) return 'job-review'
+  if (row.jobAdFollowup === true && !row.jobAdReview) return 'recruitment'
+  return null
+}
+
+export function jobReviewWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
+  return jobAdList(row) === 'job-review' && leadWaiting(row)
+}
+
 // Only a verified, exclusively private application belongs in Recruitment.
 export function privateRecruitmentWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
+  if (jobAdList(row) === 'recruitment') return leadWaiting(row)
   return (row.channel === 'messenger' || row.channel === 'whatsapp') && row.recruitment === true && !manualCustomerReview(row) && leadWaiting(row)
 }
 
 export function leadWaiting24h(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' | 'updatedAt'> & Outcome, now = Date.now()): boolean {
-  return (isClientThread(row) || manualCustomerReview(row)) && leadWaiting(row) && within(row, NEEDS_REPLY_WINDOW_MS, now)
+  return !jobAdList(row) && (isClientThread(row) || manualCustomerReview(row)) && leadWaiting(row) && within(row, NEEDS_REPLY_WINDOW_MS, now)
 }
 
 /**
@@ -173,6 +188,7 @@ export function newestConversations<T extends Pick<UnifiedThread, 'key' | 'updat
   const keep = (row: T) => {
     if (view === 'job-comments') return isJobComment(row)
     if (view === 'recruitment') return privateRecruitmentWaiting(row)
+    if (view === 'job-review') return jobReviewWaiting(row)
     if (!isLeadVisible(row)) return false
     if (view === 'all') return true
     // Unread follows the same 24h window as needs-reply. History recovery back-fills months of

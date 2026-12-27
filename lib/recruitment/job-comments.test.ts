@@ -102,3 +102,29 @@ it('requires registration for button text and keeps customer replies on a recrui
     {...post,replies:[{id:'r',message:'I want two',createdTime:post.createdTime,fromPage:false,from:null}]}]
   expect(await withJobComments(rows)).toEqual(rows)
 })
+
+const shortJobReplies=[
+  'Hi there..please inbox your conditions', 'Interested i have my motorcycle', 'Interested. Details plz',
+  'Interesting i have my own car', "I'm interested. I have my own car. Thks", 'bonjou r jai ma noto',
+]
+it.each(shortJobReplies)('uses a registered hiring source for a short public reply · %#',async message=>{
+  const post={...row,message,adName:'Delivery Rider'}
+  const ad={...post,postId:'999',adId:'202'}
+  const result=await withJobComments([post,ad,{...post,postId:'101'}])
+  for (const item of result) expect(item).toMatchObject({jobAdComment:true})
+  expect(result.every(item=>!item.jobCommentAnswered)).toBe(true)
+  const unknown=[{...post,postId:'1001'},{...ad,adId:'2020'},{...post,postId:'999_101'},
+    {...ad,productId:'fan'},{...post,fromPage:true},{...post,pageId:'wrong'}]
+  expect(await withJobComments(unknown)).toEqual(unknown)
+  expect(query).toHaveBeenCalledTimes(2)
+  for (const call of [1,2]) expect(query).toHaveBeenNthCalledWith(call,expect.stringMatching(/^select /))
+})
+it.each(['Are you hiring or selling??','Bnjr.. 4 driver private Car. Livraison antier LILE MAURICE.. Can …',
+  'Interested. Details plz for the glue','Interesting','Hi there..please inbox your conditions for delivery',
+  'I’m interested. I have my own car. My order is late','bonjou r jai ma noto a vendre','Interested i have my motorcycle but need a helmet',
+  'Interesting i have my own car 🚫', 'Not interested. Details plz'])(
+  'leaves uncertain or mixed public messages with customers, including as follow-ups · %#',async message=>{
+    const reply={id:'reply',createdTime:'2026-12-26T10:32:00Z',from:null,fromPage:false,message}
+    const rows=[{...row,message},{...row,message:shortJobReplies[1],replies:[reply]}]
+    expect(await withJobComments(rows)).toEqual(rows)
+  })
