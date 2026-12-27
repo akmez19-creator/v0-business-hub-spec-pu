@@ -12,6 +12,18 @@ const ask=(text:string,extra:Partial<Parameters<typeof jobQuestion>[0]>={})=>job
 const offered='Your application is in.\n\n'+invitation(window,settings.location,'en')
 
 describe('Recruitment answers and the next step',()=>{
+  it.each([
+    ['Can I attend without my Certificate of Character?', 'apply for your Certificate of Character (morality) afterwards'],
+    ['Je n’ai pas de certificat de moralité', 'demander votre certificat de moralité ensuite'],
+    ['Mo pena sertifika moralite', 'gagn ou sertifika moralite apre'],
+  ])('explains when a certificate can be obtained in the applicant’s language · %#',(text,advice)=>{
+    const draft=ask(text)!
+    expect(draft).toContain(advice)
+    expect(draft).toMatch(/photocopy|photocopie|fotokopi/)
+    expect(draft).toContain('BRN')
+    expect(draft).not.toContain('Reply YES')
+    expect(ask(text+' I want a refund')).toBeNull()
+  })
   it('uses the configured rate and continues with the one missing answer',()=>{
     expect(ask('What is the rate per parcel?')).toMatch(/Rs 83 per successful customer delivery.*\n\nDo you have a valid driving licence/)
     expect(ask('What is the salary?',{facts:{...facts,vehicle:'none'}})).not.toContain('Rs')

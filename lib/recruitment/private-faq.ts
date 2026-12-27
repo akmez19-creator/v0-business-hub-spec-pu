@@ -1,6 +1,6 @@
 import { todayInMauritius } from '../business-date'
 import type { Settings, Slot } from './contract'
-import { windowText } from './invitations'
+import { certificateGuidance, windowText } from './invitations'
 import { payAnswer } from './questions'
 import { isWorkRegionAcknowledgement } from './work-regions'
 
@@ -65,11 +65,11 @@ export function privateFaq(text:string,previous:string,settings:Settings,diary:S
     return 'I can’t confirm whether this number accepts calls. You can ask your questions about the rider role right here.'
   }
   if (/^(?:can (?:it|this|the job) be part ?time|is part ?time (?:work )?(?:possible|available))$/.test(s)) {
-    return 'You can indicate a preference for part-time work. I don’t have confirmed shifts or hours. Which days and hours would suit you?'
+    return 'You can indicate a preference for part-time work, including weekends. I don’t have confirmed shifts to promise. Which days suit you, and would you prefer 8 am to noon or the afternoon?'
   }
   if (!interviewPrompt.test(previous)) return null
   if (/^(?:i (?:dnt|dont|don t|do not) (?:hv|have) (?:my |the |a )?(?:morality|certificate of character)(?: yet)?|(?:can|may) i (?:come|attend) without (?:my |a )?(?:morality|certificate of character))$/.test(s)) {
-    return 'The interview invitation asks you to bring your Certificate of Character (morality). I can’t confirm an exception if it isn’t ready. Please don’t send documents in this chat.'
+    return certificateGuidance.en+' Please don’t send documents in this chat.'
   }
   if (options.test(s) || earlier.test(s) || afterWork.test(s) ||
       (afternoon.test(s) && /\bwhat day and time would be better for you\?/i.test(previous))) return calendarInfo(settings,diary)

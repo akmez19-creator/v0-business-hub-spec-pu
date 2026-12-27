@@ -6,7 +6,7 @@ import { intakeQuestions } from './questions'
 import { applicationReceipt } from './application'
 import { zoneForLocality } from '../ads-region-zones'
 import { todayInMauritius } from '../business-date'
-import { invitation, offeredInterview } from './invitations'
+import { certificateGuidance, invitation, offeredInterview } from './invitations'
 import { listFacts } from './follow-up-replies'
 import { roleQuestion } from './role-questions'
 import { visitAfterClarification, visitQuestion } from './visit-questions'
@@ -59,7 +59,7 @@ export function continuationQuestion({turns,previous,pending,facts,settings,diar
   }
   if (offeredInterview(previous.reply,diary,settings.location) &&
       /^certificate of character need to apply[!.]?$/i.test(text.trim())) {
-    return {draft:'Please bring your Certificate of Character (morality) to the interview. If you’re still applying for it, I can’t confirm an exception. Please don’t send documents here.'}
+    return {draft:certificateGuidance.en+' Please don’t send documents here.'}
   }
   if (turns[0].acknowledged || turns.some(x=>x.reply && /\b(?:interview|entretien|appointment|booked)\b/i.test(x.reply))) return null
   const slot=diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)

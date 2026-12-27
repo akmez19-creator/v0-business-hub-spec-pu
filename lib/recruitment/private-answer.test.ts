@@ -4,7 +4,7 @@ import type { Settings, Slot } from './contract'
 import { acceptedWindow, offeredInterview } from './invitations'
 import { formLicencePrompt, licenceAndWork, licencePrompt } from './licence-answer'
 import { attachmentHold, CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP_HELD, maxWait, PRIVATE_HELD, PRIVATE_REVIEW } from './pending'
-import { privateAnswer } from './private-answer'
+import { isLaterInterviewRequest, isTentativeVisit, privateAnswer } from './private-answer'
 import type { Control, RecordRow, Turn } from './store'
 import { isWorkRegionAcknowledgement, withWorkRegionPrompt } from './work-regions'
 
@@ -309,4 +309,159 @@ it('answers both-work-pattern questions without choosing a preference or assumin
   for(const suffix of ['My order','I want two','Yes','Stop','Book me']) {
     expect(answer(exchange(prior,'Hours for full time and part time please',suffix))).toBeUndefined()
   }
+})
+
+const retryOffer='Thanks for explaining. I can’t arrange a phone interview here. Here’s another date if it suits you.\n\n'+offer.split('\n\n')[1]
+const tentative='Will try my best. 👍🏻'
+const details='Already forward these details'
+it('answers an alternative date request only for an exact open offer and an available later day',()=>{
+  const h=exchange(offer,'Can i get another date?')
+  const draft=answer(h)!
+  expect(offeredInterview(draft,diary,settings.location)?.slot.id).toBe(later.id)
+  expect(draft).not.toMatch(/interview is confirmed/)
+  expect(answer(h,applicant,[{...slot,paused:true},later])).toBeUndefined()
+  for (const next of [{...later,paused:true},{...later,autoInvite:false},
+    {...later,start:'2099-12-28T11:00:00Z',end:'2099-12-28T12:00:00Z'}]) {
+    expect(answer(h,applicant,[slot,next])).toContain('only interview date')
+    expect(answer(h,applicant,[slot,next])).not.toContain('Reply YES')
+  }
+  expect(answer(exchange(offer.replace('Example office','Elsewhere'),'Can i get another date?'))).toBeUndefined()
+})
+it('does not turn a tentative answer into attendance or restart intake',()=>{
+  const h=exchange(retryOffer,tentative)
+  const draft=answer(h)!
+  expect(acceptedWindow(tentative,retryOffer,diary,settings.location)).toBeNull()
+  expect(draft).toContain('No visit has been booked')
+  expect(acceptedWindow('YES',draft,diary,settings.location)?.slot.id).toBe(slot.id)
+  expect(draft).not.toMatch(/vehicle|village|interview is confirmed/)
+  expect(answer(h,applicant,[{...slot,paused:true},later])).toBeUndefined()
+  expect(answer(exchange(home,tentative))).toBeUndefined()
+  for(const suffix of ['?',' No',' I want two',' 🛑',' YES']) expect(answer(exchange(retryOffer,tentative+suffix))).toBeUndefined()
+})
+it('apologises for a repeated form without inventing facts or relying on unverified older history',()=>{
+  const h=exchange(home,details)
+  expect(answer(h)).toBeUndefined()
+  h[1].body=tentative
+  h.push(sent(840,'I work during the interview',retryOffer))
+  const apology=answer(h)!
+  expect(apology).toContain('Sorry for asking again')
+  expect(apology).not.toMatch(/Reply YES|vehicle|village|received|confirmed/)
+  h[0].reviewProof='direct'
+  const draft=answer(h)!
+  expect(draft).toContain('Sorry for asking again')
+  expect(offeredInterview(draft,diary,settings.location)?.slot.id).toBe(slot.id)
+  expect(answer(h,applicant,[{...slot,paused:true},later])).toBe(apology)
+  h[1].reply=own
+  expect(answer(h)).toBeUndefined()
+})
+it.each([[home,details],[retryOffer,tentative],[offer,'Can i get another date?']])('keeps private follow-up safeguards and duplicate checks · %#',(question,body)=>{
+  const h=exchange(question,body)
+  if (question===home) h[1].body=tentative
+  const draft=answer(h)!
+  expect(draft).toBeTruthy()
+  expect(answer(h,booked)).toBeUndefined()
+  expect(answer(h,applicant,diary,{...control,settings:{...settings,faq:false}})).toBeUndefined()
+  expect(answer([{...h[0],privateProof:undefined},h[1]])).toBeUndefined()
+  expect(answer([h[0],{...h[1],status:'unknown'}])).toBeUndefined()
+  expect(answer([h[0],turn('Yes',200),h[1]])).toBeUndefined()
+  h[0].reason=h[0].storedReason=PRIVATE_REVIEW
+  expect(privateAnswer(applicant,h,control,diary,true)?.draft).toBe(draft)
+  h.push(sent(860,'A previous message',draft))
+  expect(privateAnswer(applicant,h,control,diary,true)).toBeNull()
+})
+
+it('recognises a tentative response to our invitation without reopening a paused slot',()=>{
+  const paused=[{...slot,paused:true}]
+  expect(isTentativeVisit(tentative,retryOffer,paused,settings.location)).toBe(true)
+  expect(isTentativeVisit(tentative,home,diary,settings.location)).toBe(false)
+  expect(isTentativeVisit('Yes',offer,diary,settings.location)).toBe(false)
+  expect(isTentativeVisit(tentative,offer,diary,'Other office')).toBe(false)
+  expect(answer(exchange(retryOffer,tentative),applicant,paused)).toBeUndefined()
+})
+it('checks both lines of a request for a later visit against the open calendar',()=>{
+  const lines=['A bit later please','As I am not available in the time frame provided']
+  const h=exchange(offer,...lines)
+  expect(offeredInterview(answer(h)!,diary,settings.location)?.slot.id).toBe(later.id)
+  expect(answer(h,applicant,[slot])).toBeUndefined()
+  expect(answer(h,applicant,[later])).toBeUndefined()
+  expect(answer(exchange(offer,...lines,'Yes'))).toBeUndefined()
+  expect(answer(exchange(home,...lines))).toBeUndefined()
+})
+const afternoon={...slot,id:'pm',start:'2099-12-28T10:00:00Z',end:'2099-12-28T12:00:00Z'}
+const bothTimes=[later,afternoon,slot]
+it.each([
+  ['A bit later please','As I am not available in the time frame provided'],
+  ['A bit later please'],['Can I come later?'],['Could I attend in the afternoon?'],
+  ['Do you have an afternoon slot?'],['Afternoon please'],['Is there a later time?'],
+])('offers the same-day 14:00–16:00 window before a later date, without booking · %#',(...bodies)=>{
+  expect(isLaterInterviewRequest(bodies,offer,bothTimes,settings.location)).toBe(true)
+  expect(acceptedWindow(bodies.join('\n'),offer,bothTimes,settings.location)).toBeNull()
+  const draft=answer(exchange(offer,...bodies),applicant,bothTimes)!
+  expect(draft).toMatch(/No visit has been booked.*\n\n.*14:00–16:00/)
+  expect(offeredInterview(draft,bothTimes,settings.location)?.slot.id).toBe(afternoon.id)
+  expect(acceptedWindow('YES',draft,bothTimes,settings.location)?.slot.id).toBe(afternoon.id)
+  expect(answer(exchange(offer,...bodies),booked,bothTimes)).toBeUndefined()
+})
+it('respects another day, paused alternatives, exact offers and previously declined times',()=>{
+  for (const text of ['Can I get another date?', 'Could I have a different day?']) {
+    expect(isLaterInterviewRequest([text],offer,bothTimes,settings.location)).toBe(false)
+    const draft=answer(exchange(offer,text),applicant,bothTimes)!
+    expect(offeredInterview(draft,bothTimes,settings.location)?.slot.id).toBe(later.id)
+  }
+  const request='A bit later please'
+  const h=exchange(offer,request)
+  for (const slots of [[slot,later,{...afternoon,paused:true}],[slot,later,{...afternoon,autoInvite:false}]]) {
+    expect(offeredInterview(answer(h,applicant,slots)!,slots,settings.location)?.slot.id).toBe(later.id)
+  }
+  expect(isLaterInterviewRequest([request],home,bothTimes,settings.location)).toBe(false)
+  expect(isLaterInterviewRequest([request],offer,bothTimes,'Another office')).toBe(false)
+  expect(answer(exchange(offer,request,'Only if transport is free'),applicant,bothTimes)).toBeUndefined()
+  expect(answer(exchange(offer,request,'Yes'),applicant,bothTimes)).toBeUndefined()
+  expect(answer(exchange(offer,'Can I come later if I am free?'),applicant,bothTimes)).toBeUndefined()
+  for (const refusal of ['I cannot attend in the afternoon','Afternoon is not possible','I can attend mornings only'])
+    expect(answer([...h,sent(850,refusal,home)],applicant,bothTimes)).toBeUndefined()
+  const old=applicationReceipt(false,'en',afternoon,settings.location)
+  expect(answer([...h,sent(850,'Earlier request',old)],applicant,bothTimes)).toBeUndefined()
+  expect(answer(h,applicant,bothTimes,{...control,settings:{...settings,faq:false}})).toBeUndefined()
+})
+it('leaves explicit certificate acceptance to booking and recognises the exact subsequent region question',()=>{
+  const text="Yes. I don't have certificate of character. YES I WILL ATTEND"
+  expect(answer(exchange(offer,text))).toBeUndefined()
+  const booking=acceptedWindow(text,offer,diary,settings.location)!
+  const prompt=withWorkRegionPrompt(booking.reply,'en')
+  expect(prompt).toContain('afterwards.\n\nWhere would you prefer to work?')
+  expect(answer(exchange(prompt,'North','West'),booked)).toContain('North, West')
+  expect(answer(exchange(prompt.replace('afterwards.','beforehand.'),'North'),booked)).toBeUndefined()
+  expect(answer(exchange(prompt,'North'),{...booked,slot_id:later.id})).toBeUndefined()
+  expect(answer(exchange(home,text))).toBeUndefined()
+  expect(answer(exchange(offer,text),booked)).toBeUndefined()
+  expect(answer(exchange(offer,text+' but not sure'))).toBeUndefined()
+})
+it('distinguishes applicant preferences from confirmed shifts and licence status',()=>{
+  const hours='I don’t have confirmed working hours for full-time or part-time riders yet. Which days and times would suit you?'
+  const availability='Ok so part time after 18 pm \nAnd weekend free'
+  const work='Thanks for getting in touch about rider recruitment. Do you have a valid driving licence? Are you looking for full-time or part-time work?'
+  const option=answer(exchange(hours,availability))!
+  expect(option).toMatch(/after 6 pm.*weekends.*Saturday.*Sunday.*8 am to noon.*afternoon/)
+  expect(option).not.toMatch(/booked|interview|confirmed shift/i)
+  expect(answer(exchange(option,'Both mornings'))).toContain('preferred days')
+  expect(answer(exchange(option,'Sunday'))).toContain('8 am to noon')
+  expect(answer(followup(availability,hoursPrompt,'Sure'))).toContain('own vehicle?')
+  expect(answer(exchange(work,"I'm looking for part timer"))).toMatch(/prefer part-time work.*valid driving licence\?$/)
+  expect(answer(exchange(hours,availability+' and uniform?'))).toBeUndefined()
+  expect(answer(exchange(work,"I'm looking for part timer", 'Book me'))).toBeUndefined()
+})
+it('requires interview context before offering calendar information after a contact answer',()=>{
+  const prior='You can reach our recruitment team right here in this chat. I don’t have a verified phone number to share. I’ve noted your request for the team.'
+  const h=exchange(prior,'Can I come earlier like 8am')
+  expect(answer(h)).toBeUndefined()
+  h.push(sent(840,'I work during the interview',offer))
+  expect(answer(h)).toBeUndefined()
+  h[0].reviewProof='direct'
+  expect(answer(h)).toContain('10:00–12:00')
+  expect(answer(h)).not.toMatch(/8am|Reply YES|booked/)
+  h.pop()
+  h[0].reviewProof=undefined
+  h[1].body='Can I call you about my interview?'
+  expect(answer(h)).toContain('10:00–12:00')
 })

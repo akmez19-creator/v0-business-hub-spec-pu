@@ -1,0 +1,71 @@
+import type { Client } from 'pg'
+import { AUTOPILOT_BUSINESSES } from '../inbox-autopilot/contract'
+import { interviewConfirmation, languages } from './invitations'
+import { attachmentHold } from './pending'
+import { protectedInput } from './protected-input'
+import type { Turn } from './store'
+import { termsAcknowledgement } from './terms'
+
+type Event = {
+  app:string, channel:string, id:string, direction:string, created_at:Date, body:string|null,
+  originalType:string, unowned:boolean, intact:boolean, failed:boolean, nativeText:boolean,
+  plainExchange:boolean, original:boolean, reviewable:boolean, delivered:boolean, externalProof:boolean
+}
+
+// Overview evidence only. Never convert a reaction into text, an applicant answer or consent.
+export async function finishedReactions(db:Pick<Client,'query'>, histories:Map<string,Turn[]>, events:Event[]) {
+  const candidates:{app:string, reaction:string, target:string}[]=[]
+  for (const [i,e] of events.entries()) {
+    if (e.originalType!=='reaction' || e.channel!=='whatsapp' || e.direction!=='in' || !e.unowned ||
+        events[i+1]?.app===e.app || e.created_at.getTime()>Date.now()) continue
+    const turns=histories.get(e.app)??[], [last,prior]=turns
+    const reply=events[i-1], request=events[i-2], before=events[i-3]
+    if (!prior || last.inbound_id!==e.id || +last.received!==+e.created_at || last.body!=='[Attachment]' ||
+        last.reason!==attachmentHold || last.status || last.claimed || last.sent_at || last.reply || last.outbound_id ||
+        turns.some((t,j)=>t.team || t.restricted || t.unsafeHistory || t.resolved || t.reviewProof==='failed' ||
+          ('channel' in t && t.channel!=='whatsapp') ||
+          (j>0 && (t.reason || t.storedReason || t.status!=='sent' || !t.outbound_id || !t.sent_at || !t.claimed ||
+            !t.reply || t.claimed<=t.received || t.sent_at<t.claimed || t.sent_at>=turns[j-1].received || protectedInput(t.body))))) continue
+    if (request?.app!==e.app || reply?.app!==e.app || request.direction!=='in' || !request.original ||
+        !request.reviewable || request.id!==prior.inbound_id || request.body!==prior.body || +request.created_at!==+prior.received ||
+        reply.direction!=='out' || !reply.delivered || !reply.externalProof || !prior.reply ||
+        reply.id!==prior.outbound_id || reply.body!==prior.reply || new Set([request.id,reply.id,e.id]).size!==3 ||
+        [request,reply].some(m=>!m.intact || !m.nativeText || !m.plainExchange || m.failed) ||
+        (before?.app===e.app && (before.direction!=='out' || before.created_at>=request.created_at)) ||
+        reply.created_at<=request.created_at || e.created_at<=reply.created_at || +e.created_at-+request.created_at>=7*86400000) continue
+    candidates.push({app:e.app,reaction:e.id,target:reply.id})
+  }
+  const finished=new Set<string>()
+  if (!candidates.length) return finished
+  // Recheck the actual webhook target, not just proximity to an outgoing message.
+  const b=AUTOPILOT_BUSINESSES
+  const rows=await db.query(`select a.id, a.stage, a.slot_id, s.starts, s.capacity, s.paused,
+      c.settings->>'location' as location, c.settings->'interviewWindows'->(s.id::text)->>'end' as ends
+    from jsonb_to_recordset($1::jsonb) x(app uuid,reaction text,target text)
+    join recruitment.applicants a on a.id=x.app and a.channel='whatsapp'
+    join recruitment.control c on c.singleton
+    left join recruitment.slots s on s.id=a.slot_id
+    join public.whatsapp_messages m on m.id=x.reaction and m.wa_id=a.contact
+      and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end
+    join public.whatsapp_messages o on o.id=x.target and o.wa_id=m.wa_id and o.phone_number_id=m.phone_number_id
+      and o.direction='out' and o.status in ('delivered','read')
+    where m.direction='in' and m.type='reaction' and m.status is null and nullif(m.body,'') is null
+      and m.id not like 'local-%' and m.ad_id is null and m.created_at=date_trunc('second',m.created_at)
+      and to_jsonb(m)->>'media_id' is null and to_jsonb(m)->>'error' is null
+      and m.raw->'_inbox'='{"contentSource":"webhook","provisionalTimestamp":false,"receiptOnly":false}'::jsonb
+      and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id')='string')
+      and m.raw#>>'{reaction,emoji}' in ('👍','👍🏻','👍🏼','👍🏽','👍🏾','👍🏿','❤','❤️','🙏')
+      and (m.raw-array['_inbox','from_user_id'])=jsonb_build_object('id',m.id,'from',m.wa_id,'type','reaction',
+        'timestamp',extract(epoch from m.created_at)::bigint::text,
+        'reaction',jsonb_build_object('message_id',x.target,'emoji',m.raw#>>'{reaction,emoji}'))`,
+    [JSON.stringify(candidates),b.made_by_moris.phoneNumberId,b.destockage.phoneNumberId])
+  for (const a of rows.rows) {
+    const prior=histories.get(a.id)![1]
+    if (a.stage==='new' && !a.slot_id && termsAcknowledgement(prior.body)===prior.reply) finished.add(a.id)
+    if (a.stage!=='scheduled' || !a.slot_id || !a.location?.trim() || !a.starts ||
+        !(Date.parse(a.ends)>+a.starts) || !/^(yes|oui|wi)[.! ]*$/iu.test(prior.body.trim())) continue
+    const slot={id:a.slot_id,start:a.starts.toISOString(),end:a.ends,capacity:a.capacity,paused:a.paused,booked:1}
+    if (languages.some(lang=>interviewConfirmation(slot,a.location,lang)===prior.reply)) finished.add(a.id)
+  }
+  return finished
+}

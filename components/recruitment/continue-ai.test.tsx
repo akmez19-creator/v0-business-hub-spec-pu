@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseCommand } from '@/lib/recruitment/validation'
 import type { Applicant, Desk } from '@/lib/recruitment/contract'
 import { ApplicantDetail, Applicants, RecruitmentOverview } from './applicants'
-import { askToContinue, continuationNotice, ContinueAI, hasDraft, reviewLabel, reviewSummary } from './continue-ai'
+import { askToContinue, attentionLabels, continuationNotice, ContinueAI, hasDraft, reviewLabel, reviewSummary, type AttentionGroup } from './continue-ai'
 
 const person: Applicant = {
   id: '1', name: 'Sample applicant', channel: 'whatsapp', business: 'MBM', details: '', stage: 'new',
@@ -86,7 +86,9 @@ describe('Continue with AI', () => {
       })), {...person, id:'done', replyState:'answered', sourceCheck:'response'}],
     }
     const result = reviewSummary(source.applicants, 'automatic')
-    expect(result).toMatchObject({ids:['1'], total:1, blocked:12, breakdown:{outside:5, delivery:2, reaction:2, other:3}})
+    expect(result).toMatchObject({ids:['1'], total:1, blocked:12})
+    // A protected or closed chat stays in that group even if the latest activity resembles a reply.
+    expect(result.breakdown).toEqual({eligible:1, outside:4, delivery:2, reaction:1, protected:2, closed:1, context:1, unavailable:1})
     expect(result.counts.get('protected')).toBe(1)
     expect(result.counts.get('closed')).toBe(1)
     const save = vi.fn(async () => true)
@@ -94,13 +96,57 @@ describe('Continue with AI', () => {
     const followUp = renderToStaticMarkup(<Applicants desk={source} save={save} open={() => {}} followUp />)
     for (const html of [overview, followUp]) {
       expect(text(html)).toContain('Eligible 1 Queued for review 1 Blocked 12')
-      expect(text(html)).toContain('Some blocked chats may already have a reply. Activity outside Recruitment 5 · Failed or uncertain sends 2 · Reactions 2 · Other checks 3')
+      expect(text(html)).toContain('Some blocked chats may already have a reply.')
+      expect(text(html)).toContain('AI can continue 1 Activity outside Recruitment 4 More context needed 1 Reactions 1 Failed or uncertain sends 2 Protected or mixed chats 2 Reply window or stage 1 Status unavailable 1')
       expect(html).toContain('aria-label="Continue now with AI for 1 eligible chat across all filters"')
     }
     const detail = renderToStaticMarkup(<ContinueAI desk={source} person={source.applicants[7]} save={save} />)
     expect(text(detail)).toContain('Earlier questions may still need a reply.')
     expect(detail).not.toContain('Some blocked chats')
     expect(save).not.toHaveBeenCalled()
+  })
+
+  it.each(['admin', 'storekeeper'] as const)('filters the exact attention total by one reason per chat for %s without changing the send scope', role => {
+    const checks: Partial<Applicant>[] = [
+      {aiReview:'eligible'}, {sourceCheck:'receipt'}, {sourceCheck:'response'}, {sourceCheck:'unverified'},
+      {sourceCheck:'edit'}, {sourceCheck:'quoted'}, {sourceCheck:'media'}, {sourceCheck:'earlier'}, {sourceCheck:'removed'},
+      {sourceCheck:'text'}, {sourceCheck:'reaction'}, {sendStatus:'failed', sourceCheck:'reaction'},
+      {aiReview:'protected'}, {sourceCheck:'mixed'}, {aiReview:'closed'}, {aiReview:'closed',stage:'scheduled',slotId:'booked'},
+      {aiReview:'paused'}, {replyState:undefined,aiReview:'eligible'}, {replyState:undefined,sendStatus:'unknown'},
+      {replyState:'queued'}, {replyState:'answered'}, {replyState:'sending'}, {replyState:'finished'}, {replyState:'other'},
+    ]
+    const applicants = checks.map((patch,i):Applicant => ({
+      ...person, id:'case-'+i, name:'Candidate-'+i, aiReview:'channel', ...patch,
+    }))
+    const source: Desk = { ...desk, role, applicants, background:{enabled:true, lastScan:'', queued:1, checked:0} }
+    const expected: Record<AttentionGroup, number[]> = {
+      eligible:[0], outside:[1,2,3], history:[4,5,6,7,8], context:[9], reaction:[10], delivery:[11,18],
+      protected:[12,13], closed:[14], scheduled:[15], paused:[16], unavailable:[17],
+    }
+    const save = vi.fn(async () => true)
+    const onAttention = vi.fn()
+    const overview = renderToStaticMarkup(<RecruitmentOverview desk={source} filter="review" onFilter={() => {}}
+      save={save} attention="history" onAttention={onAttention} />)
+    expect(overview).toContain('aria-label="Needs attention, 19 applications"')
+    expect(overview).toMatch(/<button[^>]*aria-pressed="true"[^>]*>Message or attachment to verify <strong>5<\/strong>/)
+    expect(reviewSummary(applicants, 'automatic').ids).toEqual(['case-0'])
+    for (const group of Object.keys(expected) as AttentionGroup[]) {
+      expect(text(overview)).toContain(attentionLabels[group] + ' ' + expected[group].length)
+      for (const followUp of [true, false]) {
+        const html = renderToStaticMarkup(<Applicants desk={source} filter="review" save={save} open={() => {}}
+          followUp={followUp} attention={group} onAttention={onAttention} />)
+        expect(html.match(/Candidate-\d+/g)).toEqual(expected[group].map(i => 'Candidate-'+i))
+        expect(text(html)).toContain('Show all reasons')
+        if (followUp) expect(html).toContain('aria-label="Continue now with AI for 1 eligible chat across all filters"')
+      }
+    }
+    const refreshed = renderToStaticMarkup(<Applicants desk={{...source, applicants:[person]}} save={save} open={() => {}}
+      followUp attention="history" onAttention={onAttention} />)
+    expect(text(refreshed)).toContain('Message or attachment to verify 0')
+    expect(text(refreshed)).toContain('No matching applications.')
+    expect(text(refreshed)).toContain('Show all reasons')
+    expect(save).not.toHaveBeenCalled()
+    expect(onAttention).not.toHaveBeenCalled()
   })
 
   it('omits the blocked breakdown when no chats are blocked', () => {
@@ -132,7 +178,7 @@ describe('Continue with AI', () => {
     expect(result.ids).toEqual([])
     expect(result.blocked).toBe(7)
     const html = renderToStaticMarkup(<Applicants desk={{...desk, applicants}} save={async () => false} open={() => {}} followUp />)
-    for (const label of ['Check delivery', 'Check original chat', 'AI paused', 'Closed', 'Manual handling', 'Unclear enquiry', 'Status unavailable']) {
+    for (const label of ['Check delivery', 'Check original chat', 'AI paused', 'Closed for AI review', 'Protected chat', 'Unclear enquiry', 'Status unavailable']) {
       expect(text(html)).toContain(label + ' 1')
     }
     expect(html).toMatch(/<button[^>]*disabled[^>]*aria-describedby=/)

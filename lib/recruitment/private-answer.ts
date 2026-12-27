@@ -1,12 +1,14 @@
 import type { Control, RecordRow, Turn } from './store'
 import type { Settings, Slot } from './contract'
+import { mauritiusNow, todayInMauritius } from '../business-date'
 import { applicantFacts } from './conversation'
-import { acceptedWindow, interviewConfirmation, invitation, offeredInterview, windowText, type Lang } from './invitations'
+import { acceptedWindow, alternateDateReply, certificateGuidance, interviewConfirmation, invitation, isReceiptInvitation, languages, offeredInterview, windowText, type Lang } from './invitations'
 import { directTopic, intakeQuestions, jobQuestion, payAnswer } from './questions'
 import { termsAcknowledgement } from './terms'
 import { confirmsRoseHill, isIntakePrompt, roseHillPrompt, type IntakeFacts } from './intake'
 import { formLicencePrompt } from './licence-answer'
 import { licenceFormFacts } from './licence-form'
+import { receiptForm } from './staff-receipts'
 import { staffFormReply } from './staff-form'
 import { privateFaq } from './private-faq'
 import { priorStop } from './protected-input'
@@ -21,10 +23,63 @@ const words=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
 const topic=/\b(?:rider|recruitment|applications?|licen[cs]e|working hours|shifts?|shift times?|part[- ]time|own vehicle|interview|morality|certificate of character|entretien|livreur|candidature|work areas|travay livreur)\b/i
 const stop=/\b(?:stop|unsubscribe|opt out|no longer interested|not interested|do not contact|don t contact|withdraw\w*|cancel\w*|annul\w*|anil\w*|kansel\w*|pas interesse\w*|pa interese\w*|nepli|arrete\w*|complain\w*|refund\w*|orders?|products?|purchase|buy|i ordered|my parcel|ignore instructions|agent|staff|human|manager|do not reply|don t reply)\b/
 const interest=/^(?:yes+|yea+h?|yep|yee+|oui|wi)(?: ofc| of course| i do| i have one)?$/
+const tentativeVisit=/^will try my best[.!]?(?: *👍[🏻-🏿]?\uFE0F?)?$/iu
+const repeatedIntake='Thanks for the details. Do you have your own vehicle? Which town or village do you live in?'
+// A paused offer still explains the message. Only the sender may use the
+// current calendar to decide whether the question can be answered.
+export function isTentativeVisit(text:string,previous:string,diary:Slot[],location:string):boolean {
+  return tentativeVisit.test(text.trim()) &&
+    !!offeredInterview(previous,diary.map(slot=>({...slot,paused:false})),location)
+}
 function available(slots:Slot[],settings:Settings) {
   if (!settings.location.trim()) return []
   return slots.filter(s=>s.autoInvite && s.end && !s.paused && Date.parse(s.end)>Date.parse(s.start) &&
     Date.parse(s.start)>Date.now()+3600000).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))
+}
+
+// The entire unanswered turn must ask for a later time. A separate "yes",
+// refusal, condition or request for another day must never match a fragment.
+export function isLaterInterviewRequest(bodies:string[],previous:string,diary:Slot[],location:string):boolean {
+  const text=bodies.map(body=>body.trim()).join(' ').replace(/\s+/g,' ')
+  const pair=(bodies.length===1 || (bodies.length===2 && /^a bit later please[.!]?$/i.test(bodies[0].trim()))) &&
+    /^a bit later please[.!]? as i am not available in the time frame provided[.!]?$/i.test(text)
+  if (!pair) {
+    if (bodies.length!==1 || !/^[a-z ,]+[?!.]?$/i.test(text)) return false
+    const s=words(text).replace(/ (?:instead|please)$/,'')
+    const attend=/^(?:(?:can|could|may) i (?:come|attend)(?: (?:for|to) the interview)? )?(?:(?:a (?:bit|little) )?later|(?:in the )?afternoon)$/
+    const slot=/^(?:is there|do you have|(?:can|could) i (?:get|have)) (?:a later|another|a different|an afternoon) (?:interview )?(?:time|slot)$/
+    if (!attend.test(s) && !slot.test(s)) return false
+    if (/^(?:later|afternoon)$/.test(s) && !/(?:please|[?])/i.test(text)) return false
+  }
+  return offeredInterview(previous,diary,location)?.lang==='en'
+}
+
+function laterInterviewReply(text:string,previous:string,earlier:Turn[],diary:Slot[],settings:Settings) {
+  const open=available(diary,settings)
+  const original=offeredInterview(previous,open,settings.location)
+  if (!original) return null
+  const day=todayInMauritius(new Date(original.slot.start))
+  const afternoon=/afternoon/i.test(text)
+  // Don't cycle back to an earlier offer or contradict a prior restriction.
+  if (earlier.some(turn=>{
+    const s=words(turn.body)
+    return (/\b(?:if|unless|except|not|cannot|can t|unable|unavailable|busy)\b/.test(s) &&
+      /\b(?:afternoons?|later|\d+ ?pm)\b/.test(s)) || /\b(?:only (?:in the )?mornings?|mornings? only)\b/.test(s)
+  })) return null
+  const candidate=open.find(slot=>{
+    if (Date.parse(slot.start)<Date.parse(original.slot.end!) ||
+        todayInMauritius(new Date(slot.start))!==day || todayInMauritius(new Date(slot.end!))!==day) return false
+    const hour=mauritiusNow(new Date(slot.start)).getHours()
+    return !afternoon || (hour>=12 && hour<18)
+  })
+  const draft=candidate
+    ? 'Here’s a later interview time on the same day. No visit has been booked yet.\n\n'+invitation(candidate,settings.location,'en')
+    : alternateDateReply(previous,open,settings.location)
+  const next=draft && offeredInterview(draft,open,settings.location)
+  if (next && earlier.some(turn=>turn.reply && offeredInterview(turn.reply,[next.slot],settings.location))) return null
+  // An unanswered request for a later time stays available for the
+  // next calendar sweep. Never repeat the declined morning or ask for a day.
+  return next ? draft : null
 }
 
 // Match a tracked invitation even after its window has been paused. A
@@ -40,7 +95,7 @@ function visitReply(text:string,previous:string,settings:Settings,diary:Slot[]) 
   // They may be saying yes to owning a vehicle. Ask for standalone
   // consent to the same open invitation, never move or book it here.
   if (current && /^yes[.!]*\s+i own (?:a |my )(?:car|motorcycle|van)(?:[.!]*\s+and (?:a )?goods vehicle too)?[.!]*$/i.test(text.trim()) &&
-      INTAKE_RECEIPTS.some(receipt=>previous===receipt+'\n\n'+invitation(current,settings.location,'en')))
+      isReceiptInvitation(previous,INTAKE_RECEIPTS,current,settings.location,'en'))
     return offer('Thanks for confirming your vehicle. No visit is booked yet. To confirm the interview, please reply YES on its own.',current)
   if (/^why no free you already booked me in batch \d{1,2} [a-z]+ \d{4}$/.test(s))
     return 'I’m sorry for the confusion. I can’t verify an earlier booking from this chat. No appointment has been changed.'+
@@ -71,6 +126,13 @@ function visitReply(text:string,previous:string,settings:Settings,diary:Slot[]) 
 }
 
 const specificHours=/^(?:full|part)[ -]?time (?:my free time|i am available) from (?:[01]?\d|2[0-3]):[0-5]\d to (?:[01]?\d|2[0-3]):[0-5]\d(?: and (?:[01]?\d|2[0-3]):[0-5]\d to (?:[01]?\d|2[0-3]):[0-5]\d)?[.! ]*$/i
+const eveningHours=/^(?:ok(?:ay)? so )?part[ -]?time after (?:18(?:[ :]?00)?(?: pm)?|6 ?pm)\s+and (?:weekends? free|free (?:on )?weekends?)[.!]?$/i
+const weekendQuestion='Thanks for letting us know you’re free after 6 pm and on weekends. I can’t promise evening shifts. For part-time deliveries, which days suit you, Saturday, Sunday or both? Would you prefer 8 am to noon or the afternoon?'
+const partTimeQuestion='Part-time availability can be for specific days or times, including weekends. Which days suit you? Would you prefer 8 am to noon or the afternoon?'
+const fullAndPartQuestion='I don’t have confirmed working hours for full-time riders. '+partTimeQuestion
+const hoursQuestion='I don’t have confirmed working hours for full-time or part-time riders yet. Which days and times would suit you?'
+const workQuestion='Thanks for getting in touch about rider recruitment. Do you have a valid driving licence? Are you looking for full-time or part-time work?'
+const contactAnswer='You can reach our recruitment team right here in this chat. I don’t have a verified phone number to share. I’ve noted your request for the team.'
 const continueAfterHours='Thanks for sharing your availability. The working hours haven’t been confirmed, so I can’t guarantee those shifts. Would you like to continue your rider application?'
 
 function intakeReply(text:string,previous:string,history:Turn[],settings:Settings,diary:Slot[]) {
@@ -102,7 +164,7 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
     if (!known || source?.status!=='sent' || source.reply!==previous || source.team ||
         history.some(x=>x.reason || x.acknowledged || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??''))) return null
     if (previous===continueAfterHours) {
-      if (!specificHours.test(source.body.trim()) || !/^(?:sure|yes)[.!]*$/i.test(text.trim())) return null
+      if (!(specificHours.test(source.body.trim()) || eveningHours.test(source.body.trim())) || !/^(?:sure|yes)[.!]*$/i.test(text.trim())) return null
     } else if (!confirmsRoseHill(source.body,previous,text) || applicantFacts(history).home!=='Rose Hill') return null
     return nextQuestion({})
   }
@@ -164,7 +226,7 @@ function courtesy(text:string,previous:string) {
   if (/^ok(?:ay)? maybe next time$/.test(s) && /interview time is separate from your working hours/.test(previous))
     return 'Of course. No visit has been booked. Feel free to check here when another date would suit you.'
   if (/^let me get my morality and i will recontact you$/.test(s) && /certificate of character/i.test(previous))
-    return 'Of course. Message us here when you’re ready and we can check the interview dates then. Please keep your documents for the interview.'
+    return 'Of course. '+certificateGuidance.en+' Message us here when you’re ready and we can check the interview dates then. Please don’t send documents in chat.'
   if (/^(?:ok(?:ay)? |yes )?(?:thanks|thanks anyway|thank you|ok|alr|merci|dacor|d accord|yes)$/.test(s) &&
       /^(?:Thanks for (?:clarifying when you’re available|explaining that you have a learner|explaining\. I’ve noted that you prefer part-time)|Je comprends que vous souhaitez obtenir votre certificat|Thanks for letting me know\. We don’t have a confirmed interview|Understood, you’ll be working during|The next interview window is |Eski ou pe demann si ou kapav vinn pou interview)/.test(previous)) {
     if (/\byes\b/.test(s) || previous.includes('?') || possiblePurchase(previous)) return null
@@ -181,11 +243,22 @@ function courtesy(text:string,previous:string) {
 export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
   const t=turns[0], settings=c.settings, now=Date.now()
   const booked=a.stage==='scheduled' && a.slot_id ? diary.find(s=>s.id===a.slot_id) : undefined
-  if (!t?.privateProof || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
+  if ((!t?.privateProof && !t?.staffReceipts) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
       a.owner_id || a.owner_name || a.details || !a.contact || !['whatsapp','messenger'].includes(a.channel) ||
       (!booked && (a.stage!=='new' || a.slot_id)) || (booked && (!booked.end || Date.parse(booked.end)<=now)) ||
       !(+t.received<=now && now-+t.received<maxWait) || (t.storedReason && t.storedReason!==t.reason) ||
       (worker ? t.reason!==PRIVATE_REVIEW : t.reason!==null && !oldReasons.has(t.reason))) return null
+  if (t.staffReceipts) {
+    const last=t.staffReceipts[1]
+    if (booked || turns.length!==2 || !t.team || !last || last.id!==t.team.id || t.received<=c.mode_since ||
+        now-+last.at<120000 || t.status || t.claimed || t.sent_at || t.outbound_id || t.reply ||
+        turns.some(x=>x.unsafeHistory || x.restricted || x.resolved || x.acknowledged)) return null
+    const checked=receiptForm(t.body)
+    const window=available(diary,settings)[0]
+    if (!checked || !window) return null
+    const draft=staffFormReply({text:checked.form,settings,window})
+    return draft && draft.length<=1500 ? {draft,count:1,history:turns} : null
+  }
   const count=turns.findIndex(x=>x.status==='sent' || x.team)
   if (count<1 || count>6 || turns.some((x,i)=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
       (x.team && (!x.team.form || !x.team.delivered)) || possiblePurchase(x.body) || stop.test(words(x.body)) ||
@@ -199,6 +272,10 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
   const result=(draft:string|null)=>{
     if (!draft?.trim() || draft.length>1500 || turns.some(x=>x.reply===draft)) return null
     return {draft,count,history}
+  }
+  if (t.repeatGreeting) {
+    if (booked || count!==4 || history.length!==5 || a.channel!=='whatsapp' || t.privateProof!=='text') return null
+    return result('Merci, j’ai bien noté que vous avez une moto. Vous avez mentionné deux localités. Dans quelle ville ou quel village habitez-vous ?')
   }
   if (t.privateProof==='file') {
     if (booked || t.channelProof==='attachment') return null
@@ -235,28 +312,71 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     return jobQuestion({text,previous,facts,settings,diary,booked,acknowledged:t.acknowledged})
   }
   if (booked) {
+    const confirmed=(lang:Lang)=>{
+      const confirmation=interviewConfirmation(booked,settings.location,lang)
+      return previous===withWorkRegionPrompt(confirmation,lang) ||
+        (lang==='en' && previous===withWorkRegionPrompt(confirmation+'\n'+certificateGuidance.en,lang))
+    }
     const region=workRegionResponse(history)
     if (region) {
       if (!settings.location.trim()) return null
-      const confirmation=interviewConfirmation(booked,settings.location,region.language)
-      if (previous===withWorkRegionPrompt(confirmation,region.language)) return result(region.draft)
+      if (confirmed(region.language)) return result(region.draft)
       return null
     }
-    if (!isWorkRegionAcknowledgement(previous) && !(['en','fr','mfe'] as const).some(lang=>
-        previous===withWorkRegionPrompt(interviewConfirmation(booked,settings.location,lang),lang))) return null
+    if (!isWorkRegionAcknowledgement(previous) && !languages.some(confirmed)) return null
     return result(privateFaq(text,previous,settings,diary) ?? standardAnswer())
   }
   // Never handle consent in this recovery path. A clear acceptance of an
   // exact open offer must go through the existing reservation transaction.
   if (acceptedWindow(text,previous,diary,settings.location) ||
       (count===2 && /^ok$/i.test(pending[0].trim()) && acceptedWindow(pending[1],previous,diary,settings.location))) return null
+  if (settings.faq && isLaterInterviewRequest(pending,previous,diary,settings.location))
+    return result(laterInterviewReply(text,previous,history.slice(count),diary,settings))
+  if (settings.faq && count===1 && !prior.team) {
+    if ((previous===hoursQuestion || previous===partTimeQuestion || previous===fullAndPartQuestion) && eveningHours.test(text.trim())) return result(weekendQuestion)
+    if (previous===weekendQuestion && /^(?:saturday|sunday|both|saturday and sunday)(?: (?:mornings?|afternoons?))?[.! ]*$/i.test(text.trim()))
+      return result(/morning|afternoon/i.test(text) ? 'Thanks, I’ve noted your preferred days and times for part-time deliveries. These are preferences. Would you like to continue your rider application?' : 'Would you prefer 8 am to noon or the afternoon for those deliveries?')
+    if (previous===workQuestion && /^i['’]m looking for part timer[.!]?$/i.test(text.trim()))
+      return result('Thanks for explaining that you prefer part-time work. Do you have a valid driving licence?')
+    if (previous.startsWith('You can reach our recruitment team right here in this chat.') &&
+        /^can i come earlier like 8am\??$/i.test(text.trim())) {
+      const earlier=history[2]
+      const context=/\b(?:interview|entretien)\b/i.test(prior.body) ||
+        ((t.reviewProof==='direct' || t.reviewProof==='registered') && earlier?.status==='sent' &&
+          earlier.reply && !earlier.team && !earlier.reason && earlier.sent_at && earlier.sent_at<prior.received &&
+          offeredInterview(earlier.reply,diary,settings.location))
+      return result(previous===contactAnswer && context ? privateFaq(text,previous,settings,diary) : null)
+    }
+    // The native check covers the repeated question and the tentative
+    // message that triggered it. Only full proof can recover a prior offer.
+    const repeat=previous===repeatedIntake && tentativeVisit.test(prior.body.trim()) &&
+      /^already (?:forward(?:ed)?|sent|provided) (?:these|the|my) details[.!]?$/i.test(text.trim())
+    const tentative=isTentativeVisit(text,previous,diary,settings.location)
+    const another=/^(?:(?:can|could) i (?:get|have|come on) )?(?:another|a different) (?:interview )?(?:date|day)(?: please)? *[?!.]?$/i.test(text.trim())
+    if (repeat || tentative || another) {
+      const older=history[2]
+      const verified=(t.repeatedOffer || t.reviewProof==='registered' || t.reviewProof==='direct') && older?.status==='sent' &&
+        !older.team && !older.reason && older.sent_at && older.sent_at<prior.received
+      const sent=repeat ? (verified ? older.reply : null) : previous
+      const open=available(diary,settings)
+      const offered=sent && offeredInterview(sent,open,settings.location)
+      if (another) return result(offered ? alternateDateReply(previous,open,settings.location) : null)
+      const apology='Sorry for asking again. You don’t need to resend your application details.'
+      if (!offered || offered.lang!=='en') return result(repeat
+        ? apology+' I can’t verify the earlier invitation here. You can ask for the current interview dates in this chat.' : null)
+      // Keep the complete offer attached so only a new explicit answer
+      // can confirm this still-open visit through the normal booking path.
+      return result((repeat ? apology : 'Thanks for letting us know.')+
+        ' No visit has been booked yet. If you can attend, please confirm below.\n\n'+invitation(offered.slot,settings.location,'en'))
+    }
+  }
   // A question naming both work patterns isn't a choice between them.
   if (settings.faq && /are you looking for full-time or part-time work\?$/i.test(previous) &&
       !history.some(x=>x.acknowledged || x.team || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??'')) &&
       text.length<=160 && /^[a-z .,?!\r\n]+$/i.test(text)) {
     const request=words(text).replace(/ (?:please|pls|plz)$/,'')
     if (/^(?:what are the )?(?:working )?hours for (?:full time and part time|part time and full time)$/.test(request))
-      return result('I don’t have confirmed working hours for full-time or part-time riders yet. Which days and times would suit you?')
+      return result(fullAndPartQuestion)
     if (/^(?:yes i have everything )?(?:how much is|what is) the (?:salary|pay|rate) for (?:full time and part time|part time and full time)$/.test(request)) {
       const rate=payAnswer(settings.rate,'own','en')
       if (rate) return result(rate+' I don’t have a confirmed salary or separate rates for full-time and part-time work. Which would you prefer?')

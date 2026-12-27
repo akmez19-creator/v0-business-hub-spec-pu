@@ -6,7 +6,7 @@ import type { Control, RecordRow, Turn } from './store'
 import { conversation } from './conversation'
 import { CHECKED, FOLLOWUP } from './pending'
 import { reviewStatus } from './review-status'
-import { acceptedWindow, invitation, isExplicitFrenchAcceptance, offeredInterview, windowText } from './invitations'
+import { acceptedWindow, invitation, isCertificateAcceptance, isExplicitFrenchAcceptance, offeredInterview, windowText } from './invitations'
 import { canFollowup } from './followup-reader'
 import { verifiedClosing } from './verified-closings'
 import { recruitmentGreetingLanguage } from './routing'
@@ -117,8 +117,11 @@ export function contextualAction(a:RecordRow,turns:Turn[],c:Control,diary:Slot[]
     return {kind:'answer' as const,history,draft:'I don’t have confirmed working hours for riders yet. Are you looking for full-time or part-time work?'}
   if (previous?.reply && !previous.team) {
     const answer=t.body.trim()
-    if (intake && pending.length===1 && a.stage==='new' && !a.slot_id &&
-        isExplicitFrenchAcceptance(answer) &&
+    const certificate=isCertificateAcceptance(answer) && (intake || exchange) &&
+      !t.team && !t.verifiedIntakeQuote && !t.verifiedLicenceQuote && !t.restricted && !previous.reason &&
+      previous.status==='sent' && previous.outbound_id && previous.sent_at && previous.sent_at<t.received
+    if (pending.length===1 && a.stage==='new' && !a.slot_id &&
+        (certificate || (intake && isExplicitFrenchAcceptance(answer))) &&
         acceptedWindow(answer,previous.reply,diary,c.settings.location))
       return {kind:'accept' as const,history}
     const draft=answerQuestion(a,history,c,diary)

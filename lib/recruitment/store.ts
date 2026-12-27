@@ -10,7 +10,7 @@ import { applicantFacts, conversation } from './conversation'
 import { PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
 import { verifiedClosing } from './verified-closings'
 import { licenceContinuation } from './licence-continuation'
-import { privateAnswer } from './private-answer'
+import { privateAnswer, isTentativeVisit, isLaterInterviewRequest } from './private-answer'
 import { channelAction } from './channel-action'
 import { contextualAction } from './context-reply'
 import { reviewStatus } from './review-status'
@@ -34,6 +34,9 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  staffReceipts?:import('./staff-receipts').Receipts
+  repeatGreeting?:boolean
+  repeatedOffer?:boolean
   privateProof?:'text'|'file'
   correctedAnswer?: string
   channelProof?: 'plain'|'attachment'|'quoted'
@@ -134,6 +137,7 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const t=turns[0]
   const empty = {draft:null, reason:null, automatic:false, open:false}
   if (!t || t.resolved || closed(a.stage)) return empty
+  if (t.staffReceipts && t.reason===PRIVATE_REVIEW && !t.status) return {...empty,reason:PRIVATE_REVIEW}
   if (t.team && (!t.status || t.status==='sent')) {
     if (t.team.form) return empty
     return {...empty,reason:'A reply outside Recruitment needs checking in the original conversation.'}
@@ -155,6 +159,12 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const licence=controls && !reading && licenceContinuation(a,turns,controls,diary)
   if (licence) return {open:true,draft:licence,automatic:true,reason:null,routine:true}
   const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
+  // A tentative visit or a request for a later time must not restart
+  // intake. The verified worker compares the offer to the current diary.
+  if (settings.mode==='automatic' && a.stage==='new' && !a.slot_id && previous?.status==='sent' &&
+      previous.reply && !previous.team && (pending.length===1 && isTentativeVisit(t.body,previous.reply,diary,settings.location) ||
+        isLaterInterviewRequest(pending.map(x=>x.body),previous.reply,diary,settings.location)))
+    return {...empty,reason:'Check the latest invitation and available interview times.',routine:true}
   const facts=applicantFacts(turns)
   const text=pending.map(x=>x.body).join('\n')
   const routine=()=>a.stage==='new' && !a.slot_id && !a.details && !reading && !t.acknowledged &&
@@ -217,6 +227,12 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
     history:turns.filter(x=>!x.restricted && !x.reason && t.received.getTime()-x.received.getTime()<7*86400_000).map(x=>x.body).reverse()})
   return {...result,open:true,automatic:result.automatic && settings.mode==='automatic' && !t.reason && !result.reason}
 }
+function wantsLaterTime(turns:Turn[],diary:Slot[],settings:Settings) {
+  const i=turns.findIndex(t=>t.status==='sent')
+  const prompt=turns[i]?.reply
+  return i>0 && i<=2 && !!prompt && !turns[i].team &&
+    isLaterInterviewRequest(turns.slice(0,i).reverse().map(x=>x.body),prompt,diary,settings.location)
+}
 export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
   const evidence=new Map<string,ReplyEvidence>()
   const c=await control(db), diary=await slots(db), turns=await recentTurns(db,undefined,evidence)
@@ -248,6 +264,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     const messages:Applicant['messages']=[]
     for (const t of history.slice().reverse()) {
       if (!isFollowUpTurn(t)) messages.push({direction:'in',text:t.body,at:t.received.toISOString()})
+      for (const ack of t.staffReceipts??[]) messages.push({direction:'out',at:ack.at.toISOString(),text:ack.body})
       if (t.reply && t.sent_at) messages.push({direction:'out',text:t.reply,at:t.sent_at.toISOString()})
       if (t.team?.form) messages.push({direction:'out',at:t.team.at.toISOString(),text:'The team sent the rider application form outside Recruitment.'})
       if (staffAnswered && t===last && t.team) messages.push({direction:'out',at:t.team.at.toISOString(),text:'A recruitment reply was verified in the original conversation.'})
@@ -265,9 +282,14 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       : !last.resolved && (reason || p.draft || p.open || last.status==='failed' || last.status==='unknown') ? 'review'
       : (last.status==='sent' && last.sent_at && last.outbound_id) || (last.team?.delivered && last.team.form) ? 'answered'
       : 'other'
-    const aiReview=replyState==='review' ? contextualAction(a,history,c,diary) || privateAnswer(a,history,c,diary) || channelAction(a,history,c,diary)
-      ? 'eligible' : reviewStatus(a,history,c) : undefined
-    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof)) reason='Ready for a follow-up check.'
+    const later=replyState==='review' && wantsLaterTime(history,diary,c.settings)
+    const aiReview=replyState!=='review' ? undefined : later
+      ? privateAnswer(a,history,c,diary) ? 'eligible' : 'channel'
+      : contextualAction(a,history,c,diary) || privateAnswer(a,history,c,diary) || channelAction(a,history,c,diary)
+        ? 'eligible' : reviewStatus(a,history,c)
+    if (later && last.privateProof && aiReview==='channel' && !a.owner_id && !last.team && a.stage==='new')
+      reason='Later interview time requested. Check the calendar for a suitable open window.'
+    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.staffReceipts)) reason='Ready for a follow-up check.'
     if (replyState==='queued' && reviewing(reason)) background.queued++
     if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD)) background.checked++
     return {replyState,aiReview,...(replyState==='review' && last?.sourceCheck ? {sourceCheck:last.sourceCheck} : {}),id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
@@ -308,9 +330,11 @@ async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
     if (!a) return []
     const turns=histories.get(a.id)??[]
     if (verifiedClosing(a,turns,diary,c.settings)) return []
-    const followup=!!contextualAction(a,turns,c,diary)
+    const later=wantsLaterTime(turns,diary,c.settings)
+    const followup=!later && !!contextualAction(a,turns,c,diary)
     // The additional response path cannot book a visit or replace consent.
     const direct=!followup && !!privateAnswer(a,turns,c,diary)
+    if (later && !direct) return []
     const regular=!followup && !direct && reviewStatus(a,turns,c)==='eligible'
     const channel_review=!followup && !direct && !regular && !!channelAction(a,turns,c,diary)
     if (!followup && !direct && !regular && !channel_review) return []

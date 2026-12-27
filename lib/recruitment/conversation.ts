@@ -1,3 +1,4 @@
+import { receiptForm } from './staff-receipts'
 import { licenceFormFacts } from './licence-form'
 import { formLicencePrompt, licenceAnswer } from './licence-answer'
 import { isFollowUpTurn } from './channel-history'
@@ -34,7 +35,8 @@ export function applicantFacts(turns: Turn[]) {
           return intakeFacts(after.slice(count+2),{...form,licence:'valid'})
         return form ?? intakeFacts([])
       }
-      const seed = verified ? staffFormFacts(source) ?? listFacts(source,true) : null
+      const seed = verified ? (count===1 && turns[i-1].staffReceipts ? receiptForm(source)?.facts : null)
+        ?? staffFormFacts(source) ?? listFacts(source,true) : null
       return intakeFacts(after.slice(count),seed ?? undefined)
     }
     if (blocked || t.team) break

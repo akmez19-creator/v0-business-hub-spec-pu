@@ -12,7 +12,20 @@ export function windowText(slot:Slot, language:Lang) {
   return day + ', ' + clock.format(new Date(slot.start)) + '–' + clock.format(new Date(slot.end!))
 }
 
+export const certificateGuidance = {
+  en:'You can attend the interview and apply for your Certificate of Character (morality) afterwards.',
+  fr:'Vous pouvez venir à l’entretien et demander votre certificat de moralité ensuite.',
+  mfe:'Ou kapav vinn pou interview ek fer demars pou gagn ou sertifika moralite apre.',
+} as const
+
 export const interviewDocuments = {
+  en: 'Please bring a photocopy of your National ID card. '+certificateGuidance.en+' If you already have it, please bring it. Bring your BRN certificate if you have one. You can attend without a BRN if you’re willing to apply for one. Please don’t send documents in chat.',
+  fr: 'Apportez une photocopie de votre carte nationale d’identité. '+certificateGuidance.fr+' Si vous l’avez déjà, apportez-le. Si vous avez un BRN, apportez aussi le certificat. Sans BRN, vous pouvez venir si vous êtes prêt à en demander un. N’envoyez pas de documents ici.',
+  mfe: 'Amenn enn fotokopi ou kart idantite nasional. '+certificateGuidance.mfe+' Si ou deza ena li, amenn li. Si ou ena enn BRN, amenn ou sertifika BRN osi. Si ou pena BRN, ou kapav vini si ou dispoze fer demars pou gagn enn. Pa avoy dokiman isi.',
+} as const
+
+// Both earlier generations are for matching previously sent invitations only.
+const previousIdDocuments = {
   en: 'Please bring a photocopy of your National ID card and your Certificate of Character (morality). Bring your BRN certificate if you have one. You can attend without a BRN if you’re willing to apply for one. Please don’t send documents in chat.',
   fr: 'Apportez une photocopie de votre carte nationale d’identité et votre certificat de moralité. Si vous avez un BRN, apportez aussi le certificat. Sans BRN, vous pouvez venir si vous êtes prêt à en demander un. N’envoyez pas de documents ici.',
   mfe: 'Amenn enn fotokopi ou kart idantite nasional ek ou sertifika moralite. Si ou ena enn BRN, amenn ou sertifika BRN osi. Si ou pena BRN, ou kapav vini si ou dispoze fer demars pou gagn enn. Pa avoy dokiman isi.',
@@ -28,6 +41,18 @@ const previousDocuments = {
 
 export function invitation(slot:Slot, place:string, language:Lang) {
   return renderInvitation(slot,place,language,interviewDocuments[language])
+}
+
+const versions=[interviewDocuments,previousIdDocuments,previousDocuments]
+export function isInterviewDocuments(text:string,lang:Lang) {
+  return versions.some(documents=>documents[lang]===text)
+}
+
+export function isReceiptInvitation(sent:string,receipts:readonly string[],slot:Slot,place:string,lang:Lang) {
+  return versions.some(documents=>{
+    const suffix='\n\n'+renderInvitation(slot,place,lang,documents[lang])
+    return receipts.some(receipt=>sent===receipt+suffix)
+  })
 }
 
 function renderInvitation(slot:Slot, place:string, language:Lang, documents:string) {
@@ -52,7 +77,7 @@ function offeredWindow(sent:string, slots:Slot[], place:string, purpose:'booking
   for (const slot of slots) {
     if (!slot.autoInvite || !slot.end || slot.paused || Date.parse(slot.end)<=Date.now()) continue
     for (const lang of languages) {
-      if (matches(invitation(slot,place,lang)) || matches(renderInvitation(slot,place,lang,previousDocuments[lang])))
+      if (versions.some(documents=>matches(renderInvitation(slot,place,lang,documents[lang]))))
         return {slot,lang}
     }
   }
@@ -61,6 +86,12 @@ function offeredWindow(sent:string, slots:Slot[], place:string, purpose:'booking
 
 export function offeredInterview(sent:string, slots:Slot[], place:string): {slot:Slot,lang:Lang}|null {
   return offeredWindow(sent,slots,place,'booking')
+}
+
+// A missing certificate by itself is not consent. Require the complete
+// standalone statement, including an unqualified commitment to attend.
+export function isCertificateAcceptance(text:string):boolean {
+  return /^yes\. i don['’]t have certificate of character\. yes i will attend[.!]?$/i.test(text.trim())
 }
 
 // Match what we actually offered. Never let the model or applicant choose a
@@ -73,11 +104,12 @@ export function acceptedWindow(text:string, sent:string|null, slots:Slot[], plac
     .replace(/\s*👍[🏻-🏿]?\uFE0F?$/u,'')
     .replace(/^(yes|oui|wi), ?(?=\p{L})/iu,'$1 ')
   const explicitFrench=isExplicitFrenchAcceptance(answer)
-  if (!sent || (!explicitFrench && !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présente?)?|wi(?: mo pou vini)?|(?:ou|w)i{2,6})[.!\s]*$/iu.test(answer))) return null
+  const certificate=isCertificateAcceptance(text)
+  if (!sent || (!certificate && !explicitFrench && !/^(?:yes(?: please| i can attend| i will attend| i confirm)?|oui(?: je confirme| je serai présente?)?|wi(?: mo pou vini)?|(?:ou|w)i{2,6})[.!\s]*$/iu.test(answer))) return null
   const offered=offeredInterview(sent,slots,place)
-  if (!offered || (explicitFrench && offered.lang!=='fr')) return null
+  if (!offered || (explicitFrench && offered.lang!=='fr') || (certificate && offered.lang!=='en')) return null
   const {slot,lang}=offered
-  return {slot,reply:interviewConfirmation(slot,place,lang)}
+  return {slot,reply:interviewConfirmation(slot,place,lang)+(certificate?'\n'+certificateGuidance.en:'')}
 }
 
 export function interviewConfirmation(slot:Slot,place:string,lang:Lang) {

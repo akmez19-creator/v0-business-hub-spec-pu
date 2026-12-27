@@ -21,7 +21,7 @@ import { classifyRecruitment, isRecruitmentApplyPrompt, recruitmentGreetingLangu
 import { applicantFacts, conversation, dialogueMessages } from './conversation'
 import { reviewAfterReply } from './follow-up-replies'
 import { jobQuestion } from './questions'
-import { acceptedWindow, offeredInterview } from './invitations'
+import { acceptedWindow, isCertificateAcceptance, offeredInterview } from './invitations'
 import { isFollowUpInvitation } from './application'
 import { understandRecruitment, type Reading } from './understand'
 import type { Control, Turn } from './store'
@@ -81,6 +81,11 @@ async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=fals
     ? {pending:[turns[1],turns[0]],previous:turns[2]} : conversation(turns)
   if (pending.length>8) return false
   const expected=pending.slice().reverse().map(t=>({id:t.inbound_id,direction:'in',body:t.body}))
+  const receipts=privateCount===1 ? turns[0].staffReceipts : undefined
+  if (receipts) {
+    if (a.channel!=='whatsapp' || receipts.length!==2 || !previous?.team?.form) return false
+    expected.unshift(...receipts.slice().reverse().map(m=>({id:m.id,direction:'out',body:m.body})))
+  }
   if (previous?.team) {
     if (!previous.team.form) return false
     expected.push({id:previous.team.id,direction:'out',body:''})
@@ -114,10 +119,11 @@ async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=fals
   return expected.every((m,i)=>rows[i]?.id===m.id && rows[i].direction===m.direction &&
     (a.channel!=='whatsapp' || m.direction!=='out' || rows[i].delivered===true) &&
     (!verifyOrigin || (rows[i].verified===true && (m.direction==='out' || +rows[i].created_at===+turns[i].received))) &&
-    (!channel || m.direction==='out' || +rows[i].created_at===+turns[i].received) &&
+    (!receipts || i>=2 || +rows[i].created_at===+receipts[1-i].at) &&
+    (!channel || m.direction==='out' || +rows[i].created_at===+turns[i-(receipts?.length??0)].received) &&
     ((channel==='attachment' || channel && !!turns[0]?.correctedAnswer) && i===0 && !verifyOrigin
       ? m.direction==='in' && m.body==='[Attachment]' && (rows[i].body===null || rows[i].body==='')
-      : m.direction==='out' && previous?.team ? isStaffForm(rows[i].body??'') : rows[i].body===m.body) &&
+      : m.direction==='out' && m.id===previous?.team?.id ? isStaffForm(rows[i].body??'') : rows[i].body===m.body) &&
     rows[i].created_at.getTime()!==rows[i+1]?.created_at.getTime())
 }
 
@@ -280,7 +286,8 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const pair=automatic && yesAfterOk(pending,previous,c.mode_since)
   const booking=automatic && p.open && !t.reason && !t.verifiedIntakeQuote && !a.slot_id && a.stage==='new' &&
     c.settings.intake==='open' && c.settings.collect && previous?.reply && !previous.team &&
-    pending.length<=3 && (pair || pending.every(x=>acceptedWindow(x.body,previous.reply,diary,c.settings.location))) &&
+    pending.length<=3 && (pending.length===1 || !pending.some(x=>isCertificateAcceptance(x.body))) &&
+    (pair || pending.every(x=>acceptedWindow(x.body,previous.reply,diary,c.settings.location))) &&
     !previous.resolved && !turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))
       ? acceptedWindow(t.body,previous.reply,diary,c.settings.location) : null
   let reviewed:string|null=null

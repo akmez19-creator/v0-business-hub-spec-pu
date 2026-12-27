@@ -1,15 +1,22 @@
 import { expect, it } from 'vitest'
-import { applicationReceipt, explainReview, isProgressQuestion, receiptLanguage } from './application'
-import { acceptedWindow, alternateDateReply, languages } from './invitations'
+import { applicationReceipt, explainReview, INTAKE_RECEIPTS, isProgressQuestion, receiptLanguage } from './application'
+import { acceptedWindow, alternateDateReply, interviewConfirmation, isCertificateAcceptance, isReceiptInvitation, languages } from './invitations'
 
 const window = { id:'open', autoInvite:true, paused:false, capacity:1, booked:4,
   start:'2088-01-05T06:00:00Z', end:'2088-01-05T08:00:00Z' }
 const place='La Marie'
+const certificate="Yes. I don't have certificate of character. YES I WILL ATTEND"
 
 it.each(languages)('requests the ID copy in person and still honours the exact earlier invitation (%s)', lang=>{
   const copy = {en:'photocopy of your National ID card',fr:'photocopie de votre carte nationale d’identité',mfe:'fotokopi ou kart idantite nasional'}[lang]
   const privacy = {en:'don’t send documents in chat',fr:'N’envoyez pas de documents ici',mfe:'Pa avoy dokiman isi'}[lang]
   const consent = {en:'YES',fr:'OUI',mfe:'WI'}[lang]
+  const withoutCertificate = {en:'apply for your Certificate of Character (morality) afterwards',fr:'demander votre certificat de moralité ensuite',mfe:'gagn ou sertifika moralite apre'}[lang]
+  const previousId = {
+    en:'Please bring a photocopy of your National ID card and your Certificate of Character (morality). Bring your BRN certificate if you have one. You can attend without a BRN if you’re willing to apply for one. Please don’t send documents in chat.',
+    fr:'Apportez une photocopie de votre carte nationale d’identité et votre certificat de moralité. Si vous avez un BRN, apportez aussi le certificat. Sans BRN, vous pouvez venir si vous êtes prêt à en demander un. N’envoyez pas de documents ici.',
+    mfe:'Amenn enn fotokopi ou kart idantite nasional ek ou sertifika moralite. Si ou ena enn BRN, amenn ou sertifika BRN osi. Si ou pena BRN, ou kapav vini si ou dispoze fer demars pou gagn enn. Pa avoy dokiman isi.',
+  }[lang]
   const previous = {
     en:'Please bring your Certificate of Character (morality) and your BRN certificate if you have one. If you don’t have a BRN yet, you can still attend if you’re willing to apply for one. No need to send documents here.',
     fr:'Apportez votre certificat de moralité et votre certificat BRN si vous en avez un. Sans BRN, vous pouvez quand même venir si vous êtes prêt à en demander un. N’envoyez pas de documents ici.',
@@ -18,13 +25,24 @@ it.each(languages)('requests the ID copy in person and still honours the exact e
   const offer = applicationReceipt(false,lang,window,place)
   expect(offer).toContain(copy)
   expect(offer).toContain(privacy)
+  expect(offer).toContain(withoutCertificate)
   expect(offer).toContain('BRN')
   expect(applicationReceipt(true,lang,window,place)).toContain(copy)
   expect(applicationReceipt(false,lang)).not.toContain(copy)
   const old = offer.split('\n')
   old[old.length-2] = previous
-  for (const sent of [old.join('\n'),offer]) {
+  const oldId=old.slice()
+  oldId[oldId.length-2]=previousId
+  for (const sent of [old.join('\n'),oldId.join('\n'),offer]) {
+    expect(isReceiptInvitation(sent,INTAKE_RECEIPTS,window,place,lang)).toBe(true)
+    expect(isReceiptInvitation('Extra text. '+sent,INTAKE_RECEIPTS,window,place,lang)).toBe(false)
     expect(acceptedWindow(consent,sent,[window],place)?.slot).toBe(window)
+    expect(acceptedWindow(consent,sent,[window],place)?.reply).toBe(interviewConfirmation(window,place,lang))
+    const response=acceptedWindow(certificate,sent,[window],place)
+    if (lang==='en') {
+      expect(response?.slot).toBe(window)
+      expect(response?.reply).toBe(interviewConfirmation(window,place,lang)+'\nYou can attend the interview and apply for your Certificate of Character (morality) afterwards.')
+    } else expect(response).toBeNull()
     expect(acceptedWindow('Maybe',sent,[window],place)).toBeNull()
     expect(acceptedWindow(consent,sent,[{...window,paused:true}],place)).toBeNull()
     expect(acceptedWindow(consent,sent,[window],'Different venue')).toBeNull()
@@ -41,6 +59,25 @@ it.each(languages)('requests the ID copy in person and still honours the exact e
       expect(alternateDateReply(source.replace('10:00','11:00'),[window],place)).toBeNull()
     }
   }
+})
+
+it('requires the whole explicit attendance statement against the original English invitation',()=>{
+  const sent=applicationReceipt(true,'en',window,place)
+  expect(isCertificateAcceptance(certificate)).toBe(true)
+  for (const text of ["I don't have certificate of character","Yes. I don't have certificate of character.",
+    certificate+'?',certificate+' if possible',certificate+' but on another day',certificate+' 👍',
+    certificate.replace('WILL','CANNOT'),certificate.replace('character. ','character.\n'),
+    'No. '+certificate,certificate+'\nStop',certificate.replace('certificate of character','ID')]) {
+    expect(isCertificateAcceptance(text)).toBe(false)
+    expect(acceptedWindow(text,sent,[window],place)).toBeNull()
+  }
+  expect(acceptedWindow(certificate,sent,[{...window,paused:true}],place)).toBeNull()
+  expect(acceptedWindow(certificate,sent,[{...window,autoInvite:false}],place)).toBeNull()
+  expect(acceptedWindow(certificate,sent,[{...window,end:undefined}],place)).toBeNull()
+  expect(acceptedWindow(certificate,sent,[window],'Different venue')).toBeNull()
+  expect(acceptedWindow(certificate,sent.replace('10:00','11:00'),[window],place)).toBeNull()
+  expect(acceptedWindow(certificate,sent.replace(/\s+/g,' '),[window],place)).toBeNull()
+  expect(acceptedWindow(certificate,'Can you come?',[window],place)).toBeNull()
 })
 
 it('compares dates in Mauritius and ignores disabled, paused, same-day and staff-only appointments',()=>{

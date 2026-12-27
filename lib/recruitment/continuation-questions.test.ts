@@ -24,6 +24,13 @@ function ask(text:string,previous:string,prior?:Turn) {
   return {turns:[...pending,sent,...prior?[prior]:[]],previous:sent,pending,facts,settings,diary:[window]}
 }
 afterEach(()=>vi.useRealTimers())
+it('explains applying for a certificate after attending without creating an appointment',()=>{
+  const request=ask('Certificate of character need to apply',offer)
+  const draft=continuationQuestion(request)?.draft
+  expect(draft).toMatch(/attend the interview.*afterwards.*don’t send documents/)
+  expect(draft).not.toMatch(/confirmed|Reply YES|upload/)
+  expect(continuationQuestion({...request,diary:[]})).toBeNull()
+})
 it.each([['yes for the 3rd time','your own vehicle','vehicle'],['Yes, told u','a valid driving licence','licence']])(
   'treats %s only as an answer to the one missing question', (text,question,field)=>{
     const prompt='Thanks for the details. Do you have '+question+'?'

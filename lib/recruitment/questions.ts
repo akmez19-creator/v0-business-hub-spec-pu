@@ -34,6 +34,9 @@ type Topic = 'documents'|'venue'|'time'|'role'|'pay'|'requirements'
 // attachments and unsupported combinations never become a provider prompt.
 export function directTopic(text:string):Topic|null {
   const s=normalize(text).replace(/^(?:hi|hello|bonjour|bonsoir|bonzour|please) /,'').replace(/ (?:please|pls|svp|merci|thanks)$/,'')
+  if (/^(?:(?:i (?:don t|dont|dnt|do not) (?:have|hv)|can i (?:come|attend|apply) without|can i apply for) (?:my |a |the )?(?:morality|certificate of character)(?: yet| later| afterwards)?|certificate of character need to apply)$/.test(s) ||
+      /^(?:je n ai pas (?:de|mon)|puis je venir sans (?:mon|le)|faut il un) certificat de moralite$/.test(s) ||
+      /^(?:eski )?mo (?:pena|bizin|kapav vini san) (?:enn |mo )?sertifika moralite$/.test(s)) return 'documents'
   if (/^(?:what (?:do i (?:need to )?|should i |must i )bring(?: (?:for|to) the interview)?|(?:what|which) documents?(?: (?:are required|are needed|do i need|should i bring|to bring)(?: for the interview)?)?|documents?|do i need (?:a |my )?(?:brn|morality|certificate of character|id copy)|is (?:a )?brn (?:required|compulsory|mandatory)|(?:i )?(?:don t have|dont have|do not have|have no|no) (?:a )?brn(?: yet)?|can i (?:come|attend|apply) without (?:a )?brn|(?:que|qu est ce que je) dois je apporter|quoi (?:apporter|amener)|quels? (?:documents?|papiers?)(?: (?:faut il|apporter|sont necessaires))?|(?:faut il|il faut) un brn|je n ai pas de brn|ki (?:dokiman|document|papie|papier)(?: mo bizin(?: amene| amenn)?)?|ki mo bizin (?:amene|amenn)|(?:eski )?(?:mo )?(?:bizin|pena) (?:enn )?brn)$/.test(s)) return 'documents'
   if (/^(?:where (?:is|s|will) (?:it|the interview|your office)(?: be| take place| located)?|where (?:you are|are you) located|where should i (?:come|go)|(?:interview |office )?(?:address|location|venue|map|pin)|(?:can you |please )?send (?:me )?(?:the |your )?(?:location|address|map|pin)|ou (?:est|aura lieu|se passe) (?:l entretien|votre bureau)|adresse(?: du bureau)?|kot (?:interview|biro|zot ete|mo bizin vini))$/.test(s)) return 'venue'
   if (/^(?:(?:when|what time|which day|what date) (?:is|s|will be) (?:it|the (?:next )?interview)|interview (?:date|time)|what time|quand (?:est|aura lieu) l entretien|(?:a )?quelle heure(?: pour l entretien)?|(?:ki ler|kan|ki zour)(?: (?:ena )?interview)?)$/.test(s)) return 'time'
@@ -47,7 +50,7 @@ export function interviewLanguage(text:string,previous:string,reading?:Reading|n
   if (reading) return reading.language
   const language=customerLanguage([text])
   if (language==='Mauritian Kreol' || /\b(?:mo|pena|bizin|kot|ki|konbien|wiii*)\b/i.test(text)) return 'mfe'
-  if (language==='French' || /\b(?:bonjour|quels?|quelle|apporter|faut|salaire|entretien|adresse|oui)\b/i.test(text)) return 'fr'
+  if (language==='French' || /\b(?:bonjour|quels?|quelle|apporter|faut|salaire|entretien|adresse|oui|certificat de moralite)\b/.test(normalize(text))) return 'fr'
   if (language==='English'||/\b(?:what|where|when|how|which|please|yes)\b/i.test(text)) return 'en'
   if (/\b(?:nou|eski|veyikil)\b/i.test(previous)) return 'mfe'
   if (/\b(?:vous|votre|merci)\b/i.test(previous)) return 'fr'
