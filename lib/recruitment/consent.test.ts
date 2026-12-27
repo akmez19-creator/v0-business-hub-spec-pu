@@ -167,6 +167,8 @@ async function splitReply(first:string, second:string, prompt=paired, change:Rec
 
 it.each([
   ['Yes I have','Full time',paired,'Which town or village'],
+  ['Part time work','Yes a valid license',paired,'Which town or village'],
+  ['Yes I have valide license','I am looking for part time job',paired,'Which town or village'],
   ['I have a car','Curepipe','Do you have your own vehicle? Which town or village do you live in?','driving licence'],
 ])('uses the second plain text answer to a quoted paired intake prompt (%s)',async(first,second,prompt,next)=>{
   await splitReply(first,second,prompt)
@@ -184,6 +186,8 @@ it.each([
   ['Yes I have','Full time',paired,{text:{body:'No'}},2],
   ['Yes I have','Part time or full time',paired,{},2],
   ['Yes I have','No, expired',paired,{},2],
+  ['Yes a valid license','I am looking for part time job or full time',paired,{},2],
+  ['Part time work','Yes a valid license?',paired,{},2],
   ['Yes I have','Full time, cancel my order',paired,{},2],
   ['Yes','Yes',offer,{},2],
 ] as const)('holds unsafe or conflicting split quote answers %s / %s',async(first,second,prompt,change,gap)=>{

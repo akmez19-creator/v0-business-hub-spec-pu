@@ -18,7 +18,8 @@ const receipts = {
     'Mersi, nou finn gagn ou aplikasyon isi dan chat. Nou finn note ki ou pe rod travay part-time.',
   ],
 } as const
-export const INTAKE_RECEIPTS = [...originalReceipts, ...receipts.full, ...receipts.part]
+const flexibleReceipt='Thanks, we’ve received your application. I’ve noted that either full-time or part-time work would suit you.'
+export const INTAKE_RECEIPTS = [...originalReceipts, ...receipts.full, ...receipts.part, flexibleReceipt]
 const review = [
   'Our team will review your details.',
   'Notre équipe examinera vos informations.',
@@ -44,6 +45,12 @@ function offer(window: Slot | undefined, place: string, lang: Lang) {
   if (!window?.autoInvite || window.paused || !window.end || !place.trim() ||
       !(Date.parse(window.start) > Date.now() + 3600000 && Date.parse(window.end) > Date.parse(window.start))) return ''
   return '\n\n' + invitation(window, place, lang)
+}
+
+// Never assign a preferred schedule just to generate an invitation.
+export function flexibleInvitation(window: Slot | undefined, place: string) {
+  const invite=offer(window,place,'en')
+  return invite ? flexibleReceipt+invite : null
 }
 
 export function applicationReceipt(part: boolean, lang: Lang, window?: Slot, place = '') {

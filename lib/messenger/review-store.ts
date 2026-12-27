@@ -83,14 +83,18 @@ export async function loadMessengerReview(days: 1 | 30 = 30): Promise<MessengerR
       pageId: row.pageId, customer: row.notice ? null : { id: row.psid }, updatedTime: row.lastAt.toISOString(),
       snapshotMid: row.snapshotMid, snippet: row.ownershipBody?.trim() ?? '', lastFromCustomer: true,
     })), client)
-    // Review contains unanswered turns only. Ownership blocks sales drafts,
-    // but these rows must stay visible until a real reply arrives.
-    return rows.map(({ ownershipBody: _body, snapshotMid: _mid, ...row }, index) => ({
-      ...row,
-      ...(ownership[index]?.recruitment ? { recruitment: true } : {}),
-      lastAt: row.lastAt.toISOString(),
-      incomingAt: row.incomingAt.toISOString(),
-    }))
+    // An applicant can be the last sender after acknowledging a verified
+    // reply. Keep every unverified or still-unanswered exchange in review.
+    return rows.flatMap(({ ownershipBody: _body, snapshotMid: _mid, ...row }, index) => {
+      const current = ownership[index]
+      if (current?.recruitment && current.recruitmentAnswered) return []
+      return [{
+        ...row,
+        ...(current?.recruitment ? { recruitment: true } : {}),
+        lastAt: row.lastAt.toISOString(),
+        incomingAt: row.incomingAt.toISOString(),
+      }]
+    })
   } finally {
     await client.end().catch(() => {})
   }

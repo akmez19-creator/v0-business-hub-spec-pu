@@ -72,14 +72,18 @@ function questions(text: string): Question[] {
 const manualVehicle=new Set([
   'Thanks for sending your details. Do you have your own vehicle for deliveries?',
   'Thanks for sending your application. Do you have your own vehicle for deliveries?',
+  'Thanks for sharing your application. Would you be using your own vehicle for deliveries?',
 ])
-const manualLicence='Thanks for sending your details. Is your driving licence currently valid?'
+const manualLicence=new Set([
+  'Thanks for sending your details. Is your driving licence currently valid?',
+  'Thanks for sharing your application details. Is your driving licence currently valid?',
+])
 const sharedLicence='Thanks for sharing your vehicle and availability. Do you have a valid driving licence?'
 const formPrefix='Thanks for sending your rider application details. '
 const opening='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
 
 export function isFormQuestion(text:string) {
-  return manualVehicle.has(text) || text===manualLicence || text===sharedLicence || text.startsWith(formPrefix)
+  return manualVehicle.has(text) || manualLicence.has(text) || text===sharedLicence || text.startsWith(formPrefix)
 }
 
 export function intakeConfirmation(previous:string, text:string) {
@@ -100,7 +104,7 @@ export function intakeConfirmation(previous:string, text:string) {
   const affirmative=/^yes(?:,? i (?:do|have|do have|have one))?$/.test(answer)
   if ((manualVehicle.has(previous) || previous===formPrefix+'Do you have your own vehicle?') && affirmative)
     return {vehicle:'own' as const}
-  if ((previous===manualLicence || previous===sharedLicence || previous===formPrefix+'Do you have a valid driving licence?') &&
+  if ((manualLicence.has(previous) || previous===sharedLicence || previous===formPrefix+'Do you have a valid driving licence?') &&
       (affirmative || /^yes,? more than [1-9]\d? ?(?:yrs?|years?)$/.test(answer))) return {licence:'valid' as const}
   if ((previous==='Thanks for the details. Do you have your own vehicle?' || manualVehicle.has(previous) ||
        previous===formPrefix+'Do you have your own vehicle?') &&
@@ -117,7 +121,7 @@ export function intakeConfirmation(previous:string, text:string) {
 }
 
 export function isIntakePrompt(text:string) {
-  return manualVehicle.has(text) || text===manualLicence || questions(text).length>0
+  return manualVehicle.has(text) || manualLicence.has(text) || questions(text).length>0
 }
 
 // Ask for a precise village only after an actual home question. Don't
@@ -131,6 +135,18 @@ export function needsHomeClarification(text: string, previous: string) {
   if (current && town(current[1])) return true
   const places = s.replace(/^i (?:live|stay|reside) (?:in|at) /, '').split(/ (?:or|ou|ouswa|and|et|ek) /)
   return places.length === 2 && places.every(name => !!town(name))
+}
+
+// "Leave at" can mean a departure time. Only interpret this spelling
+// inside the paired vehicle/home answer, with one exact town and no extras.
+function promptedHome(text:string, pending:Question[]) {
+  if (!pending.includes('home') || !/^[\p{L}0-9 ’',.!-]+$/u.test(text)) return null
+  const s=words(text)
+  const repeated=/^(?:[2-9] times )?i told you am from (.+)$/.exec(s)
+  const combined=pending.includes('vehicle') && /^yes i have my own (?:car|vehicle) and i leave at (.+)$/.exec(s)
+  const place=repeated?.[1] ?? (combined && combined[1])
+  if (!place || /\d/.test(place)) return null
+  return town(place) ?? (place.endsWith(' village') ? town(place.slice(0,-8)) : null)
 }
 
 // Short answers can run together in one bubble, in either order. Only accept
@@ -168,6 +184,13 @@ const NO = /^(?:no|non|pena|no i do not|no i don t)$/
 const CORRECTION = /^(?:actually|sorry|correction|i meant|in fact|now|i now|en fait|aster)\b/
 const UNCERTAIN = /\b(?:if|maybe|perhaps|si mo|si j|not sure|unsure|do i need|do you|my friend|my brother|my husband|my wife)\b/
 const IDENTIFIER = /\b(?:passport|nic|national id|id card|(?:licen[cs]e|permis?|id) (?:no|number|numero|\d+))\b/
+
+// Only use this with a verified licence prompt. Match the whole answer so
+// a question, condition, second request or third-party licence cannot qualify.
+export function isPositiveLicenceAnswer(text:string) {
+  return /^[a-z ,.!-]+$/i.test(text) &&
+    /^(?:yes )?(?:i (?:do )?have )?(?:a )?valide? (?:driving )?licen[cs]e$/.test(words(text))
+}
 
 function vehicleAnswer(s: string, asked: boolean) {
   let own = false, none = false
@@ -229,7 +252,7 @@ export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): I
     const confirmsVehicle = pending.length===1 && pending[0]==='vehicle' &&
       /^yes i (?:do )?have$/.test(words(text)) && !text.includes('?')
     const compact = shortVehicleAnswer(answer, pending)
-    const home = compact?.home ?? homeAnswer(answer, pending.includes('home'), allowTown || corrected)
+    const home = compact?.home ?? promptedHome(text,pending) ?? homeAnswer(answer, pending.includes('home'), allowTown || corrected)
     const vehicle = confirmsVehicle ? 'own' : compact?.vehicle ?? vehicleAnswer(s, pending.includes('vehicle'))
     const licence = LICENCE.exec(s)
     const full = /\b(?:full ?time|temps plein|plein temps)\b/.test(s)
@@ -248,7 +271,13 @@ export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): I
     const licenceAnswer = /^yes i (?:do since ((?:19|20)\d\d)|(?:do )?have)$/.exec(words(text))
     const hasLicence = licenceAnswer && !text.includes('?') && (!licenceAnswer[1] || Number(licenceAnswer[1]) <= new Date().getFullYear()) &&
       pending.every(q => q==='licence'||q==='availability')
-    if (pending.includes('licence') && (hasLicence || (pending.length===1 && s==='yes private car') || /^yes (?:it (?:is|s) valid|licen[cs]e for (?:motorcycle|car|bus)(?: (?:private car|and bus|and motorcycle)){0,2})$/.test(s))) {
+    const workAndLicence = pending.includes('availability') && /^[a-z ,.!-]+$/i.test(text) &&
+      (/^i can work (?:full|part) ?time and yes i (?:do )?have a valide? (?:driving )?licen[cs]e(?: thanks| thank you| thank your q)?$/.test(words(text)) ||
+       (pending.length===2 && /^yes i have the valid (?:driving )?licen[cs]e yes (?:full|part) ?time$/.test(words(text))))
+    if (pending.includes('licence') && (isPositiveLicenceAnswer(text) || workAndLicence)) {
+      if (facts.licence !== 'invalid') facts.licence='valid'
+      given.add('licence')
+    } else if (pending.includes('licence') && (hasLicence || (pending.length===1 && s==='yes private car') || /^yes (?:it (?:is|s) valid|licen[cs]e for (?:motorcycle|car|bus)(?: (?:private car|and bus|and motorcycle)){0,2})$/.test(s))) {
       facts.licence = facts.licence === 'invalid' ? null : 'valid'
       given.add('licence')
     } else if (licence) {

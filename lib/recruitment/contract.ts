@@ -43,6 +43,7 @@ export type Applicant = {
 }
 export type JobCommentSummary = {id:string, business:string, at:string, text:string, answered:boolean, hidden:boolean}
 export type Desk = {
+  interviews?: { invited: number, booked: number, awaiting: number, responded: number, before: number }
   jobComments?: JobCommentSummary[]
   capacity?: { used: number, limit: number, queued: number }
   role: Role

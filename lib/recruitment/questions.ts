@@ -78,6 +78,20 @@ function preferredDay(text:string,previous:string,diary:Slot[],place:string) {
   if (candidates.length!==1) return null
   return local(lang,'Please confirm the following visit.','Merci de confirmer le rendez-vous suivant.','Konfirm sa randevou-la.')+'\n\n'+invitation(candidates[0],place,lang)
 }
+// Accept a branch question only as part of an existing interview exchange.
+// A home area alone is not a request for a different venue.
+function asksAboutVenue(text:string, place:string) {
+  const parts=text.split(/\n+|\?+/).map(normalize).filter(Boolean)
+  if (parts.length>3) return false
+  const distance=(part:string)=>{
+    const town=/^([a-z]+(?: [a-z]+){0,3}) is too far$/.exec(part)?.[1]
+    return !!town && (' '+normalize(place)+' ').includes(' '+town+' ')
+  }
+  const branch=(part:string)=>/^(?:you don t have|you dont have|do you have) (?:any )?other branch(?:e|es)?$/.test(part)
+  return parts.some(part=>distance(part)||branch(part)) &&
+    parts.every(part=>distance(part)||branch(part)||/^i live in the (?:north|nord)$/.test(part))
+}
+
 // No answers from model prose. Offer and confirmation text always comes from
 // the current diary, even if the applicant mentions a different date or venue.
 export function jobQuestion({text,previous,facts,settings,diary,booked,acknowledged,reading}:Enquiry) {
@@ -97,6 +111,14 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
   if (!booked && settings.collect && acknowledged) {
     const offered=offeredInterview(previous,diary,settings.location)
     if (offered && Date.parse(offered.slot.start)>Date.now()+3600000) {
+      // Repeat only the verified invitation. A proposed time or a location
+      // concern is neither consent nor a change to the diary.
+      const timeQuestion=/^at (?:(?:[01]?\d|2[0-3])[.:][0-5]\d|(?:0?[1-9]|1[0-2])[.:][0-5]\d *(?:am|pm)) is that possible[?.!]*$/i.test(text.trim())
+      if (timeQuestion || asksAboutVenue(text,settings.location)) {
+        const answer=timeQuestion ? 'Your invitation covers the time window shown below.'
+          : 'The address below is the venue for this interview. I don’t have another confirmed venue to offer.'
+        return answer+'\n\n'+invitation(offered.slot,settings.location,offered.lang)
+      }
       // Someone who suggests another time has not agreed to this one.
       // Re-present the exact live offer only if they mention attending within it.
       const day='(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)'
@@ -166,9 +188,10 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
     const next=intakeQuestions(facts,'en').find(q=>!withLicence || !q.includes('driving licence'))
     return next ? answer+' '+next : answer
   }
+  const interviewPlace=/^(?:kindly |please )?let me (?:kwn|know) the place where the interview is being (?:carried out|held)(?: plz| please| pls)?$/.test(s)
   const pieces=linesIn.join('\n').split(/[?\n]+/u).map(v=>v.trim()).filter(Boolean)
   if (!pieces.length || pieces.length>3) return null
-  const topics=new Set(pieces.map(directTopic))
+  const topics=new Set<Topic|null>(interviewPlace ? ['venue'] : pieces.map(directTopic))
   // A free-form question can use only an approved topic. The model cannot
   // choose a date, supply an amount, change a stage or confirm an interview.
   const intent=reading?.intent

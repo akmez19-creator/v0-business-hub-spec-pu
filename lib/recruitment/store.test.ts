@@ -1185,3 +1185,97 @@ it('only finishes the courtesy after the matching receipt while keeping its stag
   expect((await desk()).applicants[0].replyState).toBe('review')
   expect((await pg.query('select count(*)::int as n from recruitment.turns where resolved')).rows).toEqual([{n:0}])
 })
+
+// Use the provider's actual chronology (the fixtures otherwise settle "now"
+// while inserting backdated messages), including the tracked invitation.
+async function beforeOk(channel:'messenger'|'whatsapp'='messenger') {
+  const {applicationReceipt}=await import('./application')
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","intake":"open"}'::jsonb`)
+  await openInterviewWindow()
+  const {slots:[slot],settings}=await desk()
+  const offer=applicationReceipt(false,'en',slot,settings.location)
+  const applicant=await pg.query<{id:string}>(`insert into recruitment.applicants(channel,business,contact,name)
+    values($1,'MBM',$2,'Example') returning id`,[channel,person])
+  const id=applicant.rows[0].id
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,status,reply,outbound_id,sent_at)
+    values($1,'application',$2,now()-interval '115 seconds','Full time','sent',$3,'offer',now()-interval '100 seconds')`,
+    [channel,id,offer])
+  if (channel==='messenger') await message('offer',offer,101,'out')
+  else {
+    await pg.query("insert into whatsapp_conversations values($1,$2,'Applicant',now())",[number,person])
+    await pg.query(`insert into whatsapp_messages values($1,$2,'offer','out',$3,now()-interval '101 seconds',
+      '{}',null,null,'text','delivered')`,[number,person,offer])
+  }
+  const say=async(mid:string,body:string,seconds:number)=>{
+    if(channel==='messenger') return message(mid,body,seconds)
+    const raw={type:'text',from:person,id:mid,text:{body},_inbox:{contentSource:'webhook'}}
+    await pg.query(`insert into whatsapp_messages values($1,$2,$3,'in',$4,now()-$5*interval '1 second',
+      $6::jsonb,null,null,'text',null)`,[number,person,mid,body,seconds,JSON.stringify(raw)])
+  }
+  return {id,slot,say}
+}
+
+it.each(['messenger','whatsapp'] as const)('books only the final explicit Yes after a separate Ok on %s',async channel=>{
+  const {id,slot,say}=await beforeOk(channel)
+  await say('ack','Ok',22)
+  await ingest(db)
+  expect(await reserve(db,id,{inbound:'ack'})).toBeNull()
+  expect((await desk()).slots[0].booked).toBe(0)
+  await say('consent','Yes',12)
+  await ingest(db)
+  expect(await contextForReading(db,id,'consent')).toBeNull()
+  const {previewRecovery}=await import('./delivery')
+  expect((await previewRecovery(db,id,'consent'))?.appointment).toBe(slot.id)
+  expect((await desk()).slots[0].booked).toBe(0)
+  const reply=await reserve(db,id,{inbound:'consent'})
+  expect(reply?.text).toContain('interview is confirmed')
+  expect(await reserve(db,id,{inbound:'consent'})).toBeNull()
+  expect((await desk()).slots[0].booked).toBe(1)
+})
+
+it.each([
+  ['Yes','Ok'],['OK?','YES'],['Okay','YES'],['Ok','Yes?'],['Ok','Yes if possible'],
+  ['Ok','Yes on Tuesday'],['Ok','Yes please'],['Ok','Yes, cancel my order'],
+])('does not book nearby variants %s then %s',async (first,second)=>{
+  const {id,say}=await beforeOk()
+  await say('first',first,22)
+  await say('second',second,12)
+  await ingest(db)
+  await reserve(db,id,{inbound:'second'})
+  expect((await desk()).slots[0].booked).toBe(0)
+})
+
+it.each(['outside exchange','same time','third bubble','native question','question','newer reply',
+  'held','failed','unknown','takeover','already booked','paused','date changed','referral','quoted','attachment'])(
+  'preserves consent protections on OK then YES with %s',async scenario=>{
+    const {id,slot,say}=await beforeOk()
+    await say('ack','OK',scenario==='outside exchange'?80:22)
+    if (scenario==='third bubble') await say('extra','Ok',18)
+    if (scenario==='question') await say('extra','Any other day?',18)
+    if (scenario==='native question') await message('native','Do you have a car?',18,'out')
+    await say('consent','YES',12)
+    if (scenario==='same time') await pg.exec("update messenger_messages set created_at=(select created_at from messenger_messages where mid='consent') where mid='ack'")
+    if (scenario==='referral') await pg.exec(`update messenger_messages set raw=raw||'{"referral":{"ad_id":"1234"}}' where mid='ack'`)
+    if (scenario==='quoted') await pg.exec(`update messenger_messages set raw=jsonb_set(raw,'{message,reply_to}','{"mid":"another"}') where mid='consent'`)
+    if (scenario==='attachment') await pg.exec(`update messenger_messages set raw=jsonb_set(raw,'{message,attachments}','[{}]') where mid='ack'`)
+    await ingest(db)
+    if (scenario==='newer reply') await message('native','Staff replied',4,'out')
+    if (scenario==='held') await pg.exec("update recruitment.turns set reason='Staff review' where inbound_id='ack'")
+    if (scenario==='failed'||scenario==='unknown') await pg.query("update recruitment.turns set status=$1 where inbound_id='application'",[scenario])
+    if (scenario==='takeover') await save({type:'take',id},store)
+    if (scenario==='already booked') await save({type:'book',id,slotId:slot.id})
+    if (scenario==='paused') await save({type:'windowState',id:slot.id,paused:true})
+    if (scenario==='date changed') await pg.exec("update recruitment.slots set starts=starts+interval '1 day'")
+    expect(await reserve(db,id,{inbound:'consent'})).toBeNull()
+    expect((await desk()).slots[0].booked).toBe(scenario==='already booked'?1:0)
+  })
+
+it.each(['failed','unknown','pending'])('requires a successful WhatsApp offer before split consent (%s)',async status=>{
+  const {id,say}=await beforeOk('whatsapp')
+  await say('ack','Ok',22)
+  await say('consent','Yes',12)
+  await ingest(db)
+  await pg.query("update whatsapp_messages set status=$1 where id='offer'",[status])
+  expect(await reserve(db,id,{inbound:'consent'})).toBeNull()
+  expect((await desk()).slots[0].booked).toBe(0)
+})

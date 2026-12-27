@@ -8,9 +8,10 @@ import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
 import { HOURLY_REPLY_LIMIT, WAITING, maxWait } from './pending'
-import { channelHistory, type ReplyEvidence } from './channel-history'
+import { channelHistory, isFollowUpTurn, type ReplyEvidence } from './channel-history'
 import { staffFormReply } from './staff-form'
 import { routineReply, reviewAfterReply } from './follow-up-replies'
+import { interviewSummary } from './interview-summary'
 import { jobQuestion } from './questions'
 import { alternateDateReply } from './invitations'
 import type { Reading } from './understand'
@@ -193,7 +194,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     }
     const messages:Applicant['messages']=[]
     for (const t of history.slice().reverse()) {
-      messages.push({direction:'in',text:t.body,at:t.received.toISOString()})
+      if (!isFollowUpTurn(t)) messages.push({direction:'in',text:t.body,at:t.received.toISOString()})
       if (t.reply && t.sent_at) messages.push({direction:'out',text:t.reply,at:t.sent_at.toISOString()})
       if (t.team?.form) messages.push({direction:'out',at:t.team.at.toISOString(),text:'The team sent the rider application form outside Recruitment.'})
     }
@@ -216,7 +217,10 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
   })
   const activity=(await db.query('select actor,at,action from recruitment.activity order by revision desc limit 100')).rows
     .map(row=>({actor:row.actor,at:row.at.toISOString(),action:row.action}))
-  return {role:actor.role, revision:c.revision,settings:c.settings,slots:diary,applicants,activity,capacity}
+  const interviews=rows.some(r=>r.channel!=='manual')
+    ? await interviewSummary(db,diary,c.settings.location)
+    : {invited:0,booked:0,responded:0,awaiting:0,before:0}
+  return {role:actor.role, revision:c.revision,settings:c.settings,slots:diary,applicants,activity,capacity,interviews}
 }
 
 const slotDate=(start:string)=>new Date(start).toLocaleString('en-GB',{timeZone:'Indian/Mauritius',dateStyle:'medium',timeStyle:'short'})

@@ -82,6 +82,30 @@ describe('Recruitment overview', () => {
     expect(overview(source)).toContain('aria-label="Needs attention, 3 applications"')
   })
 
+  it.each(['admin', 'storekeeper'] as const)('shows invitation outcomes separately from reply filters for %s', role => {
+    const interviews = { invited: 6, booked: 2, awaiting: 3, responded: 1, before: 1 }
+    const html = overview({ ...base, role, interviews }, 'review')
+    const section = html.match(/<section[^>]+aria-label="Interview invitations"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? ''
+    const text = section.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+    expect(text).toContain('6 applicants invited')
+    expect(text).toContain('latest invitation sent')
+    expect(text).toContain('Booked 2 Replied, no booking 1 Awaiting applicant 3')
+    expect(text).toContain('1 applicant has no recorded invitation or booking.')
+    expect(section).not.toMatch(/<button|<input|<form|Needs attention|Rider-/)
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(1)
+    expect(html).toContain('aria-label="Needs attention, 1 application"')
+  })
+
+  it('distinguishes no invitations from missing metrics and keeps the overview out of the applicant detail', () => {
+    const interviews = { invited: 0, booked: 0, awaiting: 0, responded: 0, before: 7 }
+    const empty = overview({ ...base, interviews })
+    expect(empty).toContain('0 applicants invited')
+    expect(empty).toContain('7 applicants have no recorded invitation or booking.')
+    expect(empty).not.toMatch(/NaN|Infinity|flex-grow/)
+    expect(overview(base)).not.toContain('Interview invitations')
+    expect(detail()).not.toContain('Interview invitations')
+  })
+
   it('shows separate public comment totals and keeps hidden content, phone numbers and links out of the storekeeper view', () => {
     const comment = { id: 'post_123', business: 'MBM', at: sample.lastAt, text: 'Apply now +230 5 000 1111', answered: false, hidden: false }
     const jobComments = [comment, { ...comment, id: 'two', answered: true, text: 'Thanks 50001111' },

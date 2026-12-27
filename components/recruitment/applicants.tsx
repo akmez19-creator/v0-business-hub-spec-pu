@@ -66,8 +66,36 @@ export function RecruitmentOverview({ desk, filter, onFilter }: {
       </button>)}
     </div>
     <small>{replyHints[filter]}</small>
+    {desk.interviews && <InterviewOverview totals={desk.interviews} />}
     <JobComments desk={desk} />
   </div>
+}
+
+function InterviewOverview({ totals }: { totals: NonNullable<Desk['interviews']> }) {
+  const outcomes = [
+    { label: 'Booked', count: totals.booked, color: 'bg-[var(--mint)]' },
+    { label: 'Replied, no booking', count: totals.responded, color: 'bg-sky-300' },
+    { label: 'Awaiting applicant', count: totals.awaiting, color: 'bg-amber-200' },
+  ]
+  return <section className="mt-4 border-t border-[var(--line)] pt-3" aria-label="Interview invitations">
+    <div className={s.spread}>
+      <h3>Interview invitations</h3>
+      <span className={s.pill}>{totals.invited} {totals.invited === 1 ? 'applicant' : 'applicants'} invited</span>
+    </div>
+    <small>These totals cover all applicants and count only the latest invitation sent to each person.</small>
+    {totals.invited > 0 && <div aria-hidden="true" className="mt-3 flex h-1.5 overflow-hidden rounded-full">
+      {outcomes.map(({ label, count, color }) => <span key={label} className={color} style={{ flexGrow: count }} />)}
+    </div>}
+    <dl className="my-2 grid grid-cols-3 gap-2">
+      {outcomes.map(({ label, count, color }) => <div key={label} className="flex flex-col-reverse justify-end">
+        <dt className="text-xs leading-snug text-[var(--soft)]">{label}</dt>
+        <dd className="flex items-center gap-1.5 text-xl font-semibold tabular-nums">
+          <span aria-hidden="true" className={'size-2 shrink-0 rounded-full ' + color} />{count}
+        </dd>
+      </div>)}
+    </dl>
+    <small>{totals.before} {totals.before === 1 ? 'applicant has' : 'applicants have'} no recorded invitation or booking.</small>
+  </section>
 }
 
 function JobComments({ desk }: { desk: Desk }) {

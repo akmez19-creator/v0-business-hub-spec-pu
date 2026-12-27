@@ -6,7 +6,7 @@ import { acceptedWindow } from './invitations'
 import { verifiedAdTextSql } from './ad-text'
 import { pendingReplies } from './pending'
 import { isStaffForm } from './staff-form'
-import { intakeFacts, isIntakePrompt } from './intake'
+import { intakeFacts, isIntakePrompt, isPositiveLicenceAnswer } from './intake'
 import type { Slot } from './contract'
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
 
@@ -64,8 +64,8 @@ function splitIntake(prompt:string, first:string, second:string) {
   const facts=intakeFacts([{role:'team',text:prompt},{role:'applicant',text:first},{role:'applicant',text:second}])
   if (/driving licen[cs]e\?/i.test(prompt) && /full-time or part-time work\?/i.test(prompt)) {
     return facts.licence==='valid' && !!facts.availability &&
-      parts.some(s=>/^(?:yes )?(?:i (?:do )?have(?: a (?:valid )?(?:driving )?licen[cs]e)?|valid (?:driving )?licen[cs]e)$/.test(s)) &&
-      parts.some(s=>/^(?:part|full)[ -]?time$/.test(s))
+      parts.some(s=>isPositiveLicenceAnswer(s) || /^(?:yes )?(?:i (?:do )?have(?: a (?:valid )?(?:driving )?licen[cs]e)?|valid (?:driving )?licen[cs]e)$/.test(s)) &&
+      parts.some(s=>/^(?:i am looking for )?(?:part|full)[ -]?time(?: work| job)?$/.test(s))
   }
   return /own vehicle\?/i.test(prompt) && /which town or village do you live in\?/i.test(prompt) &&
     facts.vehicle==='own' && !!facts.home &&
