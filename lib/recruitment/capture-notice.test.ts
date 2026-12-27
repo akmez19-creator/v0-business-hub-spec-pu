@@ -92,3 +92,51 @@ it.each(['My order is in Vacoas','Stop','Yes','Can I come on Tuesday?','I live a
   await setup(false,text)
   expect(await queue()).toEqual([])
 })
+
+async function referred(company=false, nested=false) {
+  await setup(company)
+  const ref={ad_id:'101',source:'ADS',type:'OPEN_THREAD'}
+  await pg.query(`update messenger_messages set created_at=date_trunc('milliseconds',created_at),
+    raw=jsonb_set(raw,$1::text[],$2::jsonb)||jsonb_build_object('timestamp',floor(extract(epoch from created_at)*1000))
+    where mid=$3`,[nested?'{message,referral}':'{referral}',ref,company?'vehicle':'last'])
+  await pg.exec('update recruitment.turns t set received=m.created_at from messenger_messages m where t.inbound_id=m.mid')
+}
+
+it.each([[false,false],[true,true]])('accepts a native registered job referral with a capture notice · %#',async(company,nested)=>{
+  await referred(company,nested)
+  await pg.exec('delete from inbox_ad_clicks')
+  expect(await queue()).toEqual([{id,inbound:'last'}])
+  const claim=await send()
+  expect(claim?.text).toMatch(company?/can’t confirm whether a company vehicle/:/rider recruitment.*own vehicle/)
+  expect((await desk()).applicants[0]).toMatchObject({stage:'new',slotId:null})
+  expect(await send()).toBeNull()
+})
+it.each([
+  "update recruitment.control set settings=settings||'{\"adIds\":[]}'::jsonb",
+  "update inbox_ad_clicks set ad_id='888'",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,referral}','{\"ad_id\":\"900\"}') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{referral,source}','\"SHORTLINK\"') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{referral,type}','\"OTHER\"') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,mid}','\"different\"') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,text}','\"My order\"') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,attachments}','[]') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,reply_to}','{}') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,is_forwarded}','true') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{recipient,id}','\"other\"') where mid='last'",
+  "update messenger_messages set raw=jsonb_set(raw,'{sender,id}','\"other\"') where mid='last'",
+  "update messenger_messages set raw=raw||'{\"timestamp\":123}'::jsonb where mid='last'",
+  "update messenger_messages set raw=raw||'{\"postback\":{}}'::jsonb where mid='last'",
+  "update messenger_messages set raw=raw||'{\"referral\":null}'::jsonb where mid='last'",
+  "update messenger_messages set raw=raw||'{\"message\":null}'::jsonb where mid='last'",
+  "update messenger_messages set raw=raw||'{\"imported\":true}'::jsonb where mid='last'",
+  "update messenger_messages set attachments='[{}]' where mid='last'",
+  "update messenger_messages set is_echo=true where mid='last'",
+  "update messenger_messages set app_id='other' where mid='last'",
+  "update messenger_messages set body='Staff response' where mid='capture'",
+  "insert into messenger_messages select page_id,psid,'other','out','Staff answer',now(),'{}',false,null,null from messenger_messages limit 1"
+])('holds changed or unverified native job referrals before reservation · %#', async sql=>{
+  await referred()
+  expect(await queue()).toEqual([{id,inbound:'last'}])
+  await pg.exec(sql)
+  expect(await send()).toBeNull()
+})

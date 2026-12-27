@@ -167,3 +167,28 @@ describe('continuing after a staff form',()=>{
     expect(JSON.stringify(dialogueMessages([incoming('Part time'),brief,prompt]))).not.toContain(brief.body)
   })
 })
+
+it('asks only for clarification on a returned form with prior part-time experience and a multi-part address',()=>{
+  const filled=[
+    'Please find my details:',
+    '- Full name: Example Applicant',
+    '- Age: 30',
+    '- Residential area: Example Road, District, Test Town.',
+    '- Contact number: 50000000',
+    '- Driving licence (Car / Motorcycle / Both): Both',
+    '- Own vehicle (Yes / No): Yes',
+    '- Type of vehicle: Car/ Vanette/ Motorcycle',
+    '- Previous delivery experience: about 5 years part time deluvery with an online company',
+    '- Currently employed (Yes / No): Yes',
+    '- Availability (Full-time / Part-time): Part time',
+    '- Earliest starting date: 22 April 2099(as soon as possible)',
+    'Thank you!'
+  ].join('\n')
+  const answer=(text:string)=>staffFormReply({text,settings,window})
+  expect(answer(filled)).toMatch(/town or village.*licence currently valid/)
+  expect(answer(filled)).not.toMatch(/50000000|Example|Town|invited|interview|Reply YES/)
+  for(const text of [filled+'\nCall me',filled.replace('Both): Both','Both): No'),filled.replace(': Yes',': No'),
+      filled+'\nStop',filled.replace('Part time','Part time but only Sunday'),filled.replace('Test Town','Test Town or Port Louis'),
+      filled.replace('about 5','my order 5'),filled.replace('Thank you!','Full name: Other')])
+    expect(answer(text)).toBeNull()
+})

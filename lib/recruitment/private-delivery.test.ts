@@ -450,6 +450,126 @@ it.each(["update recruitment.slots set paused=true",
   await unchanged()
 })
 
+async function repeatedTuesday(answer='Yes I can attend on Tuesday') {
+  const slot=await prepareInterview()
+  const tuesday=new Date(slot.start)
+  tuesday.setUTCDate(tuesday.getUTCDate()+(9-tuesday.getUTCDay())%7)
+  slot.start=tuesday.toISOString()
+  slot.end=new Date(+tuesday+7200000).toISOString()
+  await pg.query('update recruitment.slots set starts=$1',[slot.start])
+  await pg.query('update recruitment.control set settings=settings||$1::jsonb',[
+    {interviewWindows:{[slot.id]:{end:slot.end,autoInvite:true}}}])
+  const suffix='\n\n'+invitation(slot,'Test office','en')
+  await setup('Thanks for completing the rider application.'+suffix,answer)
+  const repeat='Just to make sure I have the right date, please reply YES on its own to the invitation below. Nothing has been booked yet.'+suffix
+  const stamp=Math.floor(Date.now()/1000)-1110
+  const body='Yes I can'
+  const raw={type:'text',id:'initial',from:contact,text:{body},timestamp:String(stamp),
+    _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+  await pg.query("insert into whatsapp_messages values ($1,$2,'initial','in',$3,$4,$5,null,'text',null,null),($1,$2,'repeat','out',$6,$7,$8,null,'text','read',null)",
+    [owner,contact,body,new Date(stamp*1000),raw,repeat,new Date((stamp+100)*1000),localSend])
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reply,status,outbound_id,claimed,sent_at)
+    values ('whatsapp','initial',$1,$2,$3,$4,'sent','repeat',$5,$6)`,[id,new Date(stamp*1000),body,repeat,
+      new Date((stamp+99)*1000),new Date((stamp+101)*1000)])
+  return slot
+}
+it('books only the repeated Tuesday window on explicit, matching weekday consent after a previous check',async()=>{
+  const slot=await repeatedTuesday()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('interview is confirmed for Tuesday'))
+  expect((await desk()).applicants[0]).toMatchObject({stage:'scheduled',slotId:slot.id})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+})
+it.each(['Yes I can attend on Monday','Yes I can attend on Tuesday?','Yes I can attend on Tuesday after 2 pm',
+  'Yes I can attend on Tuesday if free','I cannot attend on Tuesday','Yes I can'])('never books ambiguous weekday answers · %#',async text=>{
+  await repeatedTuesday(text)
+  await sweep()
+  await run()
+  await unchanged()
+})
+it.each(["update recruitment.slots set paused=true",
+  "update whatsapp_messages set status='failed' where id='prompt'",
+  "update whatsapp_messages set body='Wrong time' where id='repeat'",
+  "update whatsapp_messages set body='No' where id='latest'",
+  "update whatsapp_messages set raw=raw||'{\"context\":{\"id\":\"prompt\"}}' where id='latest'",
+  "update recruitment.applicants set owner_id=id",
+  "update recruitment.control set settings=settings||'{\"location\":\"Other office\"}'"
+])('rechecks the weekday reply against the source conversation and calendar · %#',async sql=>{
+  await repeatedTuesday()
+  expect(await sweep()).toHaveLength(1)
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+it('does not choose between two active windows on the same weekday',async()=>{
+  const slot=await repeatedTuesday()
+  expect(await sweep()).toHaveLength(1)
+  const next={...slot,id:'eeeeeeee-1111-4111-8111-111111111114',start:new Date(Date.parse(slot.start)+14400000).toISOString(),end:new Date(Date.parse(slot.end)+14400000).toISOString()}
+  await pg.query('insert into recruitment.slots(id,starts,capacity) values($1,$2,1)',[next.id,next.start])
+  await pg.query('update recruitment.control set settings=settings||$1::jsonb',[
+    {interviewWindows:{[slot.id]:{end:slot.end,autoInvite:true},[next.id]:{end:next.end,autoInvite:true}}}])
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+async function repeatedTuesdayPair(gap=358) {
+  const slot=await repeatedTuesday()
+  await pg.query("update recruitment.turns set inbound_id='dated' where inbound_id='latest'")
+  await pg.query("update whatsapp_messages set id='dated',raw=raw||'{\"id\":\"dated\"}' where id='latest'")
+  const now=Math.floor(Date.now()/1000)
+  for (const [mid,body,age] of [['vehicle','Yes I hv my own vehicle',1208],['latest','YES',900-gap]] as const) {
+    const raw={type:'text',id:mid,from:contact,text:{body},timestamp:String(now-age),
+      _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+    await pg.query("insert into whatsapp_messages values($1,$2,$3,'in',$4,$5,$6,null,'text',null,null)",
+      [owner,contact,mid,body,new Date((now-age)*1000),raw])
+    await pg.query("insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reason) values ('whatsapp',$1,$2,$3,$4,$5)",
+      [mid,id,new Date((now-age)*1000),body,mid==='latest'?CHECKED:null])
+  }
+  await pg.exec(`update whatsapp_messages set body='Am from Rosehill',raw=jsonb_set(raw,'{text,body}','"Am from Rosehill"') where id='request';
+    update recruitment.turns set body='Am from Rosehill' where inbound_id='request'`)
+  return slot
+}
+it('verifies a matching weekday then YES 358 seconds later against both tracked invitations',async()=>{
+  const slot=await repeatedTuesdayPair()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('interview is confirmed for Tuesday'))
+  expect((await desk()).applicants[0]).toMatchObject({stage:'scheduled',slotId:slot.id})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+})
+it.each(["update whatsapp_messages set status='failed' where id='prompt'",
+  "update whatsapp_messages set body='Different invitation' where id='repeat'",
+  "update whatsapp_messages set body='No' where id='dated'",
+  "update whatsapp_messages set body='YES?' where id='latest'",
+  "update whatsapp_messages set raw=raw||'{\"context\":{\"id\":\"repeat\"}}' where id='dated'",
+  "update whatsapp_messages set raw=raw||'{\"context\":{\"id\":\"repeat\"}}' where id='latest'",
+  "update recruitment.slots set paused=true",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'extra','out','Wait',created_at+interval '1 second','{}',null,'text','read',null from whatsapp_messages where id='dated'"
+])('rechecks both weekday answers and both invitations under the claim lock · %#',async sql=>{
+  await repeatedTuesdayPair()
+  expect(await sweep()).toHaveLength(1)
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it('keeps the weekday exception limited to the verified pair within ten minutes',async()=>{
+  await repeatedTuesdayPair(601)
+  await sweep()
+  await run()
+  await unchanged()
+})
+
 it('keeps a split later-time request waiting for a real second window and offers it once without booking',async()=>{
   const slot=await prepareInterview()
   await setup(applicationReceipt(true,'en',slot,'Test office'),'As I am not available in the time frame provided')

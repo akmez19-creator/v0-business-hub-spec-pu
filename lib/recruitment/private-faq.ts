@@ -17,7 +17,7 @@ const earlier=new RegExp('^(?:can|could|may) i (?:come|attend) (?:earlier|later)
 const afterWork=new RegExp('^(?:i work (?:from )?'+hour+' (?:to )?'+hour+' )?can (?:it|we|i) (?:be )?reschedule(?:d)? (?:after|before) '+hour+'$')
 const afternoon=new RegExp('^(?:on )?'+day+' afternoon works? for me (?:as of|from) noon (?:till|until) anytime$')
 
-function calendarInfo(settings:Settings,diary:Slot[]) {
+export function calendarInfo(settings:Settings,diary:Slot[]) {
   if (!settings.location.trim()) return null
   const threshold=Date.now()+3600000
   const times=diary.filter(s=>s.autoInvite===true && !s.paused && s.end &&

@@ -34,6 +34,7 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  contactAfterOffer?:boolean
   shiftExchange?:boolean
   noticeOpening?:import('./capture-notice').NoticeOpening
   workPair?:boolean
@@ -46,6 +47,7 @@ export type Turn = {
   channelProof?: 'plain'|'attachment'|'quoted'
   sourceCheck?: Applicant['sourceCheck']
   recentExchange?: boolean
+  weekdayPair?: boolean
   verifiedIntakeQuote?: boolean
   storedReason?: string|null
   reviewProof?: 'direct' | 'registered' | 'failed'

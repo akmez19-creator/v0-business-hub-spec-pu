@@ -1,6 +1,7 @@
 import { workEnquiryReply } from './work-pattern'
 import { intakeFollowup } from './intake-followup'
 import { availabilityReply } from './availability-reply'
+import { interviewAvailability } from './interview-availability'
 import { certificateEditReply } from './certificate-edit'
 import { zoneForLocality } from '../ads-region-zones'
 import type { Control, RecordRow, Turn } from './store'
@@ -15,7 +16,7 @@ import { formLicencePrompt } from './licence-answer'
 import { licenceFormFacts } from './licence-form'
 import { receiptForm } from './staff-receipts'
 import { staffFormReply } from './staff-form'
-import { privateFaq } from './private-faq'
+import { calendarInfo, privateFaq } from './private-faq'
 import { priorStop } from './protected-input'
 import { INTAKE_RECEIPTS } from './application'
 import { possiblePurchase } from './customer-request'
@@ -142,6 +143,8 @@ function visitReply(text:string,previous:string,settings:Settings,diary:Slot[]) 
 const specificHours=/^(?:full|part)[ -]?time (?:my free time|i am available) from (?:[01]?\d|2[0-3]):[0-5]\d to (?:[01]?\d|2[0-3]):[0-5]\d(?: and (?:[01]?\d|2[0-3]):[0-5]\d to (?:[01]?\d|2[0-3]):[0-5]\d)?[.! ]*$/i
 const eveningHours=/^(?:ok(?:ay)? so )?part[ -]?time after (?:18(?:[ :]?00)?(?: pm)?|6 ?pm)\s+and (?:weekends? free|free (?:on )?weekends?)[.!]?$/i
 const weekendQuestion='Thanks for letting us know you’re free after 6 pm and on weekends. I can’t promise evening shifts. For part-time deliveries, which days suit you, Saturday, Sunday or both? Would you prefer 8 am to noon or the afternoon?'
+const bothWeekendMornings=/^(?:(?:saturday(?: and)? sunday(?: both)?|both(?: days)?) mornings?(?: at)? 0?8(?::00)? ?am)[.!]?$/i
+const weekendPreference='Thanks, I’ve noted your preferred days and times for part-time deliveries. These are preferences. Would you like to continue your rider application?'
 const partTimeQuestion='Part-time availability can be for specific days or times, including weekends. Which days suit you? Would you prefer 8 am to noon or the afternoon?'
 const fullAndPartQuestion='I don’t have confirmed working hours for full-time riders. '+partTimeQuestion
 const hoursQuestion='I don’t have confirmed working hours for full-time or part-time riders yet. Which days and times would suit you?'
@@ -190,12 +193,15 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
   }
   // A yes here can confirm only the home or the wish to continue. Reuse
   // earlier facts exclusively when the full original exchange was verified.
-  if (previous===continueAfterHours || previous===roseHillPrompt) {
+  if (previous===continueAfterHours || previous===weekendPreference || previous===roseHillPrompt) {
     const source=history[1]
     if (!known || source?.status!=='sent' || source.reply!==previous || source.team ||
         history.some(x=>x.reason || x.acknowledged || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??''))) return null
     if (previous===continueAfterHours) {
       if (!(specificHours.test(source.body.trim()) || eveningHours.test(source.body.trim())) || !/^(?:sure|yes)[.!]*$/i.test(text.trim())) return null
+    } else if (previous===weekendPreference) {
+      if (history[2]?.reply!==weekendQuestion || history[2].status!=='sent' || !bothWeekendMornings.test(source.body.trim()) ||
+          !/^(?:sure|yes)[.!]*$/i.test(text.trim())) return null
     } else if (!confirmsRoseHill(source.body,previous,text) || applicantFacts(history).home!=='Rose Hill') return null
     return nextQuestion({})
   }
@@ -382,6 +388,16 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     const availability=availabilityReply(history,count) ?? intakeFollowup(history,count)
     if (availability) return result(availability)
   }
+  // A relative day can cross midnight while the reply is waiting.
+  // Quote only dated availability. Never bind "tomorrow" to a slot.
+  if (!booked && count===1 && settings.faq && t.privateProof==='text' &&
+      /^ok(?:ay)? for tomorrow around (?:0?[1-9]|1[0-2])[:rh][0-5]\d(?: ?[ap]m)?[.!]?$/i.test(text.trim()) &&
+      previous.startsWith('The interview calendar shows ') &&
+      previous.endsWith(' (Mauritius time). I can’t arrange a different time here.') &&
+      !/[?\n]/.test(previous)) {
+    const calendar=calendarInfo(settings,diary)
+    return result(calendar ? 'No visit has been booked. To avoid any mix-up about the date, here are the current interview details. '+calendar : null)
+  }
   if (!booked && previous===roseHillPrompt) return result(intakeReply(text,previous,history,settings,diary))
   if (!previous || /\b(?:orders?|products?|complaint|refund|purchase|withdrawn|stop|cancelled)\b/i.test(previous) ||
       (!topic.test(previous) && !isIntakePrompt(previous) && !isWorkRegionAcknowledgement(previous) &&
@@ -420,19 +436,33 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
   // exact open offer must go through the existing reservation transaction.
   if (acceptedWindow(text,previous,diary,settings.location) ||
       (count===2 && /^ok$/i.test(pending[0].trim()) && acceptedWindow(pending[1],previous,diary,settings.location))) return null
+  if (settings.faq && t.privateProof==='text' && !prior.team && (count===1 || count===3)) {
+    const availability=interviewAvailability(pending,previous,diary,settings.location,
+      history.slice(count+1).map(turn=>turn.reply??''))
+    if (availability) return result(availability)
+  }
   if (settings.faq && isLaterInterviewRequest(pending,previous,diary,settings.location))
     return result(laterInterviewReply(text,previous,history.slice(count),diary,settings))
   if (settings.faq && count===1 && !prior.team) {
     if ((previous===hoursQuestion || previous===partTimeQuestion || previous===fullAndPartQuestion) && eveningHours.test(text.trim())) return result(weekendQuestion)
+    if (previous===weekendQuestion && bothWeekendMornings.test(text.trim().replace(/\s+/g,' '))) {
+      if (history.some(x=>x.team || x.acknowledged || x.reason || /interview|appointment|entretien/i.test(x.reply??''))) return null
+      const facts=t.reviewProof==='direct'||t.reviewProof==='registered' ? applicantFacts(history) : null
+      const slot=available(diary,settings)[0]
+      if (slot && facts?.home && facts.vehicle==='own' && facts.licence==='valid' && facts.availability==='part' &&
+          eveningHours.test(prior.body.trim()))
+        return result('Thanks, I’ve noted your preference for Saturday and Sunday mornings from 8 am. We can’t guarantee specific shifts. The interview time is separate.\n\n'+invitation(slot,settings.location,'en'))
+      return result(weekendPreference)
+    }
     if (previous===weekendQuestion && /^(?:saturday|sunday|both|saturday and sunday)(?: (?:mornings?|afternoons?))?[.! ]*$/i.test(text.trim()))
-      return result(/morning|afternoon/i.test(text) ? 'Thanks, I’ve noted your preferred days and times for part-time deliveries. These are preferences. Would you like to continue your rider application?' : 'Would you prefer 8 am to noon or the afternoon for those deliveries?')
+      return result(/morning|afternoon/i.test(text) ? weekendPreference : 'Would you prefer 8 am to noon or the afternoon for those deliveries?')
     if (previous===workQuestion && /^i['’]m looking for part timer[.!]?$/i.test(text.trim()))
       return result('Thanks for explaining that you prefer part-time work. Do you have a valid driving licence?')
     if (previous.startsWith('You can reach our recruitment team right here in this chat.') &&
         /^can i come earlier like 8am\??$/i.test(text.trim())) {
       const earlier=history[2]
       const context=/\b(?:interview|entretien)\b/i.test(prior.body) ||
-        ((t.reviewProof==='direct' || t.reviewProof==='registered') && earlier?.status==='sent' &&
+        ((t.reviewProof==='direct' || t.reviewProof==='registered' || t.contactAfterOffer) && earlier?.status==='sent' &&
           earlier.reply && !earlier.team && !earlier.reason && earlier.sent_at && earlier.sent_at<prior.received &&
           offeredInterview(earlier.reply,diary,settings.location))
       return result(previous===contactAnswer && context ? privateFaq(text,previous,settings,diary) : null)

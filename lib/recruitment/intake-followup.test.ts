@@ -60,3 +60,12 @@ for (const sample of [hours,towns,role]) {
     expect(intakeFollowup(h,1)).toBeNull()
   })
 }
+
+it('clarifies planned access to a vehicle without inferring present ownership',()=>{
+  const h=thread([greeting,opening],['Am buying a brand new car 2027',repeated],['Am interested to join your team'],['Am in belle mare'])
+  expect(intakeFollowup(h,2)).toMatch(/already have a vehicle/)
+  expect(intakeFollowup(h,1)).toBeNull()
+  for(const body of ['Yes','Stop','Am in belle mare and want to order','Am in belle mare?']) {
+    expect(intakeFollowup([{...h[0],body},...h.slice(1)],2)).toBeNull()
+  }
+})

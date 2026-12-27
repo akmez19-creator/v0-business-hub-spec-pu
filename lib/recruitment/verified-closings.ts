@@ -72,8 +72,17 @@ function trackedOffer(reply:string,diary:Slot[],location:string) {
 
 export function verifiedClosing(a:RecordRow,turns:Turn[],diary:Slot[],settings:Settings):boolean {
   const last=turns[0]
+  // A delivered application form predating a verified booking is not
+  // an unanswered staff question. Only apply this to a courtesy after an
+  // acknowledged work area, with every intervening turn verified.
+  const formIndex=turns.findIndex(t=>t.team)
+  const earlyForm=a.stage==='scheduled' && !!a.slot_id && last?.privateProof==='text' &&
+    formIndex>2 && turns[formIndex].team?.form && turns[formIndex].team?.delivered &&
+    !!turns[formIndex].team?.id && turns[formIndex].team!.at>turns[formIndex].received &&
+    turns[formIndex].team!.at<turns[formIndex-1].received && !!turns[1]?.reply &&
+    isWorkRegionAcknowledgement(turns[1].reply)
   if (!last?.recentExchange || !a.contact || a.channel==='manual' || a.owner_id || a.owner_name || a.details ||
-      turns.some(t=>t.team || t.restricted || t.resolved || t.unsafeHistory || t.reviewProof==='failed' ||
+      turns.some((t,i)=>(t.team && !(earlyForm && i===formIndex)) || t.restricted || t.resolved || t.unsafeHistory || t.reviewProof==='failed' ||
         t.reason && !(t===last && t.reason===CHECKED) ||
         (t.status ? t.status!=='sent' || !t.outbound_id || !t.sent_at || !t.reply || t.sent_at<=t.received :
           t.reply || t.outbound_id || t.claimed || t.sent_at))) return false
@@ -89,6 +98,7 @@ export function verifiedClosing(a:RecordRow,turns:Turn[],diary:Slot[],settings:S
   if (a.stage==='scheduled' && a.slot_id) {
     const slot=diary.find(s=>s.id===a.slot_id)
     if (slot && index===1 && regionClosing(text,turns,slot,settings.location)) return true
+    if (earlyForm) return false
     return !!slot && confirmation(before.reply,slot,settings.location) &&
       (thankYou(text) || attendance.test(text) || attendance.test(text.replace(/^(?:thank you|thanks|merci|mersi)[.,!]? /iu,'')) ||
         (messages.length===2 && thankYou(messages[0]) && attendance.test(messages[1])))
@@ -96,6 +106,12 @@ export function verifiedClosing(a:RecordRow,turns:Turn[],diary:Slot[],settings:S
   if (a.stage!=='new' || a.slot_id) return false
   if (/^yes\s*[.!]?\s*thanks anyway[.!]*$/iu.test(text) &&
       /^Thanks for clarifying when you’re available\. [^?\n]+ I can’t guarantee specific shifts yet\.$/u.test(before.reply)) return true
+  // The applicant has explicitly chosen to come back later. Do not
+  // ask them to keep applying or interpret the pause as a withdrawal.
+  if (index===1 && last.privateProof==='text' &&
+      /^let me get my morality and i will recontact you[.!]?$/i.test(text) &&
+      before.reply==='Thanks for letting us know. The interview invitation asks you to bring your Certificate of Character. Our recruitment team needs to confirm what to do if it’s still pending. Please don’t send documents here.' &&
+      !turns.slice(1).some(t=>!t.status && /[?？]/.test(t.body))) return true
   if (finalAnswer(before.reply)) return thankYou(text)
   const offered=trackedOffer(before.reply,diary,settings.location)
   if (!offered) return false

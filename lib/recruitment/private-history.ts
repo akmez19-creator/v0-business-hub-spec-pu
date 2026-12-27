@@ -1,4 +1,5 @@
 import type { Turn } from './store'
+import { requestedWindow } from './interview-availability'
 import { CHECKED, FOLLOWUP_HELD, CHANNEL_HELD, PRIVATE_REVIEW, attachmentHold, maxWait } from './pending'
 import { isStaffForm } from './staff-form'
 import { formLicencePrompt } from './licence-answer'
@@ -60,7 +61,7 @@ function incoming(e:PrivateEvent,t:Turn,target:PrivateEvent|undefined,sender:str
 // The caller independently checks the exact question, all pending text,
 // controls, limits and scope, then repeats these checks before the claim.
 export function privateHistory(
-  turns:readonly Turn[], events:readonly PrivateEvent[], tail:number, sender:string|undefined,
+  turns:readonly Turn[], events:readonly PrivateEvent[], tail:number, sender:string|undefined, verifyThrough=0,
 ):boolean {
   const latest=turns[0], last=events[tail], now=Date.now()
   const count=turns.findIndex(t=>t.status==='sent' || t.team)
@@ -70,10 +71,15 @@ export function privateHistory(
   const payQuestion=count===2 && /^yes[.! ]*$/i.test(turns[1].body.trim()) &&
     /^what (?:do you |you )?mean by (?:a )?successful customer delivery(?: pls| please)?[.? ]*$/i.test(latest.body.trim()) &&
     /per successful customer delivery/i.test(turns[2].reply??'') && !/interview|appointment/i.test(turns[2].reply??'')
+  // Permit a delayed, named-day question only behind a tracked interview
+  // invitation. The sender must still match the exact offer and venue.
+  const availability=count===3 && !!requestedWindow(turns.slice(0,count).reverse().map(t=>t.body)) &&
+    turns[count].reply?.includes('You’re invited to a rider interview on ') &&
+    turns[count].reply?.endsWith('Can you attend? Reply YES to confirm.')
   if (!last?.app || !last.unowned || events[tail+1]?.app===last.app ||
       (last.channel!=='whatsapp' && last.channel!=='messenger') ||
       count<1 || count>6 || turns.length>12 || !(+latest.received<=now && now-+latest.received<maxWait) ||
-      +latest.received-+turns[count-1].received>(payQuestion?120:15)*60_000) return false
+      +latest.received-+turns[count-1].received>(payQuestion || availability?120:15)*60_000) return false
 
   let formIndex=-1, markerIndex=-1
   const ids=new Set<string>()
@@ -119,12 +125,23 @@ export function privateHistory(
             !(i===0 && !t.reason && t.storedReason===attachmentHold && t.verifiedLicenceQuote))) return false
     }
   }
+  // Punctuation can have an attachment hold. Require a plain original
+  // WhatsApp text and the complete five-turn exchange, including the
+  // actual question about the role. An edit, quote or file never qualifies.
+  const roleQuestion=count===1 && turns.length===5 && latest.body==='??' &&
+    last.channel==='whatsapp' && last.originalType==='text' && last.original && last.plainExchange &&
+    !last.quote && !last.quoteSender && !last.registered && !last.recoveredText &&
+    /^and i want to have information how does this work[.?]?$/i.test(turns[1].body.trim()) &&
+    turns[1].reply==='Thanks for the details. Do you have your own vehicle? Which town or village do you live in?' &&
+    !turns[2].status && !turns[3].status && turns[4].status==='sent' &&
+    turns[4].body==='Hello! Can I get more info on this?'
   const prompt=events[tail-count], question=turns[count]
   if (!prompt || +latest.received-+prompt.created_at>=day) return false
   if (question.team ? !questionnaire(prompt,question,turns[count-1]) : !tracked(prompt,question)) return false
   for (let i=0;i<count;i++) {
     const event=events[tail-i]
-    if (!event || !incoming(event,turns[i],prompt,sender)) return false
+    const input=roleQuestion && i===0 ? {...latest,reason:null,storedReason:null} : turns[i]
+    if (!event || !incoming(event,input,prompt,sender)) return false
   }
 
   // A staff questionnaire can be several replies behind the current
@@ -135,7 +152,8 @@ export function privateHistory(
   if ((question.reply===formLicencePrompt && formIndex!==count+1) ||
       (legacy && (count!==1 || last.quote!==prompt.id || question.body!=='Okay thanks' ||
         turns[count+1]?.reply!==receipt || formIndex!==count+2))) return false
-  const through=Math.max(count,formIndex,markerIndex+1)
+  const through=Math.max(count,formIndex,markerIndex+1,verifyThrough,roleQuestion?4:0)
+  if (through>=turns.length) return false
   let cursor=tail-count
   for (let i=count;i<=through;i++) {
     const turn=turns[i], older=turns[i+1]

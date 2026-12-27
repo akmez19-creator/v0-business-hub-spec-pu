@@ -4,7 +4,7 @@ import type { Turn } from './store'
 import { verifiedAdTextSql } from './ad-text'
 import { isWorkApplicationQuestion } from './work-pattern'
 import { verifiedShiftExchange, verifiedShiftQuestionSql } from './shift-exchange'
-import { verifyNoticeOpening, captureSql } from './capture-notice'
+import { verifyNoticeOpening, captureSql, captureReferralSql } from './capture-notice'
 import { privateHistory } from './private-history'
 import { verifiedRepeatGreeting } from './repeat-greeting'
 import { verifyStaffReceipts } from './staff-receipts'
@@ -55,7 +55,7 @@ export type ReplyEvidence = 'answered' | 'finished' | 'failed' | 'staffAnswered'
 
 type Event = {
   adId:string|null
-  page:string,capture:boolean,shiftQuestion:boolean
+  page:string,capture:boolean,captureReferral:boolean,shiftQuestion:boolean
   rawUnavailable:boolean
   receiptOpening:boolean
   recoveredText:boolean
@@ -471,6 +471,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
     delete latest.staffCheck
     delete latest.repeatGreeting
     delete latest.repeatedOffer
+    delete latest.contactAfterOffer
     delete latest.privateProof
     delete latest.correctedAnswer
     delete latest.channelProof
@@ -478,6 +479,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
     delete latest.reviewProof
     delete latest.verifiedIntakeQuote
     delete latest.recentExchange
+    delete latest.weekdayPair
   }
   const b=AUTOPILOT_BUSINESSES
   const checkLicence=[...histories.values()].some(([last,prior])=>last?.body===licenceAnswer && prior?.reply===licencePrompt)
@@ -657,7 +659,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id')='string')
           and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','referral','errors','unsupported'])='{}'::jsonb)),
           false) as "receiptOpening", m.raw->>'type'='unsupported' as "rawUnavailable",
-        (${verifiedShiftQuestionSql}) as "shiftQuestion",false as capture, null::text as page
+        (${verifiedShiftQuestionSql}) as "shiftQuestion",false as capture, null::text as page, false as "captureReferral"
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -699,7 +701,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and raw->'message'=jsonb_build_object('mid',mid,'text',body,'reply_to',jsonb_build_object('mid',raw#>>'{message,reply_to,mid}'))
           and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false, false,
         coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}'), false, false, false,
-        (${captureSql}),m.page_id
+        (${captureSql}),m.page_id,(${captureReferralSql})
         from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)
@@ -750,6 +752,14 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       }
       afterTerms(turns,events.rows,i)
       if (recentExchange(turns,events.rows,i)) turns[0].recentExchange=true
+      // Separate proof only for two explicit answers to a repeated offer.
+      // Neither a long delay nor a second YES extends ordinary exchanges.
+      if (inbound && i>=4 && turns.length>=4 && m.channel==='whatsapp' && inbound===turns[0] &&
+          /^yes$/i.test(inbound.body.trim()) && /^yes,? i can attend on /i.test(turns[1].body.trim()) &&
+          !turns[1].status && (!turns[1].storedReason || turns[1].storedReason===CHECKED) &&
+          incoming(turns[0],m) && clearHistory(turns,m) && m.created_at>turns[1].received &&
+          +m.created_at-+turns[1].received<=600_000 && recentExchange(turns.slice(1),events.rows,i-1))
+        turns[0].weekdayPair=true
       const quoted=senders.has(app) && intakeQuoteCandidate(turns,events.rows,i) ? senders.get(app) : undefined
       const proof=traceReview(turns,events.rows,i,quoted)
       if (proof==='failed') turns[0].reviewProof=proof
@@ -763,7 +773,12 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         if (verifiedShiftExchange(turns,events.rows,i)) latest.shiftExchange=true
         if (verifiedRepeatGreeting(turns,events.rows,i,senders.get(app))) latest.repeatGreeting=true
         if (verifiedOfferRepeat(turns,events.rows,i)) latest.repeatedOffer=true
-        if (latest.repeatGreeting || latest.repeatedOffer || privateHistory(turns,events.rows,i,senders.get(app))) latest.privateProof='text'
+        if (latest.repeatGreeting || latest.repeatedOffer || privateHistory(turns,events.rows,i,senders.get(app))) {
+          latest.privateProof='text'
+          if (turns[1]?.body==='Give me a contact number' && turns[2]?.status==='sent' &&
+              /^can i come earlier like 8am\??$/i.test(latest.body.trim()) &&
+              privateHistory(turns,events.rows,i,senders.get(app),2)) latest.contactAfterOffer=true
+        }
         else if (privateMedia(turns,events.rows,i)) latest.privateProof='file'
       }
       const channel=channelReviewProof(turns,events.rows,i,senders.get(app),reviewPrompt)

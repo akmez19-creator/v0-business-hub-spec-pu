@@ -400,3 +400,34 @@ it('can verify a delayed standalone pay definition without combining other late 
     expect(proof()).toBe(false)
   }
 })
+
+it('checks one additional delivered prompt when recovering interview context',()=>{
+  const {turns,events}=sample()
+  expect(privateHistory(turns,events,2,sender,2)).toBe(false)
+  const job=message('job','Rider application',1500)
+  const offer=message('offer','Test interview invitation',1420,delivered)
+  turns.push(tracked(job,offer))
+  events.unshift(job,offer)
+  expect(privateHistory(turns,events,4,sender,2)).toBe(true)
+  offer.delivered=false
+  expect(privateHistory(turns,events,4,sender,2)).toBe(false)
+  expect(privateHistory(turns,events,4,sender)).toBe(true)
+})
+it('requires all original messages when a plain double question mark was flagged as an attachment',()=>{
+  const hello=message('start','Hello! Can I get more info on this?',1700)
+  const intro=message('intro','Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?',1620,delivered)
+  const town=message('home','living in terre rouge',1450)
+  const car=message('car','yes i do have a car',1440)
+  const question=message('job','and i want to have information how does this work',1430)
+  const repeat=message('repeat','Thanks for the details. Do you have your own vehicle? Which town or village do you live in?',1410,delivered)
+  const last=message('new','??',1390,{originalType:'text'})
+  const turns=[turn(last,{reason:attachmentHold,storedReason:attachmentHold}),tracked(question,repeat),turn(car),turn(town),tracked(hello,intro)]
+  const history=[hello,intro,town,car,question,repeat,last]
+  const proof=()=>privateHistory(turns,history,6,sender)
+  expect(proof()).toBe(true)
+  for (const patch of [{nativeText:false},{originalType:'image'},{verifiedMedia:true},{original:false},{quote:'repeat'},{registered:true},{body:'?'}]) {
+    expect(privateHistory(turns,[...history.slice(0,6),{...last,...patch}],6,sender)).toBe(false)
+  }
+  town.body='untracked message'
+  expect(proof()).toBe(false)
+})

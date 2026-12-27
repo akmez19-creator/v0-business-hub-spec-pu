@@ -10,7 +10,7 @@ import type { Control, RecordRow, Turn } from './store'
 // Run on every dashboard read, then again on submission and in the sender.
 // No transcript, channel identifier, proposed reply or AI flag from the browser
 // participates in this decision.
-export function reviewStatus(a:RecordRow,turns:Turn[],c:Control,worker=false,context:'intake'|'exchange'='intake'):NonNullable<Applicant['aiReview']> {
+export function reviewStatus(a:RecordRow,turns:Turn[],c:Control,worker=false,context:'intake'|'exchange'|'weekday'='intake'):NonNullable<Applicant['aiReview']> {
   const t=turns[0]
   if (!t) return 'unclear'
   if (t.reviewProof==='failed' || turns.some(x=>x.status && x.status!=='sent' ||
@@ -30,7 +30,8 @@ export function reviewStatus(a:RecordRow,turns:Turn[],c:Control,worker=false,con
   if (!worker && !quoted && t.storedReason===attachmentHold) return 'channel'
   if (turns.slice(1).some(x=>x.reason)) return 'channel'
   const clean=t.reason?[{...t,reason:null},...turns.slice(1)]:turns
-  const {pending,previous}=conversation(clean)
+  if (context==='weekday' && !t.weekdayPair) return 'channel'
+  const {pending,previous}=context==='weekday' ? {pending:[clean[1],clean[0]],previous:clean[2]} : conversation(clean)
   if (context==='exchange' && (!previous || previous.team || pending.length>5)) return 'channel'
   if (!pending.length || pending.length>8 || pending.some(x=>x.received<=c.mode_since || x.status || x.team || x.reply)) return 'unclear'
   if (pending.some(x=>protectedInput(x.body)) ||
