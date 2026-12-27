@@ -600,7 +600,10 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   }, [all, selectedKey, marksByKey, starsByKey])
 
   const selected = visibleSelection(selection, directKey, deliveryFocus?.threads, queueView)
-  const allowOrder = Boolean(selected && isClientThread(selected))
+  // The same contact can still be opened through All or a delivery link.
+  // In the job lists a display hint must never prefill a customer order.
+  const jobSelection = Boolean(selected && (jobCheckView || recruitmentView) && jobAdList(selected))
+  const allowOrder = Boolean(selected && isClientThread(selected) && !jobSelection)
   // A refresh can move the open chat to Recruitment. Release its mobile
   // overlay and presence immediately, keeping the staff member's draft.
   useEffect(() => {
@@ -645,8 +648,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // a lead is opened. seedOrderFromThread only fills empty, untouched fields and
   // never marks them touched, so the AI draft and the agent still override it.
   useEffect(() => {
-    if (selected && isClientThread(selected)) updateSession(selected.key, (state) => seedOrderFromThread(state, selected))
-  }, [selected, updateSession])
+    if (selected && allowOrder) updateSession(selected.key, (state) => seedOrderFromThread(state, selected))
+  }, [selected, allowOrder, updateSession])
 
   // Transcript for the open lead. Comments have no thread, so the URL is null
   // and SWR simply does not fetch.
@@ -703,7 +706,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // cannot read no longer pauses it: the agent could never fix that by looking,
   // so the draft is written and the gap is reported instead.
   const aiBlockedReason = selected && jobAdList(selected)
-    ? 'This chat followed a hiring ad. Check the latest messages before replying.'
+    ? 'This chat has recruitment activity. Check the latest messages before replying.'
     : selected?.jobAdComment
     ? 'Job comment · Reply manually. This message goes to their private inbox.'
     : selected && manualCustomerReview(selected)
@@ -909,7 +912,10 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       // the Quick Order form; if the form is incomplete or the save fails, the
       // message stays in the box and the agent sees why. Sessions that already
       // created an order skip straight to sending.
-      const quickOrder = isClientThread(thread) ? orderController.current : null
+      if (jobSelection && (isOrderConfirmationMessage(text) || containsExchangeTemplate(text))) {
+        throw new Error('Order confirmation blocked in the job list. Check the conversation in All before creating an order.')
+      }
+      const quickOrder = allowOrder ? orderController.current : null
       // Captured before anything is applied: applying empties the list.
       const promisedAmendments = quickOrder?.pendingAmendments.map((a) => ({ field: a.field, from: a.from, to: a.to })) ?? []
       let orderAction: ReplyOrderAction = 'none'
@@ -1213,7 +1219,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             </button>
           )}
           {!deliveryFocus && jobCheckView && <p className="text-xs leading-relaxed text-muted-foreground">
-            These WhatsApp messages followed a verified hiring ad. Their intent is unclear. Check the conversation before replying.
+            These WhatsApp messages followed a hiring ad or a verified Recruitment reply. Check the latest exchange before replying.
           </p>}
           {!deliveryFocus && !pageOnly && viewer?.canReviewMessenger ? (
             <MessengerReview active={active} onOpen={row => {

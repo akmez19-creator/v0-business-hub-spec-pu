@@ -13,7 +13,8 @@ import { reviewAfterReply } from './follow-up-replies'
 import { channelHistory, isFollowUpTurn } from './channel-history'
 import type { Turn } from './store'
 import { verifiedRiderPayQuestions } from './ingest'
-import { isDirectRiderPayQuestion } from './role-questions'
+import { isDirectRiderPayQuestion, isRiderPayPair } from './role-questions'
+import { isIntakePrompt } from './intake'
 import { protectedInput } from './protected-input'
 import { zoneForLocality } from '../ads-region-zones'
 
@@ -23,6 +24,7 @@ type Summary = { lastFromCustomer?: boolean } & (
   { phoneNumberId: string; waId: string; lastMessageAt: string | null; lastSnippet: string | null }
 )
 type Event = {
+  receipt_ok?: boolean; pending_delivery?: boolean
   source?: string; reviewable?: boolean; review_target?: string; edit_text?: string; blocked?: boolean
   kind: string; application_event: boolean
   idx: number; app: string | null; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
@@ -41,6 +43,7 @@ const scanWindow = `greatest(c.installed_at, now()-interval '2 minutes')`
 function ownershipQuery(channel: Channel) {
   const messages = channel === 'whatsapp' ? `
     select id, direction, body, created_at, ad_id, m.type as kind,
+      (status in ('delivered','read') and raw#>'{_inbox,receipts,failed}' is null) as receipt_ok,
       (raw->>'id'=id and raw->>'from'=wa_id and raw#>>'{_inbox,contentSource}'='webhook'
         and coalesce(raw#>>'{_inbox,receiptOnly}','false')='false'
         and coalesce(raw#>>'{_inbox,provisionalTimestamp}','false')='false'
@@ -91,7 +94,7 @@ function ownershipQuery(channel: Channel) {
     order by created_at desc, mid desc`
   return `
     select p.idx, m.id, m.direction, m.body, m.created_at, m.kind, m.plain, m.original, m.provider_confirmed,
-      ${channel==='whatsapp' ? `m.ad_id as source, m.reviewable, m.review_target, m.edit_text,
+      ${channel==='whatsapp' ? `m.ad_id as source, m.receipt_ok, t.status in ('sending','unknown','failed') as pending_delivery, m.reviewable, m.review_target, m.edit_text,
         (t.inbound_id is not null and (t.restricted or t.resolved or t.applicant_id is distinct from a.id
           or t.received<>date_trunc('milliseconds',m.created_at)
           or t.body<>coalesce(nullif(left(m.body,4000),''),'[Attachment]'))) as blocked,` : ''}
@@ -284,6 +287,72 @@ function jobAdReview(row:Summary, events:Event[]) {
   return true
 }
 
+// A recent Recruitment question is evidence even when the original click
+// has scrolled out of the history. This only changes the waiting list in
+// Lead Desk. It never claims a message or treats a question as answered.
+function latestJobExchange(row: Summary, events: Event[]) {
+  const last = events[0]
+  if (!('waId' in row) || !row.lastFromCustomer || !row.lastMessageAt ||
+      last?.direction !== 'in' || +last.created_at !== new Date(row.lastMessageAt).getTime() ||
+      row.lastSnippet !== (last.body?.slice(0,200).replace(/[\ud800-\udbff]$/, '\ufffd') || '['+last.kind+']')) return null
+  const split = events.findIndex(m => m.direction === 'out')
+  if (split < 1) return null
+  const prompt = events[split], request = events[split+1]
+  if (!prompt.plain || !prompt.body || !prompt.provider_confirmed || !prompt.receipt_ok ||
+      !prompt.id || prompt.id.startsWith('local-') || !request?.application_event || request.direction !== 'in' ||
+      request.outbound_id !== prompt.id || request.sent_reply !== prompt.body || request.other_ad ||
+      +request.created_at >= +prompt.created_at || +last.created_at - +prompt.created_at >= 86400000 ||
+      ('lastOutboundText' in row && row.lastOutboundText !== prompt.body)) return null
+
+  // A complete, tracked answer must separate the current burst from
+  // the old conversation. Never skip over a newer request or a product ad.
+  const burst = events.slice(0, split)
+  const ids = new Set([request.id, prompt.id])
+  const payPair = split === 2 && burst.every(m => m.kind === 'text' && m.application_event) &&
+    // A line break between the two alternatives is harmless for display.
+    // The stricter sender and its single-line requirement stay unchanged.
+    isRiderPayPair(burst[1].body ?? '', (last.body ?? '').replace(/[\r\n]+/g, ' '), prompt.body)
+  let review = false
+  for (let i = split - 1; i >= 0; --i) {
+    const m = burst[i]
+    if (!m.id || ids.has(m.id) || m.blocked || m.source || m.other_ad ||
+        +m.created_at <= +events[i+1].created_at || !m.reviewable) return null
+    ids.add(m.id)
+    if (!m.application_event || m.pending_delivery) review = true
+
+    if (m.kind === 'reaction') {
+      if (!m.application_event || !m.review_target) return null
+      const target = events.findIndex(e => e.id === m.review_target)
+      const reply = events[target], source = events[target+1]
+      if (target < split || !reply.provider_confirmed || !reply.receipt_ok || reply.direction !== 'out' ||
+          !reply.body || !source?.application_event || source.outbound_id !== reply.id ||
+          source.sent_reply !== reply.body || +source.created_at >= +reply.created_at ||
+          +m.created_at - +reply.created_at >= 86400000) return null
+      continue
+    }
+    if (m.kind === 'edit' || m.kind === 'revoke') {
+      const original = burst.find(e => e.id === m.review_target)
+      if (!original?.application_event || !original.plain || !m.application_event ||
+          original.created_at >= m.created_at || (m.kind === 'edit' && !jobAnswer(m.edit_text ?? ''))) return null
+      review = true
+      continue
+    }
+    if (!m.plain || !m.body || (m.review_target ? m.review_target !== prompt.id : !m.original)) return null
+    if (!payPair && !jobAnswer(m.body)) return null
+    if (!m.application_event && !(m.original && (clearJobFollowup(m.body) ||
+        (isIntakePrompt(prompt.body) && /^(?:yes|no|i do|yes i do|no vehicle)[.!]*$/i.test(m.body.trim()))))) return null
+  }
+  return !review && last.kind === 'text' && last.original && clearJobFollowup(last.body ?? '') ? 'followup' : 'review'
+}
+
+function jobAnswer(text: string) {
+  if (isDirectRiderPayQuestion(text)) return false
+  if (reviewText(text)) return true
+  const value = text.toLowerCase().trim().replace(/[.!?…\s🖤❤\uFE0F]+$/gu,'').replace(/\s+/g,' ')
+  if (!value || protectedInput(value)) return false
+  return /^(?:yes(?: i have)? \d{1,2} years?(?: plus)?|if possible|(?:ok )?i will let you know|let me know if i can start as soon as possible|thank you|(?:north|south|east|west|cent(?:er|re))(?: in preference)?|yes i have my driving licen[cs]e)$/.test(value)
+}
+
 function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth, verifiedPay?: Set<string>) {
   const [last] = events
   if (!last?.body || !last.plain) return false
@@ -454,7 +523,11 @@ export async function withRecruitmentOwnership<T extends Summary>(
       const context=applicationContext(row,history)
       if (context || !matchesSnapshot(row, history) || !verifiedExchange(history, channel === 'whatsapp',depth,pay)) {
         const visible=context ? {...row,recruitmentContext:true} : row
-        if (channel!=='whatsapp' || !jobAdReview(row,history)) return visible
+        if (channel !== 'whatsapp') return visible
+        const list = latestJobExchange(row, history)
+        if (list === 'followup') return {...visible, jobAdFollowup:true as const}
+        if (list === 'review') return {...visible, jobAdReview:true as const}
+        if (!jobAdReview(row,history)) return visible
         const last=history[0]
         return last.application_event && last.kind==='text' && last.original && clearJobFollowup(last.body??'')
           ? {...visible,jobAdFollowup:true as const} : {...visible,jobAdReview:true as const}

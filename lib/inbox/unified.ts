@@ -286,6 +286,7 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
     ...(c.recruitment && c.recruitmentCustomerReview ? { recruitmentCustomerReview: true } : {}),
     ...(c.recruitmentContext && !c.recruitment ? { recruitmentContext: true } : {}),
     ...(!c.recruitment && !c.recruitmentCustomerReview && !c.productId && !c.orderOnFileAt && lastFromCustomer
+      && (!c.product?.trim() || /^apply now$/i.test(c.product.trim()))
       ? c.jobAdFollowup === true && !c.jobAdReview ? { jobAdFollowup: true }
         : c.jobAdReview === true && !c.jobAdFollowup ? { jobAdReview: true } : {} : {}),
     nativeId: c.waId,
