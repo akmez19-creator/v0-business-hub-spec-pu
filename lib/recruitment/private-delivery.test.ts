@@ -579,3 +579,105 @@ it.each([
   expect(mocks.send).not.toHaveBeenCalled()
   await unchanged()
 })
+
+async function sameSecondWorkQuestion(reverse=false,question='Part time job on weekend if po') {
+  await pg.exec(`truncate recruitment.turns,whatsapp_messages;
+    update recruitment.control set settings=settings||'{"adIds":["101"]}'::jsonb`)
+  const now=Math.floor(Date.now()/1000)-500
+  for(const ad of [true,false]) {
+    const mid=ad===reverse?'latest':'first'
+    const body=ad?'Hello! Can I get more info on this?':question
+    const raw={type:'text',id:mid,text:{body},from:contact,timestamp:String(now),
+      ...(ad?{referral:{source_type:'ad',source_id:'101'}}:{}),
+      _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+    await pg.query("insert into whatsapp_messages values($1,$2,$3,'in',$4,$5,$6,$7,'text',null,null)",
+      [owner,contact,mid,body,new Date(now*1000),raw,ad?'101':null])
+  }
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body)
+    select 'whatsapp',id,$1,created_at,body from whatsapp_messages`,[id])
+}
+it.each([true,false])('answers a simultaneous registered greeting and weekend work question once, reverse %s',async reverse=>{
+  await sameSecondWorkQuestion(reverse)
+  expect((await desk()).applicants[0]).toMatchObject({replyState:'review',aiReview:'eligible'})
+  await queue()
+  expect((await desk()).applicants[0].replyState).toBe('queued')
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/part-time and full-time.*Saturday, Sunday.*08:00–12:00/))
+  expect((await current())).toMatchObject({status:'sent',reason:null})
+  await run()
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each(['Yes','Part time','Stop','Cancel my order','Part time job on weekend if po and order please','Can I book an interview?'])(
+  'never infers consent or context from an unrelated tied reply %s',async text=>{
+    await sameSecondWorkQuestion(false,text)
+    expect(await sweep()).toEqual([])
+    await run()
+    expect(mocks.send).not.toHaveBeenCalled()
+    await unchanged()
+  })
+it.each([
+  "update recruitment.control set settings=settings||'{\"adIds\":[]}'",
+  "update recruitment.control set settings=settings||'{\"faq\":false}'",
+  "update recruitment.applicants set owner_name='Staff'",
+  "update whatsapp_messages set body='Stop' where id='first'",
+  "update whatsapp_messages set type='document' where id='latest'",
+  "update whatsapp_messages set raw=raw||'{\"context\":{\"id\":\"x\"}}' where id='latest'",
+  "update recruitment.turns set restricted=true where inbound_id='first'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'third','out','Answered already',now(),'{}',null,'text','sent',null from whatsapp_messages limit 1",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'third','in','Yes',created_at,'{}',null,'text',null,null from whatsapp_messages limit 1"
+])('rechecks both original messages before sending an answer to a tied work enquiry %s',async sql=>{
+  await sameSecondWorkQuestion()
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+it('keeps simultaneous full-time hiring questions separate from part-time scheduling',async()=>{
+  await sameSecondWorkQuestion(true,'Do you hire full-time riders?')
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/full-time and part-time.*own vehicle/))
+  expect(mocks.send.mock.calls[0][2]).not.toMatch(/Saturday|Sunday|shift|appointment|interview/i)
+  await unchanged()
+})
+
+async function eveningAvailability() {
+  await pg.exec(`truncate recruitment.turns,whatsapp_messages;
+    update recruitment.control set settings=settings||'{"adIds":["101"]}'::jsonb`)
+  const now=Math.floor(Date.now()/1000)
+  const hours='Thanks for asking about the delivery job. Shift times haven’t been confirmed. What hours would work for you, and which town or village do you live in?'
+  for (const [mid,body,age] of [['ad','Hello! Can I get more info on this?',1291],['inquiry','What are your shifts?',1290],
+    ['sent',hours,1200],['town','I live in port louis',480],['time','Am available from 5.30 pm to 12.00 am',450],
+    ['latest','Everyday',442]] as const) {
+    const out=mid==='sent', merged=mid==='inquiry'||mid==='ad'
+    const raw=out?{}:{type:'text',id:mid,from:contact,text:{body},timestamp:String(now-age),
+      ...(merged?{errors:[{code:131060}],unsupported:{type:'unknown',raw_type:'unknown'}}:{}),
+      ...(mid==='ad'?{referral:{source_type:'ad',source_id:'101'}}:{}),
+      _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+    await pg.query('insert into whatsapp_messages values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,null)',
+      [owner,contact,mid,out?'out':'in',body,new Date((now-age)*1000),raw,mid==='ad'?'101':null,merged?'unsupported':'text',out?'read':null])
+  }
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body)
+    select 'whatsapp',id,$1,created_at,body from whatsapp_messages where direction='in'`,[id])
+  await pg.query(`update recruitment.turns set status='sent',reply=$1,outbound_id='sent',claimed=received+interval '89 seconds',
+    sent_at=received+interval '91 seconds' where inbound_id='inquiry'`,[hours])
+}
+it('rechecks all three separate availability replies after a verified duplicate WhatsApp greeting and question',async()=>{
+  await eveningAvailability()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/can’t promise evening shifts.*own vehicle/))
+  await unchanged()
+})
+it('holds the split schedule if a message was removed before the worker claimed it',async()=>{
+  await eveningAvailability()
+  await queue()
+  await pg.exec("delete from whatsapp_messages where id='time'")
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})

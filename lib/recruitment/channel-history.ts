@@ -2,6 +2,7 @@ import type { Client } from 'pg'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import type { Turn } from './store'
 import { verifiedAdTextSql } from './ad-text'
+import { isWorkApplicationQuestion } from './work-pattern'
 import { privateHistory } from './private-history'
 import { verifiedRepeatGreeting } from './repeat-greeting'
 import { verifyStaffReceipts } from './staff-receipts'
@@ -253,6 +254,30 @@ function plain(e:Event|undefined) {
     (e.channel!=='whatsapp' || e.nativeText) &&
     (e.direction==='out' ? e.delivered : e.reviewable && e.original)
 }
+// WhatsApp timestamps have second precision. Only the two opening texts
+// below have the same meaning in either order. No fact or consent is taken
+// from the pair. All other ties keep their existing review requirement.
+function verifiedWorkPair(turns:Turn[],events:Event[],i:number) {
+  const [last,other]=turns
+  if (turns.length!==2 || +last.received!==+other.received || last.inbound_id===other.inbound_id ||
+      events[i-2]?.app===events[i].app || events[i-1]?.app!==events[i].app ||
+      events[i+1]?.app===events[i].app) return false
+  const rows=[events[i],events[i-1]]
+  const greeting=rows.find(e=>e.body===adGreeting)
+  if (!greeting?.registered || !greeting.adId || greeting.opening!=='ad') return false
+  return rows.every((e,n)=>{
+    const t=turns[n]
+    if (!e.available || !e.id || e.id.startsWith('local-') || e.channel!=='whatsapp' ||
+        e.direction!=='in' || e.originalType!=='text' || !e.nativeText || !e.reviewable || !e.intact ||
+        e.failed || e.quote || e.quoteSender || t.inbound_id!==e.id || t.body!==e.body ||
+        +t.received!==+e.created_at || t.status || t.sent_at || t.reply || t.claimed || t.team ||
+        t.outbound_id || t.acknowledged || t.unsafeHistory || t.resolved || t.restricted ||
+        n===1 && (t.reason || t.storedReason)) return false
+    return e===greeting || (isWorkApplicationQuestion(t.body) &&
+      (e.registered ? e.adId===greeting.adId : !e.adId && plain(e)))
+  })
+}
+
 function incoming(t:Turn,e:Event|undefined) {
   return !!e && e.direction==='in' && plain(e) && t.inbound_id===e.id && +t.received===+e.created_at &&
     t.body===e.body && !protectedInput(t.body)
@@ -436,6 +461,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
   if (!histories.size) return
   for (const [latest] of histories.values()) {
     if (!latest) continue
+    delete latest.workPair
     delete latest.staffReceipts
     delete latest.staffCheck
     delete latest.repeatGreeting
@@ -721,6 +747,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       }
       const latest=turns[0]
       if (latest && latest.inbound_id===m.id && !latest.status && latest.reviewProof!=='failed') {
+        if (verifiedWorkPair(turns,events.rows,i)) latest.workPair=true
         if (verifiedRepeatGreeting(turns,events.rows,i,senders.get(app))) latest.repeatGreeting=true
         if (verifiedOfferRepeat(turns,events.rows,i)) latest.repeatedOffer=true
         if (latest.repeatGreeting || latest.repeatedOffer || privateHistory(turns,events.rows,i,senders.get(app))) latest.privateProof='text'

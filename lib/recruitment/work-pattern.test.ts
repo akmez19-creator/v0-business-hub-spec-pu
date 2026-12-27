@@ -24,8 +24,8 @@ const ask=(text:string,previous='',controls=settings)=>jobQuestion({text,previou
 const hire='Do u hire part time?'
 
 it.each([hire,'Any part time position available please?','Part time job on weekend if po',
-  'Hello, do you hire part-time riders?', 'Part time job on weekends if possible','Are you hiring full time?',
-  'Do you have any part-time jobs available?', 'Any full time vacancies?', 'Is a part-time position available?'
+  'Hello, do you hire part-time riders?', 'Part time job on weekends if possible',
+  'Do you have any part-time jobs available?', 'Is a part-time position available?'
 ])('accepts applications without promising work or booking a visit · %s',text=>{
   expect(classifyRecruitment({text,recentJob:false})).toBe('job')
   expect(classifyRecruitment({text,recentJob:false,recentSales:true})).toBe('mixed')
@@ -37,6 +37,20 @@ it.each([hire,'Any part time position available please?','Part time job on weeke
   expect(planRecruitmentReply({name:'Example',details:'',history:[],text,settings,stage:'new',window:slot}).draft).toBe(result.draft)
   expect(intakeFacts([{role:'applicant',text:text.replace('?','')}]).availability).toBeNull()
 })
+
+it.each(['Are you hiring full time?', 'Any full time vacancies?', 'Do you hire full-time riders?'])(
+  'answers full-time enquiries without requesting a shift or assuming a preference · %s',text=>{
+    const result=plan(applicant,[incoming(text)],settings,[slot])
+    expect(classifyRecruitment({text,recentJob:false})).toBe('job')
+    expect(classifyRecruitment({text,recentJob:false,recentSales:true})).toBe('mixed')
+    expect(result.automatic).toBe(true)
+    expect(result.draft).toMatch(/accept applications for full-time and part-time.*own vehicle/)
+    expect(result.draft).not.toMatch(/shifts|Saturday|Sunday|08:00|interview|booked|hired/i)
+    expect(intakeFacts([{role:'applicant',text:text.replace('?','')}]).availability).toBeNull()
+    expect(acceptedWindow('YES',result.draft,[slot],settings.location)).toBeNull()
+    expect(ask(text,result.draft!)).toBeNull()
+    expect(planRecruitmentReply({name:'Example',details:'',history:[],text,settings,stage:'new',window:slot}).draft).toBe(result.draft)
+  })
 
 it('answers a greeting followed by a hiring question, then asks only for missing preferences',()=>{
   const draft=plan(applicant,[incoming(hire),incoming('Hello! Can I get more info on this?',140)],settings,[slot]).draft
@@ -50,6 +64,10 @@ it('answers a greeting followed by a hiring question, then asks only for missing
   expect(days).toContain('Saturday, Sunday')
   expect(ask('Sunday',days!)).toContain('own vehicle')
   expect(ask('Saturday morning',draft!)).toContain('own vehicle')
+  expect(ask('Sat & Sun\nMornings',draft!)).toContain('own vehicle')
+  expect(ask('Saturday\nSunday\nAfternoon',draft!)).toContain('own vehicle')
+  expect(ask('Sat\nSunday\nCancel my order',draft!)).toBeNull()
+  expect(ask('Saturday\nMorning\nBook me',draft!)).toBeNull()
   expect(ask('Yes',draft!)).toBeNull()
   expect(ask('Saturday morning if guaranteed',draft!)).toBeNull()
   expect(ask('Saturday',invitation(slot,settings.location,'en'))).toBeNull()

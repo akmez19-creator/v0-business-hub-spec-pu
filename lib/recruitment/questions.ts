@@ -4,7 +4,7 @@ import { isIntakePrompt, needsHomeClarification, type IntakeFacts } from './inta
 import type { Settings, Slot } from './contract'
 import { alternateDateReply, invitation, interviewDocuments, offeredInterview, windowText, type Lang } from './invitations'
 import type { Reading } from './understand'
-import { isWorkApplicationQuestion, workApplicationPrompt, workPreferenceReply } from './work-pattern'
+import { isWorkApplicationQuestion, workEnquiryReply, workPreferenceReply } from './work-pattern'
 
 const normalize = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()
 const local = (lang:Lang,en:string,fr:string,mfe:string) => lang==='fr'?fr:lang==='mfe'?mfe:en
@@ -106,8 +106,10 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
   if (!booked && !acknowledged && settings.collect && facts.licence!=='invalid' &&
       !/\b(?:interview|appointment|entretien|order|product|refund|withdraw|cancel|stop)\b/i.test(previous)) {
     const enquiry=text.replace(/^hello! can i get more info on this\?\r?\n/i,'')
-    if (isWorkApplicationQuestion(enquiry)) return previous===workApplicationPrompt ? null : workApplicationPrompt
-    const answer=workPreferenceReply(text,previous,intakeQuestions(facts,'en')[0])
+    const next=intakeQuestions(facts,'en')[0]
+    const application=workEnquiryReply(enquiry,next)
+    if (application) return previous===application ? null : application
+    const answer=workPreferenceReply(text,previous,next)
     if (answer) return answer
   }
   // An FAQ following an invitation does not accept, cancel or replace it.

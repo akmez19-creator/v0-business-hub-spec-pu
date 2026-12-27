@@ -130,7 +130,10 @@ export function intakeConfirmation(previous:string, text:string) {
     const s=words(answer)
     const french=/^a (.+) oui j ?ai (?:un|une) (?:suv|vehicule|voiture|moto)$/.exec(s)
     const village=/^yes and village (.+)$/.exec(s)
-    const place=french?.[1] ?? village?.[1]
+    // On mobile a lowercase L can stand in for I. Require a complete
+    // present-tense residence after the paired English prompt.
+    const residence=previous===opening ? /^yes [il] am living in (.+)$/.exec(s) : null
+    const place=french?.[1] ?? village?.[1] ?? residence?.[1]
     const home=s==='yes camp levieux rose hill' ? 'Camp Levieux Rose Hill' : place && town(place)
     if (home) return {vehicle:'own' as const,home}
   }
