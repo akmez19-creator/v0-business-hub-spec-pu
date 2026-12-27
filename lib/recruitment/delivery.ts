@@ -4,7 +4,9 @@ import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, tra
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
-import { CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
+import { CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
+import { channelAction } from './channel-action'
+import { channelCheck, channelReply, type ChannelVerdict } from './channel-reader'
 import { contextualAction } from './context-reply'
 import { followupCheck, followupReply, type FollowupVerdict } from './followup-reader'
 import { backgroundCheck, backgroundReply, type BackgroundVerdict } from './background-reader'
@@ -31,6 +33,7 @@ type Automatic = {
   review?:{source:string,result:SecondReview}
   background?:{source:string,result:BackgroundVerdict}
   followup?:{source:string,result:FollowupVerdict}
+  channel?:{source:string,result:ChannelVerdict}
 }
 type Claim = { actor:Actor|null, applicant:RecordRow, inbound:string, text:string }
 
@@ -71,8 +74,9 @@ function yesAfterOk(pending:Turn[], previous:Turn|null, modeSince:Date) {
 
 // The channel is authoritative. No reply can attach an earlier "yes" to a
 // different staff question, an unrelated sale, or an ambiguous timestamp.
-async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=false,checkPrior=0) {
-  const {pending,previous}=conversation(turns)
+async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=false,checkPrior=0,channel?:Turn['channelProof']) {
+  const {pending,previous}=channel && turns[0]?.correctedAnswer
+    ? {pending:[turns[1],turns[0]],previous:turns[2]} : conversation(turns)
   if (pending.length>8) return false
   const expected=pending.slice().reverse().map(t=>({id:t.inbound_id,direction:'in',body:t.body}))
   if (previous?.team) {
@@ -108,7 +112,11 @@ async function sameExchange(db:Client,a:RecordRow,turns:Turn[],verifyOrigin=fals
   return expected.every((m,i)=>rows[i]?.id===m.id && rows[i].direction===m.direction &&
     (a.channel!=='whatsapp' || m.direction!=='out' || rows[i].delivered===true) &&
     (!verifyOrigin || (rows[i].verified===true && (m.direction==='out' || +rows[i].created_at===+turns[i].received))) &&
-    (m.direction==='out' && previous?.team ? isStaffForm(rows[i].body??'') : rows[i].body===m.body) && rows[i].created_at.getTime()!==rows[i+1]?.created_at.getTime())
+    (!channel || m.direction==='out' || +rows[i].created_at===+turns[i].received) &&
+    ((channel==='attachment' || channel && !!turns[0]?.correctedAnswer) && i===0 && !verifyOrigin
+      ? m.direction==='in' && m.body==='[Attachment]' && (rows[i].body===null || rows[i].body==='')
+      : m.direction==='out' && previous?.team ? isStaffForm(rows[i].body??'') : rows[i].body===m.body) &&
+    rows[i].created_at.getTime()!==rows[i+1]?.created_at.getTime())
 }
 
 // Only an uninterrupted private intake can reach the second reader. The
@@ -154,6 +162,14 @@ async function readingWork(db:Client,id:string,inbound:string) {
   const a=await byId(db,id)
   if (a.stage!=='new'||a.owner_id||!a.contact||a.channel==='manual') return null
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
+  if (t?.reason===CHANNEL_REVIEW) {
+    if (t.inbound_id!==inbound) return null
+    const diary=await slots(db)
+    const action=channelAction(a,turns,c,diary,true)
+    if (action?.kind!=='reader' || !await sameExchange(db,a,action.history,false,0,action.history[0].channelProof)) return null
+    return {messages:null,check:null,background:null,
+      channel:{turns:action.input,settings:c.settings,diary,source:backgroundSource(a,c)}}
+  }
   if (t?.reason===FOLLOWUP) {
     if (t.inbound_id!==inbound) return null
     const diary=await slots(db)
@@ -204,6 +220,19 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const a=await byId(db,id)
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   const automatic='inbound' in request
+  if (automatic && (t?.reason===CHANNEL_REVIEW || request.channel)) {
+    if (!t || t.inbound_id!==request.inbound || request.background || request.interpretation ||
+        request.review || request.followup) return null
+    const diary=await slots(db)
+    const action=channelAction(a,turns,c,diary,true)
+    if (!action || (action.kind==='reader')!==!!request.channel) return null
+    const text=action.kind==='clarify' ? action.draft :
+      request.channel?.source===backgroundSource(a,c)
+        ? channelReply(action.input,c.settings,diary,request.channel.result) : null
+    if (!text?.trim() || text.length>1500 || turns.some(x=>x.reply===text) ||
+        !await sameExchange(db,a,action.history,false,0,action.history[0].channelProof)) return null
+    return {actor:null,applicant:a,inbound:t.inbound_id,text,booking:null,personalLimit:PERSONAL_BASE}
+  }
   const resuming=automatic && reviewing(t?.reason)
   const contextual=automatic && t?.reason===FOLLOWUP
   const contextualDiary=contextual ? await slots(db) : null
@@ -308,9 +337,9 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
   const next=await proposal(db,id,request,false)
   if (!next) {
     if ('inbound' in request) await db.query(`update recruitment.turns set reply=null,
-      reason=case when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
-      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7) and status is null and claimed is null and not resolved`,
-      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD])
+      reason=case when reason=$9 then $10 when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
+      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9) and status is null and claimed is null and not resolved`,
+      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD])
     return null
   }
   const {actor,applicant:a,inbound,text,booking,personalLimit}=next
@@ -369,13 +398,16 @@ export async function deliver(id:string,request:Manual|Automatic) {
   if ('inbound' in request) {
     const {inbound}=request
     const work=await transaction(db=>readingWork(db,id,inbound),true)
+    const channel=work?.channel
+    const checked=channel && await channelCheck(channel.turns,channel.settings,channel.diary)
     const followup=work?.followup
     const decision=followup && await followupCheck(followup.turns,followup.settings,followup.diary)
     const background=work?.background
     const verdict=background && await backgroundCheck(background.turns,background.settings,background.diary)
     const messages=!verdict && work?.messages
     const interpretation=messages ? {source:JSON.stringify(messages),reading:await understandRecruitment(messages)} : undefined
-    request=decision ? {inbound,followup:{source:followup.source,result:decision}}
+    request=checked ? {inbound,channel:{source:channel.source,result:checked}}
+      : decision ? {inbound,followup:{source:followup.source,result:decision}}
       : verdict ? {inbound,background:{source:background.source,result:verdict}} : {inbound,interpretation}
     const check=work?.check
     if (!verdict && check && (!interpretation?.reading || unresolved(plan(check.a,check.turns,check.settings,check.diary,interpretation.reading)))) {
