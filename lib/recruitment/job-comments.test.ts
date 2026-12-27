@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { withJobComments } from './job-comments'
+import { fromComment } from '@/lib/inbox/unified'
+import { jobCommentWaiting, leadWaiting24h } from '@/components/inbox/inbox-behavior'
 import { AUTOPILOT_BUSINESSES as brands } from '@/lib/inbox-autopilot/contract'
 
 const connect = vi.hoisted(() => vi.fn())
@@ -77,4 +79,26 @@ it('uses the same job comment snapshot for both roles without sharing personal d
   expect(jobCommentOverview(list,['101'],'storekeeper')).toEqual([{
     id:'0',at:'',text:'',business:'',answered:false,hidden:false,
   }])
+})
+
+it.each(['APPLY NOW', 'Hello! Can I apply now?', 'Apply now as a delivery rider'])(
+  'routes the exact job ad or post button to Job comments and keeps it waiting · %s', async message => {
+    const post = {...row, id:'thread', message, adName:'APPLY NOW', needsReply:true}
+    const ad = {...post, postId:'999', adId:'202'}
+    const results = await withJobComments([post,ad,{...post,postId:'101'}])
+    for (const item of results) {
+      const thread = fromComment(item)
+      expect(jobCommentWaiting(thread)).toBe(true)
+      expect(leadWaiting24h(thread, Date.parse(post.createdTime))).toBe(false)
+      expect(item.jobCommentAnswered).toBeUndefined()
+    }
+  })
+
+it('requires registration for button text and keeps customer replies on a recruitment post visible', async () => {
+  const post={...row,message:'Apply now',adName:'APPLY NOW'}
+  const rows=[{...post,postId:'102'}, {...post,postId:'2020',adName:'Delivery Rider'}, {...post,postId:'999_101'},
+    {...post,productId:'fan'}, {...post,message:'Apply now for the rider job, I also want a fan'},
+    {...post,message:'Apply now to buy a fan'}, {...post,message:'How to apply now the glue?'},
+    {...post,replies:[{id:'r',message:'I want two',createdTime:post.createdTime,fromPage:false,from:null}]}]
+  expect(await withJobComments(rows)).toEqual(rows)
 })

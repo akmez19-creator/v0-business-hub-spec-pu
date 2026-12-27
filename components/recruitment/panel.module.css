@@ -84,3 +84,17 @@
   .desk :is(input,select,textarea) { font-size: 16px }
   .desk .item input[type=number] { max-width: 78px }
 }
+.continueAI { margin-top: 12px; padding: 14px; background: #102128; border: 1px solid var(--line); border-radius: 12px }
+.continueAI .grow { flex-basis: 240px }
+.continueAI h3 { font-size: 16px; font-variant-numeric: tabular-nums }
+.continueAI small { margin-top: 3px }
+.continueAI details { margin-top: 10px; border-top: 1px solid var(--line) }
+.continueAI details summary { padding-bottom: 0; font-size: 13px }
+.actionCount { padding: 1px 7px; border-radius: 8px; background: #10382c; color: var(--mint); font-variant-numeric: tabular-nums }
+.reviewReasons { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: 12px 18px; margin-top: 12px; font-size: 13px }
+.reviewReasons dt { display: flex; gap: 8px; justify-content: space-between; font-weight: 550 }
+.reviewReasons strong { color: #ffdb9d; font-variant-numeric: tabular-nums }
+.reviewReasons dd { margin: 3px 0 0; color: var(--soft) }
+@container (max-width: 560px) {
+  .continueAI button { width: 100% }
+}

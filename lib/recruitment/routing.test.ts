@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyRecruitment, isRecruitmentAdName, planRecruitmentReply } from './routing'
+import { classifyRecruitment, isRecruitmentAdName, planRecruitmentReply, recruitmentGreetingLanguage } from './routing'
 import type { Settings, Slot } from './contract'
 
 const settings: Settings = {
@@ -88,9 +88,10 @@ describe('Recruitment routing', () => {
     expect(plan(text, {history:['Interested for contractor'], reading:{intent:'interest',language:'en',affirmative:true}}).draft).toBeNull()
   })
   it.each([
+    'MBM - Delivery Rider - APPLY NOW - 1', 'APPLY NOW – Delivery Rider', 'DBM – Recruitment Riders – APPlY NOW',
     'MBM - Delivery Rider - 1', 'DBM - Delivery Rider - 12', 'Delivery Rider', 'Driver Recruitment', 'Recrutement livreur',
   ])('recognises campaign %s', name => expect(isRecruitmentAdName(name)).toBe(true))
-  it.each(['Delivery Rider Helmet', 'MBM - Delivery Rider Helmet - 1', 'Driver Gloves', 'Free delivery', null])('keeps product ad %s out', name => {
+  it.each(['APPLY NOW', 'DBM – APPLY NOW – 2', 'Apply now – Delivery Rider Helmet', 'Delivery Rider 風扇 – APPLY NOW', 'Delivery Rider Helmet', 'MBM - Delivery Rider Helmet - 1', 'Driver Gloves', 'Free delivery', null])('keeps product ad %s out', name => {
     expect(isRecruitmentAdName(name)).toBe(false)
   })
   it.each([
@@ -104,8 +105,32 @@ describe('Recruitment routing', () => {
   ])('recognises an explicit application or interview even after a product ad: %s', text => {
     expect(classifyRecruitment({ text, recentJob: false, recentSales: true })).toBe('job')
   })
+  it.each(['Apply now', 'CAN I APPLY NOW?', 'Hello, I’d like to apply now please'])('requires a source for the button text %s', text => {
+    expect(recruitmentGreetingLanguage(text)).toBe('en')
+    expect(classifyRecruitment({text,recentJob:false})).toBe('other')
+    expect(classifyRecruitment({text,recentJob:false,jobAd:true})).toBe('job')
+    expect(classifyRecruitment({text,recentJob:false,jobAd:true,recentSales:true})).toBe('mixed')
+  })
+  it.each(['Apply now 風扇', 'Apply now for a discount', 'Can I apply now for my order?', 'Apply now for rider insurance'])(
+    'keeps extra text out of the verified button shortcut %s', text => {
+      expect(recruitmentGreetingLanguage(text)).toBeNull()
+    })
+  it.each(['Hello, interested for rider', 'I am interested in a delivery driver position', 'How do I join as a delivery rider?',
+    'Bonjour, intéressé par le poste de livreur', 'Mo interese pou travay kouma livreur', 'Any driver vacancies?',
+    'Are you hiring riders?', 'Looking for a driver job'])('recognises direct rider enquiries without an ad %s', text => {
+    expect(classifyRecruitment({text,recentJob:false})).toBe('job')
+    const response=plan(text)
+    expect(response.automatic).toBe(true)
+    expect(response.draft).toMatch(/own vehicle|votre propre véhicule|ou prop veyikil/)
+  })
+  it.each(['Interested for rider helmet', 'Interested for rider and I want to buy a fan', 'Are your drivers available?',
+    'How can I apply now for a refund?', 'I need a rider', 'My job is in Vacoas', 'Mo interese pou ventilateur'])(
+    'does not take a customer request as a new application %s', text => {
+      expect(classifyRecruitment({text,recentJob:false})).not.toBe('job')
+    })
   it.each([
-    'How to apply Nail Free Glue?', 'How can I apply it to a wall?', 'Yes how to apply the tape?',
+    'Apply now for a discount', 'Interested in a rider helmet', 'Interested in a fan',
+    'How to apply now the glue?', 'How to apply Nail Free Glue?', 'How can I apply it to a wall?', 'Yes how to apply the tape?',
     'I do not want my order delivered by that contractor.',
     'Do you deliver to Port Louis on Saturday?', 'I want to buy two portable fans, how much?',
     'Je voudrais commander le tapis de bain, c’est combien ?', 'Ki pri humidifier la?',

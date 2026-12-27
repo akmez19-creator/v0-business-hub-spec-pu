@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronRight, Send } from 'lucide-react'
 import { MAURITIUS_TZ } from '../../lib/business-date'
 import { interviewDocuments } from '@/lib/recruitment/invitations'
 import { bookable, type Action, type Applicant, type Desk, type Slot, type Stage } from '@/lib/recruitment/contract'
+import { ContinueAI, reviewLabel } from './continue-ai'
 import s from './panel.module.css'
 
 export type Save = (action: Action) => Promise<boolean>
@@ -47,8 +48,8 @@ function replyLabel(a: Applicant) {
   return group === 'queued' && (a.replyState === 'sending' || a.sendStatus === 'sending') ? 'Sending' : replies[group]
 }
 
-export function RecruitmentOverview({ desk, filter, onFilter }: {
-  desk: Desk, filter: ReplyFilter, onFilter: (value: ReplyFilter) => void
+export function RecruitmentOverview({ desk, filter, onFilter, save }: {
+  desk: Desk, save?: Save, filter: ReplyFilter, onFilter: (value: ReplyFilter) => void
 }) {
   const counts: Record<ReplyFilter, number> = { all: desk.applicants.length, queued: 0, answered: 0, review: 0, finished: 0, other: 0 }
   for (const applicant of desk.applicants) counts[replyGroup(applicant)]++
@@ -66,6 +67,7 @@ export function RecruitmentOverview({ desk, filter, onFilter }: {
       </button>)}
     </div>
     <small>{replyHints[filter]}</small>
+    {save && <ContinueAI desk={desk} save={save} />}
     {desk.interviews && <InterviewOverview totals={desk.interviews} />}
     <JobComments desk={desk} />
   </div>
@@ -168,7 +170,7 @@ export function Applicants({ desk, followUp, save, open, filter = 'all' }: Props
         <h2 aria-live="polite" aria-atomic="true">{followUp ? replies.review : filter === 'all' ? 'All applications' : replies[filter]} · {rows.length}</h2>
         <small>Times in Mauritius</small>
       </div>
-      {!followUp && <ApplicationForm save={save} />}
+      {followUp ? <ContinueAI desk={desk} save={save} /> : <ApplicationForm save={save} />}
       <div className={s.row + ' mt-2'}>
         <input type="search" aria-label="Search applications" className={s.grow} placeholder="Search name, area or notes" value={search} onChange={e => setSearch(e.target.value)} />
         <select aria-label="Application stage" style={{ width: 'auto' }} value={stage} onChange={e => setStage(e.target.value)}>
@@ -186,7 +188,7 @@ export function Applicants({ desk, followUp, save, open, filter = 'all' }: Props
           <span className={s.preview}>{a.reason || a.messages.at(-1)?.text || a.details}</span>
         </span>
         <span className={s.pill}>{stages[a.stage]}</span>
-        {needsStaff(a) && <span className="text-xs text-amber-200">{a.draft ? 'Review draft' : 'Follow up'}</span>}
+        {needsStaff(a) && <span className={a.aiReview === 'eligible' ? 'text-xs text-[var(--mint)]' : 'text-xs text-amber-200'}>{reviewLabel(a, desk.settings.mode) ?? (a.draft ? 'Review draft' : 'Follow up')}</span>}
         <ChevronRight aria-hidden size={17} />
       </button>)}
     </div> : <p className={s.hint}>{stage || query || (!followUp && filter !== 'all') ? 'No matching applications.' : followUp ? 'No replies waiting for review.' : 'No applications yet. New rider enquiries will appear here.'}</p>}
@@ -266,6 +268,7 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
             </div>)}</div>
           {a.sendStatus && <small>{sentLabel[a.sendStatus]}</small>}
           {a.reason && <p className={needsStaff(a) ? s.warn : s.hint}>{a.reason}</p>}
+          <ContinueAI desk={desk} person={a} save={save} />
           {editable && a.canReply && <form key={a.lastAt + a.draft} className={s.stack} onSubmit={e => {
             e.preventDefault()
             const text = String(new FormData(e.currentTarget).get('reply')).trim()

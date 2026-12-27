@@ -17,7 +17,7 @@ const admin={id:'11111111-1111-4111-a111-111111111111',role:'admin',name:'A'} as
 const store={id:'22222222-2222-4222-a222-222222222222',role:'storekeeper',name:'S'} as const
 const page='308584892331429', number='1090043534186338', person='23050000000'
 const desk=()=>readDesk(db,admin)
-async function save(action:Exclude<Action,{type:'reply'}>,user:Actor=admin){
+async function save(action:Exclude<Action,{type:'reply'|'continueAI'}>,user:Actor=admin){
   return change(db,user,{...action,revision:(await control(db)).revision})
 }
 async function message(mid:string,body:string,seconds=15,dir='in',contact=person,owner=page){
@@ -346,6 +346,9 @@ async function openingFromWhatsApp(body: string, source: 'ad' | 'post', adId = '
 
 it.each([
   ['ad', '101',infoText,/rider recruitment.*own vehicle.*town or village/i],
+  ['ad', '101','APPLY NOW',/rider recruitment.*own vehicle/i],
+  ['post','202','Hello! Can I get more info?',/rider recruitment.*own vehicle/i],
+  ['post','202','Hi, can I apply now?',/rider recruitment.*own vehicle/i],
   ['post','202','Bonjour ! Puis-je en savoir plus à ce sujet ?',/recrutement de livreurs.*véhicule.*village/i],
   ['post','202','Hello i’m interested',/rider recruitment.*own vehicle/i],
 ] as const)('answers the verified WhatsApp %s opening once, even without a model reading (%s, %s)',async(source,adId,body,expected)=>{
@@ -1278,4 +1281,103 @@ it.each(['failed','unknown','pending'])('requires a successful WhatsApp offer be
   await pg.query("update whatsapp_messages set status=$1 where id='offer'",[status])
   expect(await reserve(db,id,{inbound:'consent'})).toBeNull()
   expect((await desk()).slots[0].booked).toBe(0)
+})
+
+it.each(['Interested for rider', 'Hello, any driver vacancies?', 'I am interested in a delivery driver position'])(
+  'records a direct Messenger job enquiry once and reserves only one recruitment reply · %s', async body=>{
+    await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","adIds":[]}'::jsonb`)
+    await message('direct',body)
+    const work=await ingest(db)
+    expect(work).toHaveLength(1)
+    const [item]=work
+    expect(await ingest(db)).toEqual([])
+    expect(await recruitmentSignal({db,channel:'messenger',inboundId:'direct'})).toBe(true)
+    const claim=await reserve(db,item.id,item)
+    expect(claim?.text).toMatch(/own vehicle/i)
+    expect(claim?.applicant.slot_id).toBeNull()
+    expect(await reserve(db,item.id,item)).toBeNull()
+    expect(await ingest(db)).toEqual([])
+    expect((await pg.query('select count(*)::int n from recruitment.turns')).rows).toEqual([{n:1}])
+  })
+
+it('does not take a direct product enquiry or a bare button without an ad', async()=>{
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","adIds":[]}'::jsonb`)
+  await message('direct','Apply now')
+  await message('product','Interested for rider helmet',13,'in','23050000001')
+  await message('order','How can I apply now the glue?',12,'in','23050000002')
+  expect(await ingest(db)).toEqual([])
+  expect((await desk()).applicants).toEqual([])
+})
+
+it('rechecks the actual registered source when reserving a button reply',async()=>{
+  const [item]=await openingFromWhatsApp('Apply now','post','202')
+  await pg.exec(`update recruitment.control set settings=settings||'{"adIds":[]}'::jsonb`)
+  expect(await reserve(db,item.id,item)).toBeNull()
+  await pg.exec(`update recruitment.control set settings=settings||'{"adIds":["202"]}'::jsonb;
+    update whatsapp_messages set raw=jsonb_set(raw,'{referral,source_id}','"404"')`)
+  expect(await reserve(db,item.id,item)).toBeNull()
+})
+
+it.each([
+  ['different ad', '101', '402', page],
+  ['different Page', '101', '101', '99999999'],
+  ['matching Page and ad', '101', '101', page],
+] as const)('checks both Messenger referrals and the receiving Page at reservation · %s', async (caseName, ad, messageAd, recipient) => {
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic","adIds":["101"]}'::jsonb`)
+  await message('apply','Apply now')
+  await pg.exec(`update messenger_messages set raw=raw||'{"referral":{"ad_id":"101"}}'::jsonb`)
+  const [item]=await ingest(db)
+  expect(item?.inbound).toBe('apply')
+  const raw={sender:{id:person},recipient:{id:recipient},referral:{ad_id:ad},
+    message:{mid:'apply',text:'Apply now',referral:{ad_id:messageAd}}}
+  await pg.query('update messenger_messages set raw=$1::jsonb',[JSON.stringify(raw)])
+  const claim=await reserve(db,item.id,item)
+  if (caseName==='matching Page and ad') {
+    expect(claim?.text).toMatch(/rider recruitment.*own vehicle/i)
+    expect(await reserve(db,item.id,item)).toBeNull()
+  } else {
+    expect(claim).toBeNull()
+    expect((await pg.query('select status,claimed,reply from recruitment.turns')).rows).toEqual([{status:null,claimed:null,reply:null}])
+  }
+})
+
+it.each(['messenger','whatsapp'])('verifies a new direct %s rider request twice and answers only when confirmed',async channel=>{
+  const {topicOpenings}=await import('./ingest')
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic"}'::jsonb`)
+  const body='Can I apply to be a delivery rider?'
+  if (channel==='messenger') await message('candidate',body)
+  else {
+    await pg.query('insert into whatsapp_conversations values($1,$2,\'Test\',now())',[number,person])
+    await pg.query(`insert into whatsapp_messages values($1,$2,'candidate','in',$3,now()-interval '15 seconds',$4::jsonb,null,null,'text',null)`,
+      [number,person,body,{id:'candidate',from:person,type:'text',text:{body},_inbox:{contentSource:'webhook'}}])
+  }
+  const topics=await topicOpenings(db)
+  expect(topics).toEqual([{id:expect.any(String),pending:[body]}])
+  await pg.exec('begin')
+  expect(await ingest(db,new Set())).toEqual([])
+  await pg.exec('rollback')
+  const matched=new Set([topics[0].id])
+  const [item]=await ingest(db,matched)
+  expect(item.inbound).toBe('candidate')
+  expect(await topicOpenings(db)).toEqual([])
+  expect(await ingest(db,matched)).toEqual([])
+  const claimed=await reserve(db,item.id,item)
+  expect(claimed?.text).toMatch(/own vehicle/i)
+  expect(await reserve(db,item.id,item)).toBeNull()
+})
+
+it.each(['later inbound','staff reply','new ad','edited','paused','wrong recipient'])('rejects a stale AI topic for a direct job enquiry · %s',async kind=>{
+  const {topicOpenings}=await import('./ingest')
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic"}'::jsonb`)
+  await message('candidate','Mo kapav travay avek zot kouma driver?')
+  const [item]=await topicOpenings(db)
+  expect(item).toBeTruthy()
+  if (kind==='later inbound') await message('later','I want to buy the glue',5)
+  if (kind==='staff reply') await message('later','Thanks',5,'out')
+  if (kind==='new ad') await pg.exec(`update messenger_messages set raw=raw||'{"referral":{"ad_id":"909"}}'`)
+  if (kind==='edited') await pg.exec(`update messenger_messages set body='I want a wallet'`)
+  if (kind==='paused') await pg.exec(`update recruitment.control set settings=settings||'{"mode":"paused"}'`)
+  if (kind==='wrong recipient') await pg.exec(`update messenger_messages set raw=raw||'{"recipient":{"id":"999"}}'`)
+  expect(await ingest(db,new Set([item.id]))).toEqual([])
+  expect((await desk()).applicants).toHaveLength(0)
 })

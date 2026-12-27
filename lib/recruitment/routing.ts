@@ -10,16 +10,45 @@ import { intakeQuestions, payAnswer } from './questions'
 const words = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 
-/** Do not match product ads such as "MBM - Delivery Rider Helmet - 1". */
+// Keep every word, including names written outside the Latin alphabet.
+// Do not turn "Apply now <product>" into a bare application prompt.
+const sourceWords = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '')
+  .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+/** Require a complete rider campaign title even if it has a call to action. */
 export function isRecruitmentAdName(text?: string | null) {
-  return /^(?:(?:mbm|dbm) )?(?:delivery riders?|(?:delivery )?(?:driver|rider) recruitment|recruitment (?:delivery )?(?:driver|rider)s?|recrutement (?:de )?livreurs?)(?: \d+)?$/.test(words(text ?? ''))
+  const title = sourceWords(text ?? '').replace(/^(?:mbm|dbm) /, '').replace(/ \d+$/, '')
+    .replace(/^apply now | apply now$/, '')
+  return /^(?:delivery riders?|(?:delivery )?(?:driver|rider) recruitment|recruitment (?:delivery )?(?:driver|rider)s?|recrutement (?:de )?livreurs?)$/.test(title)
+}
+
+/** A button label is meaningful only with this turn's registered source.
+ * Keep this separate from employment(), which also runs on product ads. */
+export function isRecruitmentApplyPrompt(text: string) {
+  const prompt = sourceWords(text).replace(/^(?:hi|hello) /, '').replace(/ (?:please|pls|plz)$/, '')
+  return /^(?:(?:i want to|i would like to|i d like to|can i|may i|how (?:can i|do i|to)) )?apply now(?: (?:for|as) (?:a |the )?(?:delivery )?(?:rider|driver|contractor)(?: job| position)?)?$/.test(prompt)
+}
+
+// These requests identify the work themselves. A standalone "Apply now",
+// "I need a rider" or "Is the driver available?" has no such evidence.
+export function isDirectRiderApplication(text: string) {
+  const request = sourceWords(text)
+    .replace(/^(?:hi|hello|bonjour|bonsoir|bonzur|bonzour|please) /, '')
+    .replace(/ (?:please|pls|plz|thanks|svp|merci|how to apply)$/, '')
+  return /^(?:(?:i am|i m|im|am) )?interested (?:for|in|to be|in becoming) (?:a |the )?(?:delivery )?(?:rider|driver|livreur)(?: job| position| vacancy)?$/.test(request)
+    || /^(?:i want to|i would like to|i d like to|can i|how (?:do i|can i|to)) (?:join as|apply as|work as|become|be) (?:a |your |the )?(?:delivery )?(?:rider|driver|livreur)$/.test(request)
+    || /^(?:(?:any|is there (?:a|any)|do you have (?:a|any)) )?(?:job|rider|driver|delivery rider|delivery driver) vacanc(?:y|ies)(?: available)?$/.test(request)
+    || /^(?:are you hiring (?:delivery )?(?:riders?|drivers?)|(?:i am |i m |im )?looking for (?:a |the )?(?:delivery )?(?:rider|driver) job)$/.test(request)
+    || /^(?:je suis )?interessee? (?:par|pour) (?:le |un )?(?:poste de |travail de )?(?:chauffeur )?livreur$/.test(request)
+    || /^mo (?:interese|interesse) (?:pou |ar |avek )?(?:travay (?:kouma )?)?(?:livreur|rider|driver)$/.test(request)
 }
 
 /** Standard opening messages also appear on product ads. The caller must verify
  * the source of this specific message before using it for recruitment. */
 export function recruitmentGreetingLanguage(text: string): 'en' | 'fr' | null {
-  const message = words(text)
-  if (/^(?:(?:hello|hi) )?(?:can i get more info(?:rmation)? (?:on )?this|i (?:m|am) interested)$/.test(message)) return 'en'
+  const message = sourceWords(text)
+  if (isRecruitmentApplyPrompt(text)) return 'en'
+  if (/^(?:(?:hello|hi) )?(?:can i (?:get|have) more (?:info(?:rmation)?|details)(?: (?:on )?this)?|i (?:m|am) interested)$/.test(message)) return 'en'
   if (/^(?:bonjour )?puis je en savoir plus a ce sujet$/.test(message)) return 'fr'
   return null
 }
@@ -75,13 +104,16 @@ const MARCH_MODEL = /\b(?:(?:nissan )?march ak ?12|ak ?12 (?:nissan )?march|niss
 type Intent = { text: string, recentJob: boolean, jobAd?: boolean, recentSales?: boolean }
 export function classifyRecruitment({ text, recentJob, jobAd, recentSales }: Intent): 'job' | 'mixed' | 'other' {
   const s = words(text)
-  const job = employment(s)
+  const job = employment(s) || isDirectRiderApplication(text)
   const orderText = job || recentJob || jobAd ? s.replace(MARCH_MODEL, ' ') : s
   const contractor = CONTRACTOR.test(s)
   const cancellation = /\b(?:cancel|anil\w*|annul\w*|kansel)\b/.test(s)
   const mixedContractor = contractor && s.split(/ (?:and |also |et |ek |(?=cancel |buy |where |please cancel ))/).some(contractorApplication)
-  if (ORDER.test(orderText) || /\bak\d{5,}\b/.test(orderText) || SHOPPING.test(s) ||
-      /\bapply (?:it|this|(?:my |your |the )?(?:(?:nail free |super )?glue|tape|adhesive|product))\b/.test(s)) {
+  // Products and discounts also have an "apply" button. Even a registered
+  // recruitment post must not turn these into an application.
+  const productRequest = /\b(?:rider helmet|apply now for (?:a |the |my )?(?:discount|voucher|coupon)|(?:interested in|want|need) (?:a |the |one |two )?(?:fans?|wallets?|glue|tape))\b/.test(s)
+  if (productRequest || ORDER.test(orderText) || /\bak\d{5,}\b/.test(orderText) || SHOPPING.test(s) ||
+      /\bapply (?:now )?(?:it|this|(?:my |your |the )?(?:(?:nail free |super )?glue|tape|adhesive|product))\b/.test(s)) {
     return job || mixedContractor ? 'mixed' : 'other'
   }
   if (cancellation && mixedContractor) return 'mixed'
@@ -212,7 +244,7 @@ export function planRecruitmentReply(input: ReplyInput): Reply {
   const local = (en: string, fr: string, kr: string) => language === 'French' ? fr : language === 'Mauritian Kreol' ? kr : en
   const lang:Lang = language==='French'?'fr':language==='Mauritian Kreol'?'mfe':'en'
   const reply = (draft: string): Reply => ({ draft, reason: null, automatic: settings.mode === 'automatic' })
-  const initial = ENQUIRY.test(s) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplicant || /^(?:part|full) ?time (?:delivery )?(?:driver|rider|livreur)$/.test(s) || reading?.intent==='interest' ||
+  const initial = isDirectRiderApplication(text) || ENQUIRY.test(s) || RIDER_JOB.test(s) || WORK_REQUEST.test(s) || deliveryApplicant || /^(?:part|full) ?time (?:delivery )?(?:driver|rider|livreur)$/.test(s) || reading?.intent==='interest' ||
     /^(?:(?:hi|hello|bonjour|bonzur) )?(?:i am |i m |mo |je suis )?(?:interested|interess?e?e?)(?: in (?:this|the post))?$/.test(s)
   if (INTERVIEW.test(s)) {
     // An offered time is never proof of acceptance or a reservation.

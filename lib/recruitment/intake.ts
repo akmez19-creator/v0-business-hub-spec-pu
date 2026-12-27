@@ -115,6 +115,19 @@ export function intakeConfirmation(previous:string, text:string) {
   if ((previous==='Thanks for the details. Do you have your own vehicle?' || manualVehicle.has(previous) ||
        previous===formPrefix+'Do you have your own vehicle?') &&
       /^yes,? a (?:motorcycle|motorbike|car|bike|scooter|van)$/.test(answer)) return {vehicle:'own' as const}
+  // Only our paired prompt gives the "yes" its vehicle meaning. Match
+  // the entire residence as supplied. Preserve both parts of a known
+  // suburb and town, without treating arbitrary pairs as a single place.
+  if ((previous===opening ||
+       previous==='Merci de nous avoir contactés pour le recrutement de livreurs. Avez-vous votre propre véhicule ? Dans quelle ville ou quel village habitez-vous ?') &&
+      /^[a-z ’',.-]+$/.test(answer)) {
+    const s=words(answer)
+    const french=/^a (.+) oui j ?ai (?:un|une) (?:suv|vehicule|voiture|moto)$/.exec(s)
+    const village=/^yes and village (.+)$/.exec(s)
+    const place=french?.[1] ?? village?.[1]
+    const home=s==='yes camp levieux rose hill' ? 'Camp Levieux Rose Hill' : place && town(place)
+    if (home) return {vehicle:'own' as const,home}
+  }
   if (previous===opening) {
     const regional=/^yes,? own vehicle (?:i )?live in the (south|west|east) ([a-z '.-]+)$/.exec(answer)
     if (regional) {

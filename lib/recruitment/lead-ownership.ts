@@ -1,10 +1,11 @@
 import 'server-only'
+import { possiblePurchase } from './customer-request'
 import type { Client } from 'pg'
 import { isAfterSalesMessage } from '@/lib/inbox/after-sales'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { hasCancellationClaim, isCancellationRequest } from '@/lib/inbox/cancellation-review'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
-import { classifyRecruitment, recruitmentGreetingLanguage } from './routing'
+import { classifyRecruitment, isDirectRiderApplication, isRecruitmentApplyPrompt, recruitmentGreetingLanguage } from './routing'
 import { verifiedAdTextSql } from './ad-text'
 import { isStaffForm, staffFormFacts } from './staff-form'
 import { endsRecruitmentExchange, isRecruitmentThanks } from './closing'
@@ -22,7 +23,7 @@ type Summary = { lastFromCustomer?: boolean } & (
 type Event = {
   kind: string; application_event: boolean
   idx: number; app: string | null; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
-  provider_confirmed: boolean; plain: boolean; fresh: boolean; registered_ad: boolean; other_ad: boolean
+  provider_confirmed: boolean; plain: boolean; fresh: boolean; original: boolean; registered_ad: boolean; other_ad: boolean
   claimed: boolean | null; outbound_id: string | null; sent_reply: string | null
   closing_candidate: boolean; resolved: boolean | null; sent_at: Date | null; reason: string | null
 }
@@ -43,7 +44,9 @@ function ownershipQuery(channel: Channel) {
       (raw->>'type' = 'text' and raw->>'id' = m.id and raw->>'from' = wa_id
         and raw#>>'{text,body}' = body and raw#>>'{_inbox,contentSource}' = 'webhook'
         and raw->'context' is null and coalesce(raw->>'imported','false') <> 'true'
-        and not (raw ?| array['audio','image','video','document','contacts','location','sticker','revoke'])
+        and coalesce(raw#>>'{_inbox,receiptOnly}','false') = 'false'
+        and coalesce(raw#>>'{_inbox,provisionalTimestamp}','false') = 'false'
+        and not (raw ?| array['audio','image','video','document','contacts','location','sticker','revoke','reaction','edit','interactive','button'])
         and ((ad_id is null and raw->'referral' is null)
           or (ad_id = raw#>>'{referral,source_id}' and raw#>>'{referral,source_type}' in ('ad','post')))) as original
     from public.whatsapp_messages m where phone_number_id = p.owner_id and wa_id = p.contact
@@ -55,16 +58,19 @@ function ownershipQuery(channel: Channel) {
         and coalesce(raw->>'imported','false') <> 'true') as provider_confirmed,
       coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}') as ad_id,
       (raw->'referral' is null and not ((raw->'message') ?| array['referral','is_deleted'])) as plain_close,
-      (attachments is null or attachments in ('null'::jsonb, '[]'::jsonb)) as plain,
+      ((attachments is null or attachments in ('null'::jsonb, '[]'::jsonb, '{"data":[]}'::jsonb))
+        and coalesce(raw#>'{message,attachments}', 'null'::jsonb) in ('null'::jsonb, '[]'::jsonb, '{"data":[]}'::jsonb)
+        and raw#>'{message,is_deleted}' is null) as plain,
       (raw#>>'{message,mid}' = mid and raw#>>'{sender,id}' = psid and raw#>>'{message,text}' = body
-        and raw#>'{message,attachments}' is null and raw#>'{message,reply_to}' is null
+        and raw#>'{message,reply_to}' is null
+        and (raw#>>'{recipient,id}' is null or raw#>>'{recipient,id}' = page_id)
         and coalesce(raw->>'imported','false') <> 'true'
         and (raw#>>'{message,referral,ad_id}' is null or raw#>>'{referral,ad_id}' is null or
              raw#>>'{message,referral,ad_id}' = raw#>>'{referral,ad_id}')) as original
     from public.messenger_messages where page_id = p.owner_id and psid = p.contact
     order by created_at desc, mid desc`
   return `
-    select p.idx, m.id, m.direction, m.body, m.created_at, m.kind, m.plain, m.provider_confirmed,
+    select p.idx, m.id, m.direction, m.body, m.created_at, m.kind, m.plain, m.original, m.provider_confirmed,
       (t.applicant_id=a.id and not t.restricted and not t.resolved and
         t.received=date_trunc('milliseconds',m.created_at) and
         t.body=coalesce(nullif(left(m.body,4000),''),'[Attachment]')) as application_event,
@@ -92,6 +98,7 @@ function ownershipQuery(channel: Channel) {
 // greeting or a complete application request. The scanner also has to classify
 // it as a job. An old campaign, a job keyword, or a contact alone cannot qualify.
 function clearApplication(text: string) {
+  if (isDirectRiderApplication(text)) return true
   const request = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[^\p{L}\d]+/gu, ' ').trim()
     .replace(/^(?:hello|hi|bonjour|bonsoir|bonzour|bonzur|please) /, '')
@@ -228,25 +235,14 @@ function verifiedExchange(events: Event[], whatsapp: boolean, limit = depth, ver
   return events.length < limit
 }
 
-// The scanner can claim short replies on an existing application. A possible
-// purchase there needs a person, never a Sales draft. Match complete requests,
-// not an applicant's phone, date, pay question, vehicle count or shift length.
-const count = '(?:[1-9]\\d?|one|two|three|four|five|six|seven|eight|nine|ten|un|une|deux|trois|quatre|cinq)'
-const units = '(?:pcs?|pieces?|units?|sets?|pairs?|packs?|box(?:es)?|kits?)'
-const request = '(?:(?:i |we )?(?:want|need|take)|i(?: would| d) like|(?:can|could|may) (?:i|we) (?:have|get)|' +
-  'send me|je (?:veux|voudrais|prends)|mo (?:bizin|pran|oule))'
-const quantityRequest = new RegExp('^(?:' + request + ' ' + count + '(?: of (?:these|those|them))?|' +
-  '(?:' + request + ' )?' + count + ' ?' + units + '|x ?[1-9]\\d?)$')
-const amountQuestion = new RegExp('^how much (?:is (?:this|it|that)|does (?:this|it|that) cost|for (?:these|those|both|' + count + '))$')
-
 function customerReview(events: Event[]) {
   for (const event of events) {
     if (event.direction !== 'in') break
     if (!event.claimed || event.resolved || !event.body) continue
-    const text = event.body.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-      .replace(/['’,]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '').trim()
-      .replace(/^(?:hi|hello|please|bonjour) /, '').replace(/ (?:please|pls|plz|svp|thanks|merci)$/, '')
-    if (quantityRequest.test(text) || amountQuestion.test(text)) return true
+    // A past application or a cached campaign name alone does not establish
+    // what the customer wants to apply. Keep ambiguous turns with staff.
+    if (isRecruitmentApplyPrompt(event.body) && !(event.registered_ad && event.original)) return true
+    if (possiblePurchase(event.body)) return true
   }
   return false
 }

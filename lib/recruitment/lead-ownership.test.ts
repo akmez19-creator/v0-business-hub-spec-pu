@@ -196,7 +196,12 @@ it('accepts unsupported text only after matching the exact registered webhook, w
   expect(await list(whatsapp(greeting))).toBeUndefined()
   await pg.exec(`update recruitment.control set settings = jsonb_build_object('adIds', jsonb_build_array('registered'))`)
   expect(await list(whatsapp(greeting))).toBe(true)
-  for (const change of [{ id: '2' }, { from: '123' }, { text: { body: 'other' } }, { image: {} }, { context: {} }]) {
+  const merged = {...webhook, errors:[{code:131060}], unsupported:{type:'unknown',raw_type:'unknown'}}
+  await pg.query('update whatsapp_messages set raw = $1', [JSON.stringify(merged)])
+  expect(await list(whatsapp(greeting))).toBe(true)
+  for (const change of [{ id: '2' }, { from: '123' }, { text: { body: 'other' } }, { image: {} }, { context: {} },
+    { imported:true }, { reaction:{} }, { edit:{} }, { errors:[{code:131060},{code:131026}] }, { errors:[{code:131026}] },
+    { unsupported:{type:'image',raw_type:'image'} }, { _inbox:{contentSource:'webhook',receiptOnly:true} }]) {
     await pg.query('update whatsapp_messages set raw = $1', [JSON.stringify({ ...webhook, ...change })])
     expect(await list(whatsapp(greeting))).toBeUndefined()
   }
@@ -686,4 +691,58 @@ it('does not promote an old, unclaimed or stale purchase hint to a new ownership
   await wa(4, 'I want to buy a fan')
   await claim(4, 'I want to buy a fan')
   expect(await result(whatsapp('I want to buy a fan',4))).toEqual(whatsapp('I want to buy a fan',4))
+})
+
+it.each(['Apply now', 'Hello, I want to apply now', 'Can I apply now as a delivery rider?'])(
+  'shows the current registered WhatsApp opening only in private Recruitment, before and after scanning · %s', async text => {
+    const row=await incoming(text,'registered')
+    async function verify() {
+      const item=await result(row)
+      expect(item).toEqual({...row,recruitment:true})
+      const thread=fromWhatsApp(item)
+      expect(privateRecruitmentWaiting(thread)).toBe(true)
+      expect(leadWaiting24h(thread)).toBe(false)
+    }
+    await verify()
+    await pg.query(`insert into recruitment.applicants (business,channel,contact,name)
+      values ('MBM','whatsapp',$1,'Example')`,[unscanned])
+    await pg.query(`insert into recruitment.turns (channel, inbound_id, applicant_id, received, body)
+      select channel,'new',id,$1,$2 from recruitment.applicants where contact=$3`,[row.lastMessageAt,text,unscanned])
+    await verify()
+    await pg.exec(`update whatsapp_messages set raw = raw - 'referral', ad_id = null`)
+    const uncertain=fromWhatsApp(await result(row))
+    expect(leadWaiting24h(uncertain)).toBe(true)
+    expect(privateRecruitmentWaiting(uncertain)).toBe(false)
+  })
+
+it.each([['Apply now',undefined], ['Apply now','product'], ['Interested for rider helmet',undefined],
+  ['Interested for rider, I also need to cancel an order',undefined], ['Apply now for a discount','registered']])(
+  'keeps unverified buttons and mixed requests in Leads · %s / %s', async (text,source) => {
+    expect(await list(await incoming(text,source))).toBeUndefined()
+  })
+
+it.each(['Interested for rider', 'Hello, any job vacancies?', 'Mo interese pou travay kouma livreur'])(
+  'recognises an unambiguous direct application without ad metadata · %s', async text => {
+    const row=await incoming(text)
+    expect(await list(row)).toBe(true)
+    await pg.query(`insert into whatsapp_messages values
+      ($1,$2,'other','in','How much is the wallet?',now()-interval '1 minute','text',null)`,[phoneNumberId,unscanned])
+    expect(await list(row)).toBeUndefined()
+  })
+
+it('accepts empty Messenger attachment lists but never a conflicting referral, recipient, deletion or media', async () => {
+  const text='Apply now'
+  const row=await incoming(text)
+  const raw={sender:{id:unscanned},recipient:{id:pageId},message:{mid:'m',text,attachments:[],referral:{ad_id:'registered'}}}
+  await pg.query(`insert into messenger_messages values ($1,$2,'m','in',$3,$4,'{"data":[]}', $5)`,
+    [pageId,unscanned,text,row.lastMessageAt,JSON.stringify(raw)])
+  const msg={...messenger,id:'thread',customer:{id:unscanned},snippet:text,updatedTime:row.lastMessageAt}
+  const read=async()=>fromMessenger((await withRecruitmentOwnership('messenger',[msg]))[0])
+  expect(privateRecruitmentWaiting(await read())).toBe(true)
+  expect(leadWaiting24h(await read())).toBe(false)
+  for (const change of [{recipient:{id:'wrong'}}, {referral:{ad_id:'other'}}, {message:{...raw.message,is_deleted:true}},
+    {message:{...raw.message,attachments:[{type:'photo'}]}}]) {
+    await pg.query("update messenger_messages set raw=$1",[JSON.stringify({...raw,...change})])
+    expect(leadWaiting24h(await read())).toBe(true)
+  }
 })

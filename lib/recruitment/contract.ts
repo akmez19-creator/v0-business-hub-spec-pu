@@ -23,6 +23,7 @@ export function bookable(slot: Slot, now = Date.now()) {
   return !slot.paused && (slot.end ? Date.parse(slot.end) > now : Date.parse(slot.start) > now && slot.booked < slot.capacity)
 }
 export type Applicant = {
+  aiReview?: 'eligible' | 'delivery' | 'channel' | 'paused' | 'closed' | 'protected' | 'unclear'
   replyState?: 'queued' | 'sending' | 'answered' | 'finished' | 'review' | 'other'
   id: string
   name: string
@@ -43,6 +44,7 @@ export type Applicant = {
 }
 export type JobCommentSummary = {id:string, business:string, at:string, text:string, answered:boolean, hidden:boolean}
 export type Desk = {
+  continued?: { queued:number, skipped:number }
   interviews?: { invited: number, booked: number, awaiting: number, responded: number, before: number }
   jobComments?: JobCommentSummary[]
   capacity?: { used: number, limit: number, queued: number }
@@ -54,6 +56,7 @@ export type Desk = {
   activity: { at: string, actor: string, action: string }[]
 }
 export type Action =
+  | { type: 'continueAI', ids: string[] }
   | { type: 'settings', settings: Settings }
   | { type: 'pause' }
   | { type: 'createSlot', start: string, capacity: number }

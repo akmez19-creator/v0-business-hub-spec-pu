@@ -13,6 +13,8 @@ import { classifyRecruitment, recruitmentGreetingLanguage } from './routing'
 export type ReplyEvidence = 'answered' | 'finished' | 'failed'
 
 type Event = {
+  registered:boolean
+  reviewable:boolean
   available:boolean, opening:'ad'|'continuation'|null
   app:string, channel:string, quote:string|null, intact:boolean, intakeText:boolean
   id:string, direction:string, created_at:Date, body:string|null, delivered:boolean, original:boolean, failed:boolean
@@ -198,6 +200,43 @@ function latestEvidence(turns: Turn[], events: Event[]): ReplyEvidence | undefin
   return 'finished'
 }
 
+// Check the full context we would reuse for a delayed reply. Every stored
+// message must still be on this same private thread in this exact order.
+// Unseen staff activity, a new ad, edited messages and ties fail closed.
+function traceReview(turns:Turn[],events:Event[],tail:number):Turn['reviewProof'] {
+  const latest=events[tail]
+  if (!latest.available || turns[0]?.status || latest.direction!=='in') return
+  let i=tail
+  let registered=false
+  const take=()=>{
+    const event=events[i--]
+    if (!event || event.app!==latest.app || !event.intact ||
+        (events[i]?.app===latest.app && events[i].created_at>=event.created_at)) return
+    return event
+  }
+  for (const t of turns) {
+    if (t.team) {
+      const form=take()
+      if (!t.team.form || !t.team.delivered || !form?.delivered || form.direction!=='out' ||
+          form.id!==t.team.id || !isStaffForm(form.body??'')) return
+    }
+    if (t.status) {
+      const sent=take()
+      if (!sent || sent.id!==t.outbound_id || sent.direction!=='out' || sent.body!==t.reply) return
+      if (!sent.delivered || sent.failed) return 'failed'
+    }
+    if (isFollowUpTurn(t)) continue
+    const e=take()
+    if (!e || !e.reviewable || e.direction!=='in' || t.inbound_id!==e.id || t.body!==e.body || +t.received!==+e.created_at) return
+    if (e.registered && t===turns.at(-1)) registered=true
+    else if (!e.original && !(e.quote && events[i]?.id===e.quote && events[i].direction==='out' &&
+        events[i].app===latest.app && events[i].delivered && events[i].intact &&
+        (t.status==='sent' || t.verifiedLicenceQuote))) return
+  }
+  if (events[i]?.app===latest.app && events[i].direction==='in' && +latest.created_at-+events[i].created_at<7*86400_000) return
+  return registered?'registered':'direct'
+}
+
 export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<string,Turn[]>, evidence?:Map<string,ReplyEvidence>) {
   if (!histories.size) return
   const b=AUTOPILOT_BUSINESSES
@@ -242,7 +281,15 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         m.type='text' and m.raw->>'type'='text' and m.ad_id is null and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id
           and m.raw#>>'{text,body}'=m.body and m.raw#>>'{_inbox,contentSource}'='webhook'
           and coalesce(m.raw->>'imported','false')<>'true'
-          and not (m.raw ?| array['context','referral','audio','image','video','document','contacts','location','sticker','revoke']) as original
+          and not (m.raw ?| array['context','referral','audio','image','video','document','contacts','location','sticker','revoke']) as original,
+        (m.type='text' or (${verifiedAdTextSql})) and m.raw->>'type'='text' and m.raw->>'id'=m.id
+          and m.raw->>'from'=m.wa_id and m.raw#>>'{text,body}'=m.body and m.raw#>>'{_inbox,contentSource}'='webhook'
+          and not (m.raw ?| array['context','audio','image','video','document','contacts','location','sticker','revoke'])
+          and m.ad_id=m.raw#>>'{referral,source_id}' and m.raw#>>'{referral,source_type}' in ('ad','post')
+          and exists(select from recruitment.control c where c.singleton and c.settings->'adIds' ? m.ad_id) as registered,
+        not (m.raw ?| array['edit','reaction','interactive','button','revoke']) and to_jsonb(m)->>'media_id' is null
+          and coalesce(m.raw#>>'{_inbox,provisionalTimestamp}','false')='false'
+          and coalesce(m.raw#>>'{_inbox,receiptOnly}','false')='false' as reviewable
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -256,8 +303,17 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           then raw#>>'{message,reply_to,mid}' end,
         raw#>>'{message,mid}'=mid and raw#>>'{sender,id}'=psid and raw#>>'{message,text}'=body
           and coalesce(raw->>'imported','false')<>'true' and raw->'referral' is null
-          and not ((raw->'message') ?| array['attachments','reply_to','referral','is_deleted'])
-        from public.messenger_messages
+          and not ((raw->'message') ?| array['attachments','reply_to','referral','is_deleted']),
+        raw#>>'{message,mid}'=mid and raw#>>'{sender,id}'=psid and raw#>>'{message,text}'=body
+          and not ((raw->'message') ?| array['attachments','reply_to','is_deleted'])
+          and (raw#>>'{referral,ad_id}' is null or raw#>>'{message,referral,ad_id}' is null
+            or raw#>>'{referral,ad_id}'=raw#>>'{message,referral,ad_id}')
+          and exists(select from recruitment.control c where c.singleton and
+            c.settings->'adIds' ? coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}')),
+        (raw#>>'{recipient,id}' is null or raw#>>'{recipient,id}'=page_id)
+          and coalesce(to_jsonb(m)->'attachments','null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb)
+          and not ((raw->'message') ?| array['is_edited','edit','is_deleted','is_echo'])
+        from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)
     ) e where a.id=any($1::uuid[]) order by a.id,e.created_at,e.id`,
@@ -300,6 +356,8 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         if (inbound.reason===attachmentHold) inbound.reason=null
       }
       afterTerms(turns,events.rows,i)
+      const proof=traceReview(turns,events.rows,i)
+      if (proof) turns[0].reviewProof=proof
     }
     lastTime=when
   }
