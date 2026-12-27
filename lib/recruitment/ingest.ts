@@ -27,7 +27,7 @@ with incoming as (
     case when coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}',r.ad_id)=r.ad_id
       then r.ad_name end as ad_name,coalesce(m.raw#>>'{message,mid}'=m.mid and m.raw#>>'{sender,id}'=m.psid
       and m.raw#>>'{message,text}'=m.body and m.raw#>'{message,attachments}' is null,false) as plain,
-    prev.body as previous,prev.direction as prev_direction,prev.mid as previous_id,false as quoted,
+    prev.body as previous,prev.direction as prev_direction,prev.mid as previous_id,false as quoted,false as filename,
     coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}') as direct_ad
   from public.messenger_conversations c join public.messenger_messages m using(page_id,psid)
   left join lateral (select k.ad_id,k.ad_name from public.inbox_ad_clicks k where k.channel='messenger'
@@ -43,7 +43,8 @@ with incoming as (
   select 'whatsapp',m.phone_number_id,m.wa_id,m.id,m.body,m.created_at,c.profile_name,m.ad_id,m.ad_headline,
     coalesce((m.type='text' or (${verifiedAdTextSql})) and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id and m.raw#>>'{text,body}'=m.body
       and m.raw->'context' is null and coalesce(m.raw#>>'{_inbox,contentSource}','')='webhook',false),
-    prev.body,prev.direction,prev.id,m.raw->'context' is not null,m.ad_id
+    prev.body,prev.direction,prev.id,m.raw->'context' is not null,
+    m.type='document' and m.raw#>>'{document,filename}'=m.body and m.raw#>'{document,caption}' is null,m.ad_id
   from public.whatsapp_conversations c join public.whatsapp_messages m using(phone_number_id,wa_id)
   left join lateral (select body,direction,id from public.whatsapp_messages p where p.phone_number_id=m.phone_number_id
     and p.wa_id=m.wa_id and p.created_at between m.created_at-interval '7 days' and m.created_at
@@ -264,12 +265,14 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>},t
     const form=m.prev_direction==='out' && isStaffForm(m.previous??'')
     const recentJob=(!m.direct_ad || jobAd) && (form || m.previous_job || seen.has(m.channel+':'+m.previous_id) || prev!=='other')
     const recentSales=!form && (prev==='mixed' || /\b(?:order|commande|delivery date|price|buy|product|refund|rs\.?\s*\d+)\b/i.test(m.previous??'') && prev!=='job' && !m.previous_job)
-    const kind=classifyRecruitment({text:m.body??'',jobAd,recentJob,recentSales})
-    const payQuestion=!history && kind==='other' && m.channel==='whatsapp' && recentJob && !recentSales &&
+    // A filename is metadata, even if it contains words such as "order".
+    // Keep the original row for verification. Typed captions retain the usual routing.
+    const kind=classifyRecruitment({text:m.filename?'':m.body??'',jobAd,recentJob,recentSales})
+    const payQuestion=!m.filename && !history && kind==='other' && m.channel==='whatsapp' && recentJob && !recentSales &&
       !m.ad && !m.ad_name && m.prev_direction==='in' && isDirectRiderPayQuestion(m.body??'') &&
       (await verifiedRiderPayQuestions(db,[m],'ingest')).has(m.id)
     if (kind==='other' && !payQuestion) {
-      if (!topics?.size || history || recentSales || recentJob || !topics.has(await directOpening(db,m,c)??'')) continue
+      if (m.filename || !topics?.size || history || recentSales || recentJob || !topics.has(await directOpening(db,m,c)??'')) continue
     }
     // A mixed request stays with staff even if the next bubble looks routine.
     const mixed=kind==='mixed'

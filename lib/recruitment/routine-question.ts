@@ -1,7 +1,8 @@
 import type { Turn } from './store'
 import type { Settings, Slot } from './contract'
 import { maxWait, PRIVATE_REVIEW, attachmentHold, CHANNEL_HELD, CHECKED, FOLLOWUP_HELD } from './pending'
-import { offeredInterview } from './invitations'
+import { interviewConfirmation, offeredInterview } from './invitations'
+import { isWorkRegionAcknowledgement, withWorkRegionPrompt, workRegions } from './work-regions'
 import type { PrivateEvent } from './private-history'
 import { possiblePurchase } from './customer-request'
 import { priorStop } from './protected-input'
@@ -24,6 +25,18 @@ function question(turns:Turn[],count:number) {
   const [last,prior,before]=turns, prompt=turns[count]?.reply
   if (!prompt || count<1 || count>2) return
   const text=normalize(last.body)
+  // Asking for both sets of hours does not select a schedule or answer
+  // the licence question. Only the entire, standalone FAQ can qualify.
+  if (count===1 && prompt===workPattern &&
+      /^(?:full[ -]?time and part[ -]?time|part[ -]?time and full[ -]?time) (?:start )?(?:as )?from what time (?:till|until|to) what time(?: please| pls)?[.?]?$/i.test(text) &&
+      !turns.some(t=>t.team || t.acknowledged || /interview|appointment/i.test(t.reply??''))) return 'hours'
+  // A yes following an acknowledged area is not a second acceptance. Keep
+  // this limited to a first-person question about the delivery role.
+  if ((count===1 || /^yes[.!]?$/i.test(prior.body.trim())) && isWorkRegionAcknowledgement(prompt) &&
+      /^what (?:type of |kind of )?(?:products?|items?|parcels?) (?:(?:do )?i (?:need|have) to|will i) deliver(?: as a rider)?[.?]?$/i.test(text) &&
+      /^yes[.!]?$/i.test(turns[count+1]?.body.trim()??'') &&
+      turns[count+2]?.reply?.includes('You’re invited to a rider interview on ') &&
+      workRegions(turns.slice(count,count+2)).length) return 'bookedContents'
   if (count===1 && /^(?:which |what )?(?:work )?(?:region|area)s?[.?]?$/i.test(text) &&
       /^how much per (?:parcel|delivery)\??$/i.test(normalize(prior.body)) &&
       /^For rider recruitment with your own vehicle, the rate is Rs \d{1,4} per successful customer delivery\.$/.test(prompt) &&
@@ -56,20 +69,24 @@ export type RoutineQuestion={kind:NonNullable<ReturnType<typeof question>>,count
 // tracked greeting can cross a second incoming line during transmission.
 // Match the actual sent message by ID, text and claim time rather than
 // interpreting its position alone as a later staff takeover.
-export function verifiedRoutineQuestion(turns:Turn[],events:PrivateEvent[],sender?:string):RoutineQuestion|undefined {
+export function verifiedRoutineQuestion(turns:Turn[],events:PrivateEvent[],sender?:string,scheduled=false):RoutineQuestion|undefined {
   const count=turns.findIndex(t=>t.status==='sent')
   const kind=question(turns,count)
-  if (!kind || !events.length || turns.length>12) return
+  if (!kind || scheduled!==(kind==='bookedContents') || !events.length || turns.length>12) return
   const head=turns[0], latest=events.at(-1)!, now=Date.now()
   if (latest.channel!=='whatsapp' || latest.id!==head.inbound_id || +head.received>now ||
       now-+head.received>=maxWait || +head.received-+turns[count-1].received>900000) return
   const source=turns[count], prompt=events.at(-count-1)
   if (!prompt || prompt.id!==source.outbound_id || !source.sent_at ||
       source.sent_at>=turns[count-1].received || +head.received-+source.sent_at>=86400000) return
-  const receipts=kind==='negotiation' && source.staffReceipts
+  // For a booked visit the original form may precede the invitation,
+  // confirmation and region acknowledgement. Verify those later turns
+  // independently even when the original staff receipts are proven.
+  const receiptIndex=scheduled ? count+2 : count
+  const receipts=(kind==='negotiation' || scheduled) && turns[receiptIndex]?.staffReceipts
   const form=receipts && turns.at(-1)?.team
-  if (kind==='negotiation' && !(receipts && receipts.length===2 && form && form.form && form.delivered &&
-      turns.length===count+2 && events.length===count+6)) return
+  if ((kind==='negotiation' || receipts) && !(receipts && receipts.length===2 && form && form.form && form.delivered &&
+      turns.length===receiptIndex+2 && events.length===count+(scheduled?10:6))) return
   const start=receipts ? 5 : 0
   // The receipt verifier has already proved the ad, questionnaire, form
   // and both acknowledgements. Never accept a quote to a different sender.
@@ -87,20 +104,20 @@ export function verifiedRoutineQuestion(turns:Turn[],events:PrivateEvent[],sende
         ('channel' in t && t.channel!==e.channel) || ('applicant_id' in t && t.applicant_id!==e.app) ||
         (i>0 && t.received>=turns[i-1].received) || t.restricted || t.resolved || t.unsafeHistory ||
         t.reviewProof==='failed' || possiblePurchase(t.body) ||
-        (!(i===0 && kind==='contents') && !(i===1 && kind==='area') && priorStop(t.body.replace(/[^a-zA-Z0-9]+/g,' '))) ||
+        (!(i===0 && (kind==='contents' || kind==='bookedContents')) && !(i===1 && kind==='area') && priorStop(t.body.replace(/[^a-zA-Z0-9]+/g,' '))) ||
         /\b(?:refund|order|sales|my package|complaint|delivery date|do not reply|dont reply)\b/i.test(t.body)) return
     checked.add(e.id)
-    if (!receipts || i<count) {
+    if (!receipts || i<receiptIndex) {
       if (!e.nativeText || !e.reviewable || e.recoveredText || e.originalType!=='text') return
       if (e.quote) {
-        if (!receipts || i!==0 || !known.has(e.quote) || !sender || e.quoteSender!==sender ||
+        if (scheduled || !receipts || i!==0 || !known.has(e.quote) || !sender || e.quoteSender!==sender ||
             e.original || e.registered || e.plainExchange) return
       } else if (e.quoteSender || !(e.registered && i===turns.length-1 ||
           e.original && e.plainExchange && !e.registered)) return
     }
     if (t.team && !(form && t.team===form)) {
       const old=turns[i+1], out=ids.get(t.team.id)
-      if (i<=count || !out || t.team.form || !t.team.delivered || t.status ||
+      if (scheduled || i<=count || !out || t.team.form || !t.team.delivered || t.status ||
           old?.outbound_id!==out.id || !old.claimed ||
           +t.team.at!==+out.created_at || out.created_at<=t.received || +out.created_at-+t.received>10000 ||
           turns[i-1].received<=out.created_at) return
@@ -121,10 +138,20 @@ export function verifiedRoutineQuestion(turns:Turn[],events:PrivateEvent[],sende
   return {kind,count}
 }
 
-export function routineQuestionReply(turns:Turn[],settings:Settings,diary:Slot[]) {
+export function routineQuestionReply(turns:Turn[],settings:Settings,diary:Slot[],booked?:Slot) {
   const proof=turns[0]?.routineQuestion
   if (!proof || !settings.faq || question(turns,proof.count)!==proof.kind) return null
   const {kind,count}=proof, prompt=turns[count].reply!
+  if (kind==='bookedContents') {
+    if (!booked?.end || !settings.location.trim() || Date.parse(booked.end)<=Date.now() ||
+        turns[count+1].reply!==withWorkRegionPrompt(interviewConfirmation(booked,settings.location,'en'),'en') ||
+        !offeredInterview(turns[count+2].reply!,[{...booked,paused:false}],settings.location)) return null
+    return 'Riders deliver parcels to customers. I can’t confirm the contents of individual parcels.'
+  }
+  if (booked) return null
+  // Match the established availability prompt so the next reply can
+  // continue with weekend preferences. These times are choices only.
+  if (kind==='hours') return 'I don’t have confirmed working hours for full-time riders. Part-time availability can be for specific days or times, including weekends. Which days suit you? Would you prefer 8 am to noon or the afternoon?'
   if (kind==='area') {
     if (prompt!==payAnswer(settings.rate,'own','en') || turns.some(t=>/interview|appointment/i.test(t.reply??''))) return null
     return 'Riders deliver parcels to customers. You can request the North, Centre, West, South or East, although we can’t guarantee a specific route. Which days and times suit you for part-time work, including weekends?'

@@ -31,6 +31,7 @@ export type Applicant = {
   channel: 'messenger' | 'whatsapp' | 'manual'
   business: 'MBM' | 'DBM'
   details: string
+  writtenApplication?: import('./written-application').WrittenApplication
   intake?: import('./intake').IntakeFacts
   workRegions?: string[]
   stage: Stage
@@ -38,7 +39,8 @@ export type Applicant = {
   owner: string | null // staff name
   mine: boolean
   lastAt: string
-  messages: { direction: 'in'|'out', at: string, text: string }[]
+  messages: { direction: 'in'|'out', at: string, text: string,
+    attachmentRef?:string, eventKind?:'edit'|'removed'|'reaction'|'file' }[]
   draft: string | null
   reason: string | null // staff follow-up needed
   canReply: boolean

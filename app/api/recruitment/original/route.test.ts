@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AUTOPILOT_BUSINESSES as businesses } from '@/lib/inbox-autopilot/contract'
 import { RecruitmentError } from '@/lib/recruitment/validation'
+import { attachmentRef } from '@/lib/recruitment/attachment-ref'
 import { GET } from './route'
 
 const mocks = vi.hoisted(() => ({
@@ -10,7 +11,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({auth:{getUser:mocks.auth}}) }))
 vi.mock('@/lib/admin-account-panel/server', () => ({ phoneContext:mocks.phone }))
 vi.mock('@/lib/recruitment/store', () => ({ actorFor:mocks.actor, byId:mocks.byId, transaction:mocks.transaction }))
-vi.mock('@/lib/messenger/cache', () => ({ listCachedMessages:mocks.messenger }))
+vi.mock('@/lib/messenger/cache', async original => ({
+  ...await original<typeof import('@/lib/messenger/cache')>(),listCachedMessages:mocks.messenger,
+}))
 vi.mock('@/lib/messenger/store', () => ({ markMessengerRead:mocks.markRead }))
 vi.mock('@/lib/messenger/sync', () => ({ hydrateThread:mocks.hydrate }))
 vi.mock('@/lib/whatsapp/store', () => ({ listMessages:mocks.whatsapp, markRead:mocks.markRead }))
@@ -113,8 +116,8 @@ describe('Recruitment original conversations', () => {
     expect(mocks.actor).toHaveBeenCalledExactlyOnceWith(db,user.id)
     expect(mocks.byId).toHaveBeenCalledExactlyOnceWith(db,id)
     expect(mocks.query).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/^select .*from recruitment\.turns where applicant_id=\$1 and channel=\$2 and not restricted .*limit 100$/i),
-      [id,'whatsapp'],
+      expect.stringMatching(/from recruitment\.turns t\s+where t\.applicant_id=\$1 and t\.channel=\$2 and not t\.restricted .*limit 100$/i),
+      [id,'whatsapp',businesses.destockage.phoneNumberId,source.contact],
     )
     expect(mocks.whatsapp).toHaveBeenCalledExactlyOnceWith(source.contact,businesses.destockage.phoneNumberId,100)
     expect(mocks.messenger).not.toHaveBeenCalled()
@@ -126,7 +129,9 @@ describe('Recruitment original conversations', () => {
   })
 
   it('uses corrected text, reactions and removals and only exposes numeric inbound WhatsApp media through the proxy', async () => {
-    link(1,2,3,4,5,6,7)
+    mocks.query.mockResolvedValueOnce({rows:[1,2,3,4,5,6,7].map(n=>({
+      inbound_id:'message-'+n,received:new Date(at(n)),media:n===5?'12345':n===6?'123/456':'123',
+    }))})
     mocks.whatsapp.mockResolvedValue({messages:[
       wa(1,'edit',{editedBody:'Corrected text'}), wa(2,'reaction',{reactionEmoji:'👍'}),
       wa(3,'reaction',{reactionEmoji:''}), wa(4,'revoke',{body:'Removed content'}),
@@ -138,10 +143,12 @@ describe('Recruitment original conversations', () => {
     expect(messages).toMatchObject([
       {kind:'Edited message',text:'Corrected text'}, {kind:'Reaction',text:'👍'},
       {kind:'Reaction',text:'Reaction removed'}, {kind:'Removed message',text:''},
-      {kind:'audio',text:'',attachments:[{type:'audio/ogg',url:'/api/inbox/whatsapp/media/12345'}]},
+      {kind:'audio',text:'',attachmentRef:attachmentRef(id,'whatsapp','message-5',new Date(at(5))),
+        attachments:[{type:'audio/ogg',url:expect.stringMatching(new RegExp('^/api/recruitment/attachment[?]id='+id+'&ref=[a-f0-9]{64}&index=0$'))}]},
       {attachments:[]}, {attachments:[]}, {attachments:[]}, {kind:'Delivery status',text:''},
     ])
-    expect(JSON.stringify(messages)).not.toMatch(/Removed content|example\.test|mediaUrl/)
+    expect(JSON.stringify(messages)).not.toMatch(/Removed content|example\.test|mediaUrl|inbox\/whatsapp|message-5/)
+    expect(messages.filter((m:{attachmentRef?:string})=>m.attachmentRef)).toHaveLength(1)
   })
 
   it('labels only the exact outgoing Messenger capture notice, preserving handoffs and ordinary replies', async () => {
@@ -174,13 +181,18 @@ describe('Recruitment original conversations', () => {
       'https://outside.test/file', 'data:text/plain,hello']
     const incoming = {id:'message-1',createdTime:at(1),fromPage:false,text:'My question',
       attachments:[...good,...bad].map(url => ({type:'image',url,title:'Hidden metadata'}))}
+    mocks.query.mockResolvedValueOnce({rows:[{inbound_id:'message-1',received:new Date(at(1)),media:incoming.attachments}]})
     const outgoing = {...incoming,id:'answer',createdTime:at(2),fromPage:true,text:'Team reply'}
     mocks.messenger.mockResolvedValue([incoming,outgoing,{...incoming,id:'unrelated'},outgoing])
     const response = await get()
     expect(mocks.messenger).toHaveBeenCalledExactlyOnceWith(businesses.made_by_moris.pageId,source.contact)
     expect(mocks.whatsapp).not.toHaveBeenCalled()
-    expect(await response.json()).toEqual({messages:[
-      {direction:'in',at:at(1),text:'My question',kind:'Attachment',status:null,attachments:good.map(url => ({type:'image',url}))},
+    const data=await response.json()
+    expect(JSON.stringify(data)).not.toMatch(/https:|sig=|Access_Token|fbcdn|Hidden metadata/)
+    expect(data).toEqual({messages:[
+      {direction:'in',at:at(1),text:'My question',kind:'Attachment',status:null,
+        attachmentRef:attachmentRef(id,'messenger','message-1',new Date(at(1))),
+        attachments:good.map((_,i) => ({type:'image',url:expect.stringMatching(new RegExp('^/api/recruitment/attachment[?]id='+id+'&ref=[a-f0-9]{64}&index='+i+'$'))}))},
       {direction:'out',at:at(2),text:'Team reply',kind:'Attachment',status:null,attachments:[]},
     ]})
   })

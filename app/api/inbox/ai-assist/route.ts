@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto'
 import { generateText, Output } from 'ai'
 import { describeProviderFailure, standbyNotice, standbyTiersOf, withStandbyModel, type StandbyTier } from '@/lib/ai/standby'
 import { salesView } from '@/lib/recruitment/sales-guard'
-import { messengerRecruitmentGreeting } from '@/lib/inbox/draft-recruitment'
+import { applicantUploads, messengerRecruitmentGreeting } from '@/lib/inbox/draft-recruitment'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createAdminClient, createClient } from '@/lib/supabase/server'
@@ -191,7 +191,14 @@ export async function POST(request: Request) {
     // original WhatsApp context for its version, attachment and pin checks.
     const incoming = salesView(Array.isArray(body.messages) ? body.messages.filter(Boolean) : [])
     const waSales = whatsappContext ? salesView(whatsappContext.turns) : null
-    if ((waSales?.held ?? incoming.held) || whatsappContext?.recruitmentReview ||
+    // A later purchase can reopen Sales after an application. Never send a
+    // verified earlier application photo to the reader, including its cache.
+    const recent = incoming.messages.slice(-25)
+    const uploads = body.channel === 'messenger' && !incoming.held
+      ? await applicantUploads('messenger', body.pageId, body.customerId,
+        recent.flatMap(t => t.from === 'customer' && t.attachments?.length && typeof t.id === 'string' && t.id ? [t.id] : []))
+      : new Set<string>()
+    if ((waSales?.held ?? incoming.held) || whatsappContext?.recruitmentReview || uploads.has(recent.at(-1)?.id ?? '') ||
         (body.channel === 'messenger' && await messengerRecruitmentGreeting(body.pageId, body.customerId, incoming.messages.at(-1)))) {
       return NextResponse.json({ success: false, code: 'RECRUITMENT_REVIEW',
         error: 'Recruitment enquiry. Review it separately and check any order issue with Lead Desk.' }, { status: 422 })
@@ -200,7 +207,7 @@ export async function POST(request: Request) {
     // Messenger: look at the customer's photos, videos and shared reels first,
     // so the draft works from what they actually sent rather than pausing.
     const attachmentRead = body.channel !== 'whatsapp'
-      ? await readCustomerAttachments(typeof body.pageId === 'string' ? body.pageId : null, rawTurns.slice(-25))
+      ? await readCustomerAttachments(typeof body.pageId === 'string' ? body.pageId : null, recent.filter(t => !uploads.has(t.id ?? '')))
       : null
     if (attachmentRead && attachmentRead.latestUnread > 0 && body.attachmentsReviewed !== true) {
       return NextResponse.json(

@@ -315,17 +315,22 @@ function pickupAfterRate(turns:Turn[],settings:Settings) {
 export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
   const t=turns[0], settings=c.settings, now=Date.now()
   const booked=a.stage==='scheduled' && a.slot_id ? diary.find(s=>s.id===a.slot_id) : undefined
-  if ((!t?.privateProof && !t?.routineQuestion && !t?.staffReceipts && !t?.workPair && !t?.shiftExchange && !t?.overlap && !t?.noticeOpening) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
+  if ((!t?.privateProof && !t?.uploadIntake && !t?.routineQuestion && !t?.staffReceipts && !t?.workPair && !t?.shiftExchange && !t?.overlap && !t?.noticeOpening) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
       a.owner_id || a.owner_name || a.details || !a.contact || !['whatsapp','messenger'].includes(a.channel) ||
       (!booked && (a.stage!=='new' || a.slot_id)) || (booked && (!booked.end || Date.parse(booked.end)<=now)) ||
       !(+t.received<=now && now-+t.received<maxWait) || (t.storedReason && t.storedReason!==t.reason) ||
       (worker ? t.reason!==PRIVATE_REVIEW : t.reason!==null && !oldReasons.has(t.reason))) return null
+  if (t.uploadIntake) {
+    const {count,draft}=t.uploadIntake
+    if (booked || !settings.faq || t.status || t.team || turns.slice(0,count).some(x=>x.received<=c.mode_since)) return null
+    return {draft,count,history:turns}
+  }
   if (t.routineQuestion) {
     const {count}=t.routineQuestion
-    if (booked || a.channel!=='whatsapp' || !settings.faq || t.status || t.team ||
+    if (!!booked!==(t.routineQuestion.kind==='bookedContents') || a.channel!=='whatsapp' || !settings.faq || t.status || t.team ||
         turns.some((x,i)=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
           (i<count && (x.received<=c.mode_since || x.status || x.sent_at || x.claimed || x.team || x.reply || x.outbound_id)))) return null
-    const draft=routineQuestionReply(turns,settings,diary)
+    const draft=routineQuestionReply(turns,settings,diary,booked)
     return draft && draft.length<=1500 && !turns.some(x=>x.reply===draft) ? {draft,count,history:turns} : null
   }
   if (t.overlap) return overlapAnswer(a,turns,c,worker)

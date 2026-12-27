@@ -49,7 +49,7 @@ export function applicantFacts(turns: Turn[]) {
       const seed=listFacts(t.body,false)
       return intakeFacts(messages.reverse(),seed??undefined)
     }
-    if (!isFollowUpTurn(t)) messages.push({role:'applicant',text:t.body})
+    if (!t.hasUpload && !isFollowUpTurn(t)) messages.push({role:'applicant',text:t.body})
   }
   return intakeFacts(messages.reverse())
 }
@@ -122,7 +122,7 @@ export function dialogueMessages(turns: Turn[]) {
   const visible = boundary<0 ? turns : turns.slice(0,boundary)
   const form = turns[boundary]?.team?.form
   const firstReply = form ? visible.map(t=>t.status).lastIndexOf('sent') : -1
-  const labelled = (t:Turn)=>containsStaffFormField(t.body) ||
+  const labelled = (t:Turn)=>t.hasUpload || containsStaffFormField(t.body) ||
     t.reply?.startsWith('Thanks for sending your rider application details.') || t.body.split('\n').length>=5
   if (pending.length>visible.length || (form && firstReply<pending.length) || pending.some(t=>isFollowUpTurn(t) || labelled(t))) return []
   const context = []

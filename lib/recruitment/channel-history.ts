@@ -18,6 +18,9 @@ import { verifiedEdit, splitEditHistory } from './channel-edit'
 import { readerPrompt } from './channel-reader'
 import { channelReviewProof } from './channel-review-proof'
 import { overlappingEnquiry, answeredOverlap } from './overlapping-enquiry'
+import { uploadIntake } from './upload-intake'
+import { describeEvents, type ApplicationEvent } from './application-events'
+import { whatsappUpload, messengerUpload } from './upload-proof'
 import { outsideReceiptSql } from './outside-confirmation'
 import { outsideActivity, verifiedOutsideReply } from './outside-reply'
 import { formLicencePrompt } from './licence-answer'
@@ -58,7 +61,7 @@ function verifiedOfferRepeat(turns:Turn[],events:Event[],tail:number) {
 // messages into Recruitment. Only the exact team questionnaire can drive intake.
 export type ReplyEvidence = 'answered' | 'finished' | 'failed' | 'staffAnswered'
 
-type Event = {
+type Event = ApplicationEvent & {
   adId:string|null
   page:string,capture:boolean,captureReferral:boolean,shiftQuestion:boolean,deliveryReceipt:boolean
   outsideReceipt:string|null
@@ -468,8 +471,11 @@ function traceReview(turns:Turn[],events:Event[],tail:number,quoteSender?:string
 
 export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<string,Turn[]>, evidence?:Map<string,ReplyEvidence>) {
   if (!histories.size) return
-  for (const [latest] of histories.values()) {
+  for (const history of histories.values()) {
+    const latest=history[0]
+    for (const t of history) { delete t.displayEvent; delete t.hasUpload }
     if (!latest) continue
+    delete latest.uploadIntake
     delete latest.overlap
     delete latest.noticeOpening
     delete latest.shiftExchange
@@ -679,7 +685,17 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','referral','errors','unsupported'])='{}'::jsonb)),
           false) as "receiptOpening", m.raw->>'type'='unsupported' as "rawUnavailable",
         (${verifiedShiftQuestionSql}) as "shiftQuestion",false as capture, null::text as page, false as "captureReferral",
-        coalesce(m.status in ('delivered','read'),false) as "deliveryReceipt", (${outsideReceiptSql}) as "outsideReceipt"
+        coalesce(m.status in ('delivered','read'),false) as "deliveryReceipt", (${outsideReceiptSql}) as "outsideReceipt",
+        coalesce(m.type in ('image','document','audio','video','sticker'),false) as "displayFile",
+        coalesce(to_jsonb(m)->>'media_id' ~ '^[0-9]+$',false) as "hasFile",
+        case when m.type='edit' and length(m.raw#>>'{edit,message,text,body}') between 1 and 4000
+          then m.raw#>>'{edit,message,text,body}' end as "formEdit",
+        case when m.type='edit' and m.direction='in' and m.raw->>'type'='edit'
+          and m.raw->>'from'=m.wa_id and m.raw->>'id'=m.id and m.raw#>>'{edit,message,type}'='text'
+          and coalesce(m.raw->>'imported','false')='false' and to_jsonb(m)->>'media_id' is null
+          then m.raw#>>'{edit,original_message_id}' end as "presentationTarget",
+        case when m.type='revoke' then coalesce(m.raw#>>'{revoke,original_message_id}',m.raw#>>'{revoke,message_id}') end as "removalTarget",
+        ${whatsappUpload} as "attachmentOnly"
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -721,7 +737,11 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and raw->'message'=jsonb_build_object('mid',mid,'text',body,'reply_to',jsonb_build_object('mid',raw#>>'{message,reply_to,mid}'))
           and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false, false,
         coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}'), false, false, false,
-        (${captureSql}),m.page_id,(${captureReferralSql}),false as "deliveryReceipt",null::text as "outsideReceipt"
+        (${captureSql}),m.page_id,(${captureReferralSql}),false as "deliveryReceipt",null::text as "outsideReceipt",
+        coalesce(to_jsonb(m)->'attachments' not in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb) or
+          raw#>'{message,attachments,0}' is not null,false),
+        coalesce(to_jsonb(m)->'attachments' not in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb),false),
+        null::text,null::text,null::text,${messengerUpload}
         from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)
@@ -735,7 +755,13 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
   for (const [i,m] of events.rows.entries()) {
     if (app!==m.app) { start=i; inbound=undefined; app=m.app; lastTime=0 }
     const when=m.created_at.getTime()
+    if (evidence && events.rows[i+1]?.app!==app)
+      describeEvents(histories.get(app)!,events.rows.slice(start,i+1))
     if (m.direction==='in') {
+      if (m.displayFile || m.hasFile) {
+        const upload=histories.get(app)?.find(t=>t.inbound_id===m.id && +t.received===when)
+        if (upload) upload.hasUpload=true
+      }
       inbound=histories.get(app)?.find(t=>t.inbound_id===m.id && t.received.getTime()===when && t.body===m.body && !t.restricted)
       if (inbound && m.recovered && recruitmentGreetingLanguage(inbound.body) &&
           !inbound.status && inbound.reason===attachmentHold) inbound.reason=null
@@ -840,10 +866,10 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       const why=verifyStaffReceipts(turns,events.rows.slice(start,i+1),senders.get(app))
       if (why && turns.length===2 && turns[0].team && events.rows[start+4]===m) turns[0].staffCheck=why
     }
-    if (m.direction==='in' && m.channel==='whatsapp' && m.available && events.rows[i+1]?.app!==app) {
+    if (m.direction==='in' && m.channel==='whatsapp' && m.unowned && events.rows[i+1]?.app!==app) {
       const turns=histories.get(app)!
       if (turns[0] && !turns[0].status && !turns[0].team && !turns[0].correctedAnswer) {
-        const proof=verifiedRoutineQuestion(turns,events.rows.slice(start,i+1),senders.get(app))
+        const proof=verifiedRoutineQuestion(turns,events.rows.slice(start,i+1),senders.get(app),!m.available)
         if (proof) turns[0].routineQuestion=proof
       }
     }
@@ -852,6 +878,13 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       if (turns[0] && !turns[0].status) {
         const application=receivedApplication(turns,events.rows.slice(start,i+1),senders.get(app))
         if (application) turns[0].receivedApplication=application
+      }
+    }
+    if (m.direction==='in' && m.available && events.rows[i+1]?.app!==app) {
+      const turns=histories.get(app)!
+      if (turns[0] && !turns[0].status && !turns[0].team && !turns[0].receivedApplication) {
+        const proof=uploadIntake(turns,events.rows.slice(start,i+1))
+        if (proof) turns[0].uploadIntake=proof
       }
     }
     lastTime=when

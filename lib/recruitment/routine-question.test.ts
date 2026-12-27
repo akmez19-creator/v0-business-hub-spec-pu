@@ -7,7 +7,7 @@ import { applicationReceipt } from './application'
 import { LEGACY_STAFF_FORM } from './staff-form'
 import { deliver } from './delivery'
 import { ownerOf } from './ingest'
-import { PRIVATE_REVIEW, attachmentHold } from './pending'
+import { PRIVATE_REVIEW, CHECKED, attachmentHold } from './pending'
 import { backgroundQueue, readDesk, transaction } from './store'
 import { payAnswer } from './questions'
 const mocks=vi.hoisted(()=>({connect:vi.fn(),send:vi.fn(),model:vi.fn()}))
@@ -186,6 +186,113 @@ it.each([
   await bookedFAQ()
   expect(await sweep()).toEqual([{id,inbound:'latest'}])
   await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+
+async function afterArea(text='What type of product I need to deliver',prefix='Yes',staff=true) {
+  const begin:Line[]=staff ? price.slice(0,5) : [start,open,[1900,'data','I have a car, a licence and want full-time work']]
+  const rows:Line[]=[...begin,[1680,'offer',applicationReceipt(false,'en',other,'Test office'),'data'],
+    [1300,'accept','Yes'],[1200,'confirmed',withWorkRegionPrompt(interviewConfirmation(other,'Test office','en'),'en'),'accept'],
+    [1150,'area','North'],[1100,'preference','Thanks. I’ve noted your preferred work areas – North. This is a preference only.','area']]
+  if (prefix) rows.push([1040,'also',prefix])
+  await exchange([...rows,[950,'latest',text]])
+  await pg.query("update recruitment.applicants set stage='scheduled',slot_id=$1",[other.id])
+  await pg.query("update recruitment.turns set reason=null where inbound_id='latest'")
+}
+it.each([['What type of product I need to deliver','Yes',true],['What kind of parcels will I deliver?','',false]] as const)
+('answers a delivery role question after an acknowledged region, once · %#',async(text,prefix,staff)=>{
+  await afterArea(text,prefix,staff)
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  expect((await pg.query("select reason from recruitment.turns where inbound_id='latest'")).rows[0]).toMatchObject({reason:PRIVATE_REVIEW})
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,'Riders deliver parcels to customers. I can’t confirm the contents of individual parcels.')
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect((await desk()).applicants[0]).toMatchObject({stage:'scheduled',slotId:other.id,workRegions:['North']})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+})
+it.each([
+  "update recruitment.applicants set owner_name='Staff'",
+  "update recruitment.applicants set slot_id='"+slot.id+"'",
+  "update recruitment.applicants set stage='new',slot_id=null",
+  "update whatsapp_messages set body='Changed' where id='ack'",
+  "update whatsapp_messages set body='Changed' where id='area'",
+  "update whatsapp_messages set status='failed' where id='confirmed'",
+  "update whatsapp_messages set raw=raw||'{\"forwarded\":true}' where id='accept'",
+  "update recruitment.control set settings=settings||'{\"faq\":false}'::jsonb",
+  "update recruitment.turns set status='unknown' where inbound_id='area'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'staff','out','Staff replied',now(),'{}',null,'text','read',null from whatsapp_messages where id='latest'"
+])('rechecks the original booking, work area and staff replies before answering about parcels · %#',async sql=>{
+  await afterArea()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+it.each([['What type of product I need to deliver and how much for my order?','Yes'],['Where is my parcel?','Yes'],
+  ['What type of product I need to deliver','Stop'],['What type of product I need to deliver','I want 2']])
+('keeps mixed, unrelated and opt-out messages protected · %#',async(text,prefix)=>{
+  await afterArea(text,prefix)
+  expect(await sweep()).toEqual([])
+})
+
+
+const hoursFAQ='Full time and part time start as from what time till what time please?'
+async function hoursEnquiry(text=hoursFAQ) {
+  await exchange([start,open,[1910,'car','I have my own car. Am at Town A'],
+    [1810,'origin','Thanks for the details. Which town or village do you live in? Do you have a valid driving licence?','car'],
+    [1770,'response','Yes. Am at Town B'],
+    [1670,'clarify','Just to clarify your home address, which town or village do you live in?','response'],
+    [1550,'town','Town B'],[1500,'pattern',ask,'town'],[1380,'latest',text]])
+  await pg.query("update recruitment.turns set reason=$1 where inbound_id='latest'",[CHECKED])
+}
+it.each([hoursFAQ,'Part-time and full-time from what time to what time?'])('answers a question about both schedules without assigning hours · %#',async text=>{
+  await hoursEnquiry(text)
+  expect((await desk()).applicants[0]).toMatchObject({aiReview:'eligible',intake:{availability:null,licence:null}})
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/don’t have confirmed working hours.*including weekends.*Would you prefer 8 am to noon or the afternoon/))
+  // Removing the hold exposes the earlier explicit car answer. The FAQ
+  // supplies neither a work preference nor a valid licence.
+  expect((await desk()).applicants[0]).toMatchObject({stage:'new',slotId:null,intake:{vehicle:'own',availability:null,licence:null}})
+  expect(await sweep()).toEqual([])
+  expect(mocks.model).not.toHaveBeenCalled()
+})
+it.each([hoursFAQ+' Please cancel my order',hoursFAQ+' Stop',hoursFAQ+' I want two'])('keeps a combined request protected · %#',async text=>{
+  await hoursEnquiry(text)
+  expect(await sweep()).toEqual([])
+})
+it('checks the original work question again before answering about hours',async()=>{
+  await hoursEnquiry()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await pg.query("update whatsapp_messages set body='Changed' where id='pattern'")
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+
+async function continueAtRate(text:string) {
+  const question=payAnswer(75,'own','en')+' I can’t agree to a different rate here. Would you like to continue your application?'
+  await exchange([...price.slice(0,-1),[620,'negotiation','Could we negotiate Rs 100 per delivery ?',undefined,'form'],
+    [600,'asked',question,'negotiation'],[450,'latest',text]])
+}
+it('answers interest at the current rate with an open invitation only',async()=>{
+  await continueAtRate('Yes please !')
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,invitation(other,'Test office','en'))
+  expect((await pg.query('select slot_id from recruitment.applicants')).rows).toEqual([{slot_id:null}])
+})
+it.each(['yes if you pay more','no thanks','What time?'])('never infers acceptance of the rate or appointment · %#',async text=>{
+  await continueAtRate(text)
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+it('does not continue a rate conversation after a change of pay',async()=>{
+  await continueAtRate('Yes')
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await pg.exec("update recruitment.control set settings=settings||'{\"rate\":80}'")
   await run()
   expect(mocks.send).not.toHaveBeenCalled()
 })
