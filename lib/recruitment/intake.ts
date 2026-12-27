@@ -1,3 +1,4 @@
+import { licenceAnswer as pairedAnswer } from './licence-answer'
 import { zoneForLocality } from '../ads-region-zones'
 
 export type IntakeFacts = {
@@ -249,6 +250,17 @@ export function intakeFacts(messages: readonly Message[], seed?: IntakeFacts): I
       lastPrompt=text
       pending = questions(text)
       allowTown = pending.includes('home')
+      continue
+    }
+    const paired=pairedAnswer(lastPrompt,text)
+    // Keep the licence separate from the two possible work patterns. The
+    // word "both" can refer to licence classes rather than availability.
+    if (paired==='full' || paired==='part' || paired==='question') {
+      if (facts.licence!=='invalid') facts.licence='valid'
+      if (paired!=='question') facts.availability=facts.availability && facts.availability!==paired ? null : paired
+      lastPrompt=''
+      pending=[]
+      allowTown=false
       continue
     }
     const confirmation=intakeConfirmation(lastPrompt,text)

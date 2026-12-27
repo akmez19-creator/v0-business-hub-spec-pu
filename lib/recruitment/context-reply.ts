@@ -1,3 +1,5 @@
+import { formLicencePrompt } from './licence-answer'
+import { licenceContinuation } from './licence-continuation'
 import { todayInMauritius } from '../business-date'
 import type { Slot } from './contract'
 import type { Control, RecordRow, Turn } from './store'
@@ -101,6 +103,8 @@ export function contextualAction(a:RecordRow,turns:Turn[],c:Control,diary:Slot[]
   const intake=reviewStatus(a,history,c)==='eligible'
   const exchange=t.recentExchange && reviewStatus(a,history,c,false,'exchange')==='eligible'
   if (!intake && !exchange) return null
+  const licence=intake && licenceContinuation(a,history,c,diary)
+  if (licence) return {kind:'answer' as const,history,draft:licence}
   const {pending,previous}=conversation(history)
   // A registered ad's single standard greeting already has a deterministic
   // first response with its own live source check.
@@ -119,7 +123,7 @@ export function contextualAction(a:RecordRow,turns:Turn[],c:Control,diary:Slot[]
       /^(?:DL|Drivers? licen[cs]e)\s*:\s*(?:private )?car(?: licen[cs]e)?\s*$/imu.test(t.body) &&
       /^Own (?:car|vehicle\s*:\s*yes)\s*$/imu.test(t.body) && /^(?:Avl|Availability)\s*:\s*(?:full|part)[ -]time\s*$/imu.test(t.body) &&
       !turns.some(x=>x.reply && /valid (?:driving )?licen[cs]e|interview|entretien/i.test(x.reply)))
-    return {kind:'answer' as const,history,draft:'Thanks for your application. Is your driving licence currently valid?'}
+    return {kind:'answer' as const,history,draft:formLicencePrompt}
   if (intake && canFollowup(history,c.settings,diary)) return {kind:'reader' as const,history}
   return null
 }
