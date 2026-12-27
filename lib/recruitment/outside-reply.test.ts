@@ -97,6 +97,14 @@ describe('registered WhatsApp greeting with a statement just before the tracked 
     expect(answered()).toBe(true)
     expect({turns,events}).toEqual(before)
   })
+  it('preserves webhook matching when the licence statement starts on another line',()=>{
+    const body=statement.replace('interested i','interested\n\ni')
+    const {turns,answered}=trackedOpening(body)
+    expect(answered()).toBe(true)
+    turns[0].body=statement
+    expect(answered()).toBe(false)
+    expect(trackedOpening(body+'\nHow much?').answered()).toBe(false)
+  })
   it.each(['Details plz','More details please?',statement+'?',statement+' How much?',statement+' Stop',
     statement+' I need my order',statement+' or Curepipe','Yes','Please send my application'])(
     'keeps unresolved questions and ambiguous requests visible · %#',body=>{

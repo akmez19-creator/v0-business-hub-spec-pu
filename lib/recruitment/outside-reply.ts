@@ -1,4 +1,6 @@
 import type { Turn } from './store'
+import { outsideConfirmation } from './outside-confirmation'
+import { answeredAvailability } from './outside-availability'
 import { isStaffForm, staffFormFacts } from './staff-form'
 import { listFacts } from './follow-up-replies'
 import { licenceFormFacts } from './licence-form'
@@ -15,6 +17,8 @@ export type OutsideEvent = {
   available:boolean, delivered:boolean, externalProof:boolean, nativeText:boolean
   intact:boolean, failed:boolean, plainExchange:boolean, reviewable:boolean
   original:boolean, registered:boolean, quote:string|null
+  outsideReceipt?:string|null
+  originalType?:string, receiptOpening?:boolean, deliveryReceipt?:boolean, adId?:string|null, quoteSender?:string|null
 }
 
 function signed(e:OutsideEvent,turn:Turn) {
@@ -122,7 +126,10 @@ function answeredOpening(turns:Turn[],events:OutsideEvent[],tail:number) {
       first.sent_at.getTime()>Date.now() || +reply.created_at-+last.received>5000 ||
       +last.received-+first.received>60000 || first.body!=='Hello! Can I get more info on this?' ||
       turns.some(t=>t.storedReason || t.acknowledged || t.inbound_id.startsWith('local-')))) return false
-  const source=last.body.trim()
+  // The provider can preserve paragraph breaks between the statement
+  // of interest and the licence details. Compare the untouched body with
+  // the webhook first and only then normalise this one separator.
+  const source=last.body.trim().replace(/^(am interested|i am interested)(?:\r?\n){1,2}(?=i have )/i,'$1 ')
   // A driving licence does not establish ownership. The unanswered vehicle
   // question is relevant, provided the entire second line is a statement.
   const match=/^(?:i )?am interested[ ,]+i have (?:a )?licen[cs]e of car and bus[ ,]+(?:i )?live at ([a-z ]{2,50})[.!]?$/i.exec(source)
@@ -134,6 +141,7 @@ function answeredOpening(turns:Turn[],events:OutsideEvent[],tail:number) {
 // Display-only evidence. Keep the external activity marker in place. Never
 // send, book, or interpret a later "yes" as consent to a staff invitation.
 export function verifiedOutsideReply(turns:Turn[],events:OutsideEvent[],tail:number):boolean {
+  if (outsideConfirmation(turns,events,tail) || answeredAvailability(turns,events,tail)) return true
   const [last,prior]=turns, reply=events[tail], request=events[tail-1], before=events[tail-2]
   const opening=!!before && before.app===reply?.app && before.direction==='in'
   if (!last?.team || last.team.form || !reply || !signed(reply,last) || events[tail+1]?.app===reply.app ||

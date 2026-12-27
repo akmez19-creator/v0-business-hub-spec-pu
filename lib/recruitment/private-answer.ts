@@ -1,5 +1,7 @@
+import { overlapAnswer } from './overlapping-enquiry'
 import { workEnquiryReply } from './work-pattern'
 import { intakeFollowup } from './intake-followup'
+import { deferredRegionQuestions, routineQuestionReply } from './routine-question'
 import { availabilityReply } from './availability-reply'
 import { interviewAvailability } from './interview-availability'
 import { certificateEditReply } from './certificate-edit'
@@ -313,11 +315,20 @@ function pickupAfterRate(turns:Turn[],settings:Settings) {
 export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
   const t=turns[0], settings=c.settings, now=Date.now()
   const booked=a.stage==='scheduled' && a.slot_id ? diary.find(s=>s.id===a.slot_id) : undefined
-  if ((!t?.privateProof && !t?.staffReceipts && !t?.workPair && !t?.shiftExchange && !t?.noticeOpening) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
+  if ((!t?.privateProof && !t?.routineQuestion && !t?.staffReceipts && !t?.workPair && !t?.shiftExchange && !t?.overlap && !t?.noticeOpening) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
       a.owner_id || a.owner_name || a.details || !a.contact || !['whatsapp','messenger'].includes(a.channel) ||
       (!booked && (a.stage!=='new' || a.slot_id)) || (booked && (!booked.end || Date.parse(booked.end)<=now)) ||
       !(+t.received<=now && now-+t.received<maxWait) || (t.storedReason && t.storedReason!==t.reason) ||
       (worker ? t.reason!==PRIVATE_REVIEW : t.reason!==null && !oldReasons.has(t.reason))) return null
+  if (t.routineQuestion) {
+    const {count}=t.routineQuestion
+    if (booked || a.channel!=='whatsapp' || !settings.faq || t.status || t.team ||
+        turns.some((x,i)=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed' ||
+          (i<count && (x.received<=c.mode_since || x.status || x.sent_at || x.claimed || x.team || x.reply || x.outbound_id)))) return null
+    const draft=routineQuestionReply(turns,settings,diary)
+    return draft && draft.length<=1500 && !turns.some(x=>x.reply===draft) ? {draft,count,history:turns} : null
+  }
+  if (t.overlap) return overlapAnswer(a,turns,c,worker)
   if (t.noticeOpening) {
     if (booked || !settings.faq || a.channel!=='messenger' || !t.team ||
         !t.noticeOpening.notices.includes(t.team.id) || turns.some(x=>x.received<=c.mode_since)) return null
@@ -422,6 +433,13 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
       const confirmation=interviewConfirmation(booked,settings.location,lang)
       return previous===withWorkRegionPrompt(confirmation,lang) ||
         (lang==='en' && previous===withWorkRegionPrompt(confirmation+'\n'+certificateGuidance.en,lang))
+    }
+    if (count===1 && settings.faq && t.privateProof==='text' && a.channel==='whatsapp' &&
+        confirmed('en') && deferredRegionQuestions(history)) {
+      const rate=payAnswer(settings.rate,'own','en')
+      if (!rate || !offeredInterview(history[2].reply!,[{...booked,paused:false}],settings.location)) return null
+      return result('Of course, you can discuss your preferred area at the interview. '+rate+
+        ' For part-time work, you can share your available days, including weekends, and whether 8 am to noon or afternoons suit you. I can’t guarantee specific shifts or a fixed salary.')
     }
     const region=workRegionResponse(history)
     if (region) {

@@ -813,3 +813,110 @@ it('uses a verified duplicate shift enquiry only for the matching non-booking re
   expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/can’t promise evening shifts.*own vehicle/))
   await unchanged()
 })
+
+const shortApplication=['Example Person','30','Example Village','Car','Yes','SUV','Driving experience','Yes','Part time','Immediately'].join('\n')
+it.each([false,true])('clarifies an informal application after verified acknowledgements, combined %s',async combined=>{
+  await staffReceipts(shortApplication)
+  if (combined) await pg.exec(`delete from whatsapp_messages where id='ack';
+    update whatsapp_messages set body='Noted, will get back to you', raw=jsonb_set(raw,'{text,body}','"Noted, will get back to you"')
+    where id='receipt'`)
+  expect((await desk()).applicants[0]).toMatchObject({replyState:'review',aiReview:'eligible'})
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,'Thanks for your application. Is your driving licence currently valid?')
+  await pg.query(`insert into whatsapp_messages
+    select $1,$2,outbound_id,'out',reply,sent_at,$3,null,'text','read',null
+    from recruitment.turns where inbound_id='latest'`,[owner,contact,localSend])
+  expect((await desk()).applicants[0].replyState).toBe('answered')
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  await unchanged()
+})
+it.each([
+  "update whatsapp_messages set body='Stop' where id='latest'",
+  "update whatsapp_messages set status='sent' where id='ack'",
+  "update whatsapp_messages set status='failed' where id='receipt'",
+  "delete from whatsapp_messages where id='form'",
+  "update recruitment.turns set status='unknown' where inbound_id='request'",
+  "update recruitment.applicants set owner_name='Agent'",
+  "update recruitment.control set settings=settings||'{\"faq\":false}'",
+  "update whatsapp_messages set raw=raw||'{\"forwarded\":true}' where id='latest'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'newer','in','Stop',now(),raw,null,'text',null,null from whatsapp_messages where id='latest'",
+])('rechecks staff acknowledgements, changed form and ownership before a clarification · %#',async sql=>{
+  await staffReceipts(shortApplication)
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each(['No longer interested','Please cancel my order','Call me tomorrow','Can I attend?','Do not contact me'])('protects unrelated or sensitive text in an application · %#',async text=>{
+  await staffReceipts(shortApplication.replace('Driving experience',text))
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+async function editedAnswer() {
+  await setup('Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?',
+    'Part time work. My driving licence is valid',attachmentHold)
+  await pg.query("update whatsapp_messages set raw=$1 where id='prompt'",[localSend])
+  await pg.exec(`update whatsapp_messages set id='answer',raw=jsonb_set(raw,'{id}','"answer"') where id='latest';
+    update recruitment.turns set inbound_id='answer',reason=null where inbound_id='latest';
+    insert into whatsapp_messages
+    select phone_number_id,wa_id,'latest','in',null,created_at+interval '10 seconds',
+      jsonb_build_object('type','edit','id','latest','from',wa_id,'timestamp',(extract(epoch from created_at)::int+10)::text,
+      '_inbox',raw->'_inbox','edit',jsonb_build_object('original_message_id','answer',
+      'message',jsonb_build_object('type','text','text',jsonb_build_object('body','Part time work. My driving license is valid')))),
+      null,'edit',null,null from whatsapp_messages where id='answer'`)
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reason)
+    select 'whatsapp',id,$1,created_at,'[Attachment]',$2 from whatsapp_messages where id='latest'`,[id,attachmentHold])
+}
+it('asks for available hours once after a verified spelling correction',async()=>{
+  await editedAnswer()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/Which days and times/))
+  await unchanged()
+})
+it.each([
+  "update whatsapp_messages set raw=jsonb_set(raw,'{edit,original_message_id}','\"request\"') where id='latest'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{edit,message,text,body}','\"Not interested\"') where id='latest'",
+  "update whatsapp_messages set status='failed' where id='prompt'",
+])('protects mismatched or changed edits · %#',async sql=>{
+  await editedAnswer()
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+
+async function adPhoto(){
+  await staffReceipts()
+  await pg.exec(`delete from whatsapp_messages where direction='out';
+    update whatsapp_messages set created_at=created_at+interval '570 seconds',
+      raw=jsonb_set(raw,'{timestamp}',to_jsonb((extract(epoch from created_at)::int+570)::text)) where id='request';
+    update recruitment.turns set received=received+interval '570 seconds' where inbound_id='request';
+    update whatsapp_messages set type='image',media_id='file',body=null,
+      raw=(raw-'text')||'{"type":"image","image":{"id":"file"}}' where id='latest'`)
+  await pg.query("update recruitment.turns set reason=$1,body='[Attachment]' where inbound_id='latest'",[attachmentHold])
+}
+it('clarifies a captionless photo only after verifying the exact job ad, once',async()=>{
+  await adPhoto()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/type your question about rider recruitment/))
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each([
+  "update recruitment.control set settings=settings||'{\"adIds\":[]}'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{image,caption}','\"Delivery problem\"') where id='latest'",
+  "update whatsapp_messages set media_id=null where id='latest'",
+  "update recruitment.applicants set owner_name='Agent'",
+  "update whatsapp_messages set raw=raw||'{\"forwarded\":true}' where id='latest'",
+])('protects unverified media, changed ads and takeovers · %#',async sql=>{
+  await adPhoto()
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+})

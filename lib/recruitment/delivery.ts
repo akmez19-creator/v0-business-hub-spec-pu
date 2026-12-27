@@ -6,6 +6,8 @@ import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
 import { captureSql } from './capture-notice'
 import { privateAnswer } from './private-answer'
+import { currentEvidence, originalAnswer } from './received-application'
+import { confirmOverlap } from './overlapping-enquiry'
 import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, attachmentHold, CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
 import { channelAction } from './channel-action'
 import { channelCheck, channelReply, type ChannelVerdict } from './channel-reader'
@@ -235,8 +237,15 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
         request.followup || request.review) return null
     const action=privateAnswer(a,turns,c,await slots(db),true)
     const proof=t.privateProof==='file' && t.body==='[Attachment]'?'attachment':'plain'
-    if (!action) return null
-    if (t.noticeOpening) {
+    if (!action) {
+      const alternative=originalAnswer(a,turns,c,true)
+      if (!alternative || !await currentEvidence(db,ownerOf(a),a.contact!,alternative.proof)) return null
+      const superseded=turns.slice(1,alternative.proof.count).filter(x=>x.reason===attachmentHold).map(x=>x.inbound_id)
+      return {actor:null,applicant:a,inbound:t.inbound_id,text:alternative.draft,booking:null,personalLimit:PERSONAL_BASE,superseded}
+    }
+    if (t.overlap) {
+      if (!await confirmOverlap(db,ownerOf(a),a.contact!,turns)) return null
+    } else if (t.noticeOpening) {
       const ids=t.noticeOpening.notices.slice().reverse()
       const rows=await db.query(`select m.mid,m.body,m.direction,m.created_at,(${captureSql}) as capture
         from public.messenger_messages m where m.page_id=$1 and m.psid=$2

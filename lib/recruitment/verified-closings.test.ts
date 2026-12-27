@@ -121,7 +121,7 @@ it('the role explanation only counts after booking',()=>{
   expect(verifiedClosing(booked,turns,[slot],settings)).toBe(true)
   expect(verifiedClosing(a,turns,[slot],settings)).toBe(false)
 })
-it.each(['Ok thanks','Noted thanks','Noted, thank you','Will let you know','I’ll let you know','Thank you'])('an invitation can still be accepted later · %s',text=>{
+it.each(['Ok thanks','Noted thanks','Noted, thank you','Ok I will let you know','Will let you know','I’ll let you know','Thank you'])('an invitation can still be accepted later · %s',text=>{
   const turns=thread(receipt,text)
   expect(verifiedClosing(a,turns,[slot],settings)).toBe(true)
   expect(verifiedClosing(a,turns,[{...slot,paused:true}],settings)).toBe(true)

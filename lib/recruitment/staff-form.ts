@@ -160,6 +160,14 @@ export function staffFormReply({text:input,settings,window,diary}:{text:string|s
   return applicationReceipt(facts.availability === 'part',language,window,settings.location)
 }
 
+// Only the first address segment may contain a single short house or lot
+// number. Require words in every segment and never extract a home from it.
+function returnedAddress(value:string) {
+  const parts=value.split(',').map(part=>part.trim())
+  return parts.length>=2 && parts.length<=3 && parts.every((part,i)=>
+    /\p{L}/u.test(part) && /^[\p{L} .’'-]+$/u.test(i===0 ? part.replace(/\d{1,4}/,'') : part))
+}
+
 // A copied questionnaire can mention part-time work twice, once in
 // previous experience and once in availability. Only ask a clarification.
 // No details from this path are stored or used as evidence of consent.
@@ -176,7 +184,7 @@ function clarifyReturnedForm(text:string) {
     return row.slice(match[0].length).trim()
   })
   if (!/^[\p{L} .’'-]{2,60}$/u.test(values[0]) || !/^\d{1,2}$/.test(values[1]) ||
-      !/^[\p{L} .’'-]+(?:, *[\p{L} .’'-]+){1,2}$/u.test(values[2]) ||
+      !returnedAddress(values[2]) ||
       /\b(?:or|ou|and|work)\b/i.test(values[2]) || !/^(?:\+?230)?5\d{7}$/.test(values[3].replace(/ /g,'')) ||
       !/^(?:car|motorcycle|both)$/i.test(values[4]) || !/^yes$/i.test(values[5]) ||
       !values[6].split(/\s*\/\s*/).every(v=>/^(?:car|van|vanette|motorcycle|motorbike)$/i.test(v)) ||

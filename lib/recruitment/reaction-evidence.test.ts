@@ -91,3 +91,115 @@ it.each([
   await pg.exec(sql)
   expect(await result()).toBeUndefined()
 })
+
+async function split() {
+  await seed('YES.')
+  const ask='Do tell if you need someone to work with- any vacancy'
+  const intro='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
+  for (const [id,text,age] of [['vacancy',ask,700],['job','Am looking for a job.',680],['reply',intro,665]] as const) {
+    const out=id==='reply'
+    const raw={type:'text',id,...(out?{to:contact}:{from:contact}),timestamp:String(now-age),text:{body:text},
+      _inbox:{contentSource:'webhook',receiptOnly:false,provisionalTimestamp:false}}
+    await pg.query("insert into whatsapp_messages values($1,$2,$3,$4,$5,$6,$7,'text',$8,null,null,null)",
+      [phoneNumberId,contact,id,out?'out':'in',text,at(age),raw,out?'read':null])
+    if (!out) await pg.query("insert into recruitment.turns(channel,inbound_id,applicant_id,received,body) values ('whatsapp',$1,$2,$3,$4)",
+      [id,app,at(age),text])
+  }
+  await pg.query("update recruitment.turns set status='sent',outbound_id='reply',reply=$1,claimed=$2,sent_at=$3 where inbound_id='job'",[intro,at(667),at(664)])
+}
+it('uses the complete conversation when a vacancy opening was split before a confirmed interview',async()=>{
+  await split()
+  expect(await result()).toBe('finished')
+})
+it.each([
+  "update whatsapp_messages set status='failed' where id='reply'",
+  "update whatsapp_messages set body='How much do you pay?' where id='vacancy'",
+  "update recruitment.turns set reason='Check' where inbound_id='vacancy'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{reaction,message_id}','\"reply\"') where id='response'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'extra','in','When?',created_at-interval '10 seconds','{}','text',null,null,null,null from whatsapp_messages where id='job'",
+])('keeps a changed split opening or reaction visible · %#',async sql=>{
+  await split()
+  await pg.exec(sql)
+  expect(await result()).toBeUndefined()
+})
+
+type Pair=[string,string?,string?]
+async function textExchange(pairs:Pair[]) {
+  await pg.query("insert into recruitment.applicants(id,business,channel,contact,name,stage) values($1,'MBM','whatsapp',$2,'Example','new')",[app,contact])
+  let age=4200
+  for (const [i,[body,reply,reason]] of pairs.entries()) {
+    const id='text-'+i
+    const raw={type:'text',id,from:contact,timestamp:String(now-age),text:{body},
+      _inbox:{contentSource:'webhook',receiptOnly:false,provisionalTimestamp:false}}
+    await pg.query("insert into whatsapp_messages values($1,$2,$3,'in',$4,$5,$6,'text',null,null,null,null)",
+      [phoneNumberId,contact,id,body,at(age),raw])
+    await pg.query("insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reason) values ('whatsapp',$1,$2,$3,$4,$5)",
+      [id,app,at(age),body,reason??null])
+    if (reply) {
+      const out='out-'+i
+      await pg.query("insert into whatsapp_messages values($1,$2,$3,'out',$4,$5,$6,'text','read',null,null,null)",
+        [phoneNumberId,contact,out,reply,at(age-10),{localSend:true,_inbox:{contentSource:'send'}}])
+      await pg.query("update recruitment.turns set status='sent',outbound_id=$1,reply=$2,claimed=$3,sent_at=$4 where inbound_id=$5",
+        [out,reply,at(age-9),at(age-11),id])
+    }
+    age-=30
+  }
+  const evidence=new Map<string,ReplyEvidence>()
+  const turns=(await pg.query('select *,false as acknowledged from recruitment.turns order by received desc')).rows as Turn[]
+  await channelHistory(db,new Map([[app,turns]]),evidence)
+  expect(turns[0]).toMatchObject({resolved:false,status:null,outbound_id:null,claimed:null})
+  return evidence.get(app)
+}
+const schedule:Pair[]=[
+  ['I can deliver on weekends','Thanks for explaining your schedule.'],
+  ['Ok thanks'],['My availability changes during the holiday',
+    'Thanks for clarifying when you’re available. I understand your hours will change after the holidays. I can’t guarantee specific shifts yet.'],
+  ['Yes . Thanks anyway']
+]
+const availability:Pair[]=[
+  ['Hello! Can I get more info on this?','Would you prefer full-time or part-time work?'],
+  ['I prefer part-time but can work full days some weeks',
+    'Thanks for explaining. I’ve noted that you prefer part-time work and can sometimes do full days. Our recruitment team will need to confirm which shifts are available.',
+    'Reply sent. Check the requested terms or details with the applicant in the original conversation.'],
+  ['Thank you']
+]
+const monday:Pair[]=[
+  ['Full time','Thank you.\n\nYou’re invited to a rider interview on Tuesday.'],
+  ['A bit later please'],['As I am not available in the time frame provided'],
+  ['Is Monday morning possible please?','I don’t have an open interview for Monday morning at the moment. Nothing has been booked. You can check here again for new times.'],
+  ['Yes please'],['Thanks a lot',undefined,'AI checked this message and could not verify a safe reply.']
+]
+it.each([schedule,availability,monday].map(x=>({x})))('recognises an exact answer and closing without changing any turn · %#',async({x})=>{
+  expect(await textExchange(x)).toBe('finished')
+})
+it.each([
+  [...schedule.slice(0,-1),['Yes, thanks anyway. What about pay?']],
+  [...schedule,['Can I apply for a different day?']],
+  [...availability,['How many shifts?']],
+  [...monday.slice(0,-1),['YES']],
+  [...monday.slice(0,3),['Is Friday morning possible please?',monday[3][1]],...monday.slice(4)],
+  [['I want to cancel my order'],...schedule],
+  [['Can I get help?'],...schedule],
+  [['Tell me about the pay'],...schedule],
+  [['Stop'],...schedule],
+  [['Hi',undefined,'Earlier review'],...schedule],
+  [['I would like a rider job'],...schedule.slice(1,2),['I am on holiday','Any preferred times?'],...schedule.slice(-1)]
+].map(x=>({x:x as Pair[]})))('does not hide an earlier question or ambiguous answer · %#',async({x})=>{
+  expect(await textExchange(x)).toBeUndefined()
+})
+it.each([
+  "update whatsapp_messages set status='failed' where id='out-0'",
+  "update whatsapp_messages set status='sent' where id='out-2'",
+  "update whatsapp_messages set body='Where?' where id='text-1'",
+  "update recruitment.turns set status='unknown' where inbound_id='text-0'",
+  "update recruitment.applicants set owner_name='Staff'",
+  "update whatsapp_messages set raw=raw||'{\"edit\":{}}' where id='text-1'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'extra','in','When?',created_at-interval '5 seconds','{}','text',null,null,null,null from whatsapp_messages where id='text-3'",
+])('does not count incomplete original exchanges as finished · %#',async sql=>{
+  await textExchange(schedule)
+  await pg.exec(sql)
+  const evidence=new Map<string,ReplyEvidence>()
+  const turns=(await pg.query('select *,false as acknowledged from recruitment.turns order by received desc')).rows as Turn[]
+  await channelHistory(db,new Map([[app,turns]]),evidence)
+  expect(evidence.get(app)).toBeUndefined()
+})

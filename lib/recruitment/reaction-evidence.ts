@@ -8,8 +8,45 @@ import { termsAcknowledgement } from './terms'
 
 type Event = {
   app:string, channel:string, id:string, direction:string, created_at:Date, body:string|null,
-  originalType:string, unowned:boolean, intact:boolean, failed:boolean, nativeText:boolean,
+  originalType:string, unowned:boolean, deliveryReceipt:boolean, intact:boolean, failed:boolean, nativeText:boolean,
   plainExchange:boolean, original:boolean, reviewable:boolean, delivered:boolean, externalProof:boolean
+}
+
+// A first enquiry and its immediate restatement can share one answer.
+// This exception is only for the first vacancy enquiry on an application
+// that has since received an exact booking confirmation. Check every
+// native record. A missed question, takeover or a changed reply stops it.
+function splitOpening(turns:Turn[],events:Event[],tail:number) {
+  const last=turns[0], first=turns.at(-1), next=turns.at(-2)
+  if (turns.length<4 || !first || !next || first.status || first.claimed || first.sent_at ||
+      first.outbound_id || first.reply || first.reason || first.storedReason ||
+      !/^do tell if you need someone to work with[- ]+any vacancy[.!]?$/i.test(first.body.trim()) ||
+      !/^(?:i )?am looking for a job[.!]?$/i.test(next.body.trim()) ||
+      next.reply!=='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?' ||
+      next.received<=first.received || +next.received-+first.received>60000) return false
+  const target=events[tail]
+  const ids=new Set([last.inbound_id])
+  let cursor=tail
+  const take=()=>{
+    const row=events[--cursor]
+    if (!row || row.app!==target.app || row.channel!=='whatsapp' || !row.unowned || row.failed ||
+        !row.id || ids.has(row.id) || !row.nativeText || !row.plainExchange || !row.intact ||
+        row.created_at>=events[cursor+1].created_at) return
+    ids.add(row.id)
+    return row
+  }
+  for (const t of turns.slice(1)) {
+    if (t!==first) {
+      const out=take()
+      if (!out || out.direction!=='out' || !out.deliveryReceipt || !out.externalProof ||
+          out.id!==t.outbound_id || out.body!==t.reply || !t.claimed || !t.sent_at ||
+          out.created_at<t.claimed || out.created_at>t.sent_at || /[?？]/u.test(t.body)) return false
+    }
+    const input=take()
+    if (!input || input.direction!=='in' || !input.original || !input.reviewable ||
+        input.id!==t.inbound_id || input.body!==t.body || +input.created_at!==+t.received) return false
+  }
+  return events[cursor-1]?.app!==target.app
 }
 
 // Overview evidence only. Never convert a reaction into text, an applicant answer or consent.
@@ -20,11 +57,12 @@ export async function finishedReactions(db:Pick<Client,'query'>, histories:Map<s
         events[i+1]?.app===e.app || e.created_at.getTime()>Date.now()) continue
     const turns=histories.get(e.app)??[], [last,prior]=turns
     const reply=events[i-1], request=events[i-2], before=events[i-3]
+    const opening=prior?.reply?.startsWith('Thanks, your rider interview is confirmed for ') && splitOpening(turns,events,i)
     if (!prior || last.inbound_id!==e.id || +last.received!==+e.created_at || last.body!=='[Attachment]' ||
         last.reason!==attachmentHold || last.status || last.claimed || last.sent_at || last.reply || last.outbound_id ||
         turns.some((t,j)=>t.team || t.restricted || t.unsafeHistory || t.resolved || t.reviewProof==='failed' ||
           ('channel' in t && t.channel!=='whatsapp') ||
-          (j>0 && (t.reason || t.storedReason || t.status!=='sent' || !t.outbound_id || !t.sent_at || !t.claimed ||
+          (j>0 && !(opening && j===turns.length-1) && (t.reason || t.storedReason || t.status!=='sent' || !t.outbound_id || !t.sent_at || !t.claimed ||
             !t.reply || t.claimed<=t.received || t.sent_at<t.claimed || t.sent_at>=turns[j-1].received || protectedInput(t.body))))) continue
     if (request?.app!==e.app || reply?.app!==e.app || request.direction!=='in' || !request.original ||
         !request.reviewable || request.id!==prior.inbound_id || request.body!==prior.body || +request.created_at!==+prior.received ||

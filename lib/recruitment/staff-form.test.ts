@@ -187,6 +187,14 @@ it('asks only for clarification on a returned form with prior part-time experien
   const answer=(text:string)=>staffFormReply({text,settings,window})
   expect(answer(filled)).toMatch(/town or village.*licence currently valid/)
   expect(answer(filled)).not.toMatch(/50000000|Example|Town|invited|interview|Reply YES/)
+  for (const address of ['AB 12, Estate, Example Village.', '1 Example Road, Test Town', 'Lot 1234A, Test Town']) {
+    const numbered=filled.replace('Example Road, District, Test Town.',address)
+    expect(answer(numbered)).toBe(answer(filled))
+    expect(staffFormFacts(numbered)).toBeNull()
+  }
+  for (const address of ['AB 12345','AB 50000000','AB 5000 0000','AB 12-34','12','AB 12, Sector 3','AB 12, , Town','AB 12 or XY']) {
+    expect(answer(filled.replace('Example Road, District',address))).toBeNull()
+  }
   for(const text of [filled+'\nCall me',filled.replace('Both): Both','Both): No'),filled.replace(': Yes',': No'),
       filled+'\nStop',filled.replace('Part time','Part time but only Sunday'),filled.replace('Test Town','Test Town or Port Louis'),
       filled.replace('about 5','my order 5'),filled.replace('Thank you!','Full name: Other')])
