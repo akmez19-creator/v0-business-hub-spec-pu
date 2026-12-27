@@ -3,6 +3,8 @@ import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import type { Turn } from './store'
 import { verifiedAdTextSql } from './ad-text'
 import { isWorkApplicationQuestion } from './work-pattern'
+import { verifiedShiftExchange, verifiedShiftQuestionSql } from './shift-exchange'
+import { verifyNoticeOpening, captureSql } from './capture-notice'
 import { privateHistory } from './private-history'
 import { verifiedRepeatGreeting } from './repeat-greeting'
 import { verifyStaffReceipts } from './staff-receipts'
@@ -53,6 +55,7 @@ export type ReplyEvidence = 'answered' | 'finished' | 'failed' | 'staffAnswered'
 
 type Event = {
   adId:string|null
+  page:string,capture:boolean,shiftQuestion:boolean
   rawUnavailable:boolean
   receiptOpening:boolean
   recoveredText:boolean
@@ -461,6 +464,8 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
   if (!histories.size) return
   for (const [latest] of histories.values()) {
     if (!latest) continue
+    delete latest.noticeOpening
+    delete latest.shiftExchange
     delete latest.workPair
     delete latest.staffReceipts
     delete latest.staffCheck
@@ -617,8 +622,8 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           false) as "recoveredText",m.ad_id as "adId",
         -- A registered WhatsApp ad can arrive first as an unavailable
         -- placeholder and then as text. Some callbacks omit the optional
-        -- unsupported/error pair. Only the staff questionnaire path uses
-        -- this alternative, never the applicant's answers or consent.
+        -- unsupported/error pair. This can verify a greeting before a
+        -- questionnaire or shift enquiry, never an answer or consent.
         coalesce(m.direction='in' and m.type='unsupported' and m.status is null
           and m.body=$7 and (m.raw->'text'=jsonb_build_object('body',m.body)
             or m.raw->'text'=jsonb_build_object('body',m.body,'preview_url',false))
@@ -651,7 +656,8 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and m.raw->'_inbox'='{"contentSource":"webhook","provisionalTimestamp":false,"receiptOnly":false}'::jsonb
           and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id')='string')
           and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','referral','errors','unsupported'])='{}'::jsonb)),
-          false) as "receiptOpening", m.raw->>'type'='unsupported' as "rawUnavailable"
+          false) as "receiptOpening", m.raw->>'type'='unsupported' as "rawUnavailable",
+        (${verifiedShiftQuestionSql}) as "shiftQuestion",false as capture, null::text as page
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -691,7 +697,9 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and nullif(raw#>>'{message,reply_to,mid}','') is not null
           and raw->>'timestamp'=floor(extract(epoch from created_at)*1000)::bigint::text
           and raw->'message'=jsonb_build_object('mid',mid,'text',body,'reply_to',jsonb_build_object('mid',raw#>>'{message,reply_to,mid}'))
-          and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false, false, null::text, false, false
+          and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false, false,
+        coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}'), false, false, false,
+        (${captureSql}),m.page_id
         from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)
@@ -715,6 +723,10 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         if (inbound.reason===attachmentHold) inbound.reason=null
       }
     } else if (inbound && m.direction==='out' && m.id!==inbound.outbound_id) {
+      // A verified Graph notification preceding the tracked answer is
+      // not a staff message. Never skip a real echo or handover.
+      if (m.capture && inbound.status==='sent' && inbound.claimed && inbound.claimed>m.created_at &&
+          inbound.outbound_id && inbound.reply) continue
       const marker=inbound.reply===legacyReceipt && verifiedFollowUp(histories.get(app)!,inbound,events.rows,i)
       if (marker) {
         verified.add(marker)
@@ -748,6 +760,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       const latest=turns[0]
       if (latest && latest.inbound_id===m.id && !latest.status && latest.reviewProof!=='failed') {
         if (verifiedWorkPair(turns,events.rows,i)) latest.workPair=true
+        if (verifiedShiftExchange(turns,events.rows,i)) latest.shiftExchange=true
         if (verifiedRepeatGreeting(turns,events.rows,i,senders.get(app))) latest.repeatGreeting=true
         if (verifiedOfferRepeat(turns,events.rows,i)) latest.repeatedOffer=true
         if (latest.repeatGreeting || latest.repeatedOffer || privateHistory(turns,events.rows,i,senders.get(app))) latest.privateProof='text'
@@ -767,6 +780,14 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           turns[0].correctedAnswer=correction
           turns[0].channelProof='plain'
         }
+      }
+    }
+    if (m.capture && events.rows[i+1]?.app!==app) {
+      const turns=histories.get(app)!
+      if (turns[0]?.team && turns.length<=2 && i-start<=3) {
+        const page=m.page
+        turns[0].noticeOpening=await verifyNoticeOpening(db,turns,events.rows.slice(start,i+1),page)
+        if (!turns[0].noticeOpening) turns[0].staffCheck='Messenger recorded a lead notification. Verify the original job enquiry before replying.'
       }
     }
     if (events.rows[i+1]?.app!==app && events.rows[start+4]?.body==='Will get back to you') {

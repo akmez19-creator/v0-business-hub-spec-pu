@@ -89,14 +89,16 @@ function matchedSubmission(source:string) {
   return !!(facts?.availability && (facts.vehicle || facts.licence))
 }
 
-function verifiedRequest(turn:Turn,request:OutsideEvent,reply:OutsideEvent) {
+function originalRequest(turn:Turn,request:OutsideEvent,reply:OutsideEvent) {
   return !!request?.id && request.id!==reply.id && request.app===reply.app && request.channel===reply.channel &&
     request.direction==='in' && request.available && request.intact && !request.failed && !request.quote &&
     request.reviewable && (request.channel!=='whatsapp' || request.nativeText) &&
     (request.registered || (request.original && request.plainExchange)) &&
     turn.inbound_id===request.id && +turn.received===+request.created_at && turn.body===request.body &&
-    !turn.status && !turn.claimed && !turn.reply && !turn.sent_at && !turn.outbound_id &&
     !protectedInput(turn.body)
+}
+function verifiedRequest(turn:Turn,request:OutsideEvent,reply:OutsideEvent) {
+  return originalRequest(turn,request,reply) && !turn.status && !turn.claimed && !turn.reply && !turn.sent_at && !turn.outbound_id
 }
 
 const intakeOpening='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
@@ -107,12 +109,20 @@ function answeredOpening(turns:Turn[],events:OutsideEvent[],tail:number) {
   const [last,first]=turns, reply=events[tail], request=events[tail-1], greeting=events[tail-2]
   if (reply.channel!=='whatsapp' || reply.body!==intakeOpening || turns.length!==2 ||
       events[tail-3]?.app===reply.app || first.team || !greeting.registered ||
-      !verifiedRequest(first,greeting,reply) || !recruitmentGreetingLanguage(first.body) ||
+      !originalRequest(first,greeting,reply) || !recruitmentGreetingLanguage(first.body) ||
       !request.original || !request.plainExchange || request.registered ||
       new Set([greeting.id,request.id,reply.id]).size!==3 ||
       +reply.created_at-+first.received>=86400000) return false
+  // If the second message arrived during the opening send, the channel
+  // associates that send with the newer message. Check the original claim
+  // and both provider IDs. This exception cannot establish a staff answer
+  // to a request for details, even if the standard intro has been delivered.
+  if (first.status && (first.status!=='sent' || first.reply!==reply.body || first.outbound_id!==reply.id ||
+      !first.claimed || !first.sent_at || first.claimed>reply.created_at || first.sent_at<reply.created_at ||
+      first.sent_at.getTime()>Date.now() || +reply.created_at-+last.received>5000 ||
+      +last.received-+first.received>60000 || first.body!=='Hello! Can I get more info on this?' ||
+      turns.some(t=>t.storedReason || t.acknowledged || t.inbound_id.startsWith('local-')))) return false
   const source=last.body.trim()
-  if (/^(?:more )?details (?:please|pls|plz)[.!?]?$/i.test(source)) return true
   // A driving licence does not establish ownership. The unanswered vehicle
   // question is relevant, provided the entire second line is a statement.
   const match=/^(?:i )?am interested[ ,]+i have (?:a )?licen[cs]e of car and bus[ ,]+(?:i )?live at ([a-z ]{2,50})[.!]?$/i.exec(source)
@@ -125,15 +135,16 @@ function answeredOpening(turns:Turn[],events:OutsideEvent[],tail:number) {
 // send, book, or interpret a later "yes" as consent to a staff invitation.
 export function verifiedOutsideReply(turns:Turn[],events:OutsideEvent[],tail:number):boolean {
   const [last,prior]=turns, reply=events[tail], request=events[tail-1], before=events[tail-2]
+  const opening=!!before && before.app===reply?.app && before.direction==='in'
   if (!last?.team || last.team.form || !reply || !signed(reply,last) || events[tail+1]?.app===reply.app ||
       !verifiedRequest(last,request,reply) ||
       turns.some((t,i)=>t.restricted || t.resolved || t.unsafeHistory || t.reason || t.reviewProof==='failed' ||
         ('channel' in t && t.channel!==reply.channel) || ('applicant_id' in t && t.applicant_id!==reply.app) ||
         (i && (t.received>=turns[i-1].received || (t.team && t!==prior))) ||
         (t.status ? t.status!=='sent' || !t.reply || !t.outbound_id || !t.claimed || !t.sent_at ||
-          t.claimed<=t.received || t.sent_at<t.claimed || (i && t.sent_at>=turns[i-1].received)
+          t.claimed<=t.received || t.sent_at<t.claimed || (i && !opening && t.sent_at>=turns[i-1].received)
           : t.claimed || t.outbound_id || t.reply || t.sent_at))) return false
-  if (before?.app===reply.app && before.direction==='in') return answeredOpening(turns,events,tail)
+  if (opening) return answeredOpening(turns,events,tail)
   if (before?.app===reply.app && (before.direction!=='out' || before.created_at>=request.created_at)) return false
   const invitation=staffInvitation(reply.body!)
   if (prior?.team) {

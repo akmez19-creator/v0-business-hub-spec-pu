@@ -5,7 +5,7 @@ import { languages, offeredInterview, windowText } from './invitations'
 import { CHECKED } from './pending'
 import type { RecordRow, Turn } from './store'
 import { isTermsAcknowledgement } from './terms'
-import { withWorkRegionPrompt } from './work-regions'
+import { isWorkRegionAcknowledgement, withWorkRegionPrompt, workRegionLanguage, workRegions } from './work-regions'
 
 // Display only. A quiet chat must never change the application, resolve a
 // turn, grant interview consent or prevent a later reply to the same offer.
@@ -35,6 +35,24 @@ function confirmation(reply:string,slot:Slot,location:string) {
     const exact=prefix[lang]+windowText(slot,lang)+'.\n'+location.trim()
     return reply===exact || reply===withWorkRegionPrompt(exact,lang)
   })
+}
+
+// Only the optional region question can be deferred. After a preference
+// was acknowledged, verify the exact region and its original appointment.
+// These messages neither add regions nor confirm attendance.
+function regionClosing(text:string,turns:Turn[],slot:Slot,place:string) {
+  const [last,prior]=turns
+  const deferred=/^i will answer this question in the interview,? thank you[.!]?$/i.test(text)
+  const flexible=/^yes(?:,? if there['’]s other region also it['’]s not a problem)?[.!]?$/i.test(text)
+  if ((!deferred && !flexible) || !slot.end || !(Date.parse(slot.end)>Date.now()) ||
+      !prior.reply || last.received.getTime()>Date.now() ||
+      turns.slice(1).some(t=>!t.status && t.body!=='Hello! Can I get more info on this?' && /[?？]/u.test(t.body))) return false
+  const source=deferred ? prior : turns[2]
+  if (!source?.reply || !workRegionLanguage(source.reply) || !confirmation(source.reply,slot,place) ||
+      source.status!=='sent' || !source.claimed || source.claimed<=source.received ||
+      !source.sent_at || source.sent_at<source.claimed || source.sent_at>=last.received ||
+      +last.received-+source.sent_at>=7*86400000) return false
+  return deferred || (isWorkRegionAcknowledgement(prior.reply) && workRegions([prior,source]).length>0)
 }
 
 function trackedOffer(reply:string,diary:Slot[],location:string) {
@@ -70,6 +88,7 @@ export function verifiedClosing(a:RecordRow,turns:Turn[],diary:Slot[],settings:S
   const text=messages.join(' ')
   if (a.stage==='scheduled' && a.slot_id) {
     const slot=diary.find(s=>s.id===a.slot_id)
+    if (slot && index===1 && regionClosing(text,turns,slot,settings.location)) return true
     return !!slot && confirmation(before.reply,slot,settings.location) &&
       (thankYou(text) || attendance.test(text) || attendance.test(text.replace(/^(?:thank you|thanks|merci|mersi)[.,!]? /iu,'')) ||
         (messages.length===2 && thankYou(messages[0]) && attendance.test(messages[1])))

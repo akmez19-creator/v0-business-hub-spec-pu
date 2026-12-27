@@ -4,6 +4,7 @@ import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, tra
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
+import { captureSql } from './capture-notice'
 import { privateAnswer } from './private-answer'
 import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, attachmentHold, CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
 import { channelAction } from './channel-action'
@@ -235,7 +236,16 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     const action=privateAnswer(a,turns,c,await slots(db),true)
     const proof=t.privateProof==='file' && t.body==='[Attachment]'?'attachment':'plain'
     if (!action) return null
-    if (t.workPair) {
+    if (t.noticeOpening) {
+      const ids=t.noticeOpening.notices.slice().reverse()
+      const rows=await db.query(`select m.mid,m.body,m.direction,m.created_at,(${captureSql}) as capture
+        from public.messenger_messages m where m.page_id=$1 and m.psid=$2
+        order by m.created_at desc,m.mid desc limit 5`,[ownerOf(a),a.contact])
+      if (rows.rows.length!==ids.length+turns.length || rows.rows.some((m,i)=>i<ids.length
+        ? !m.capture || m.mid!==ids[i]
+        : m.direction!=='in' || m.mid!==turns[i-ids.length].inbound_id ||
+          m.body!==turns[i-ids.length].body || +m.created_at!==+turns[i-ids.length].received)) return null
+    } else if (t.workPair) {
       // Recheck both IDs, original texts and the absence of any third
       // message under the claim lock. Never use the tie for a booking.
       const pair=await db.query(`select id,body,created_at,direction from public.whatsapp_messages
