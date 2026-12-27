@@ -1,7 +1,7 @@
 import { customerLanguage } from '../inbox/customer-language'
-import { needsHomeClarification, type IntakeFacts } from './intake'
+import { isIntakePrompt, needsHomeClarification, type IntakeFacts } from './intake'
 import type { Settings, Slot } from './contract'
-import { invitation, interviewDocuments, offeredInterview, windowText, type Lang } from './invitations'
+import { alternateDateReply, invitation, interviewDocuments, offeredInterview, windowText, type Lang } from './invitations'
 import type { Reading } from './understand'
 
 const normalize = (s:string) => s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()
@@ -79,7 +79,29 @@ function preferredDay(text:string,previous:string,diary:Slot[],place:string) {
 // the current diary, even if the applicant mentions a different date or venue.
 export function jobQuestion({text,previous,facts,settings,diary,booked,acknowledged,reading}:Enquiry) {
   if (!settings.faq || settings.intake!=='open' || settings.mode==='paused'||reading?.intent==='staff' ||
-      text.length>240 || /[\d@:/#]/.test(text)) return null
+      text.length>240 || /[@#]/.test(text)) return null
+  const s=normalize(text)
+  if (!booked && settings.collect && acknowledged) {
+    const offered=offeredInterview(previous,diary,settings.location)
+    if (offered && Date.parse(offered.slot.start)>Date.now()+3600000) {
+      // Someone who suggests another time has not agreed to this one.
+      // Re-present the exact live offer only if they mention attending within it.
+      const day='(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)'
+      const attend=new RegExp('^(?:can it be on '+day+' (?:if possible )?)?(?:yes )?(?:i )?can attend on ('+day+') at (\\d{1,2}) ?(am|pm)$').exec(s)
+      if (attend && !text.trim().endsWith('?')) {
+        const when=windowText(offered.slot,'en').toLowerCase()
+        const hour=Number(attend[2])
+        const at=hour%12+(attend[3]==='pm'?12:0)
+        if (hour>=1 && hour<=12 && when.startsWith(attend[1]+',') && when.includes(', '+String(at).padStart(2,'0')+':00–')) {
+          return 'Please confirm the following visit.'+'\n\n'+invitation(offered.slot,settings.location,'en')
+        }
+      }
+      if (/^(?:no i cannot attend it i work during the day|i will be at w(?:o)?rk|i cannot attend during the day|i can t make it that day)$/.test(s) ||
+          new RegExp('^'+day+' i am busy can (?:u|you) schedule another day(?: around \\d{1,2}hr\\d{2})?(?: thanks| thks)?$').test(s))
+        return alternateDateReply(previous,diary,settings.location)
+    }
+  }
+  if (/[\d:/]/.test(text)) return null
   if (!booked && settings.collect && acknowledged) {
     const requested=preferredDay(text,previous,diary,settings.location.trim())
     if (requested) return requested
@@ -103,10 +125,18 @@ export function jobQuestion({text,previous,facts,settings,diary,booked,acknowled
   while (linesIn.length>1 && /^(?:hello[!,. ]*)?can i get more info(?:rmation)? on this[?!. ]*$/i.test(linesIn[0].trim())) linesIn.shift()
   // A request about work patterns is not a declaration of availability.
   // Explain only established pay, leaving shift and vacancy questions to staff.
+  const workContext=isIntakePrompt(previous) && /(?:full-time or part-time|valid driving licence)/i.test(previous)
+  const withLicence = workContext && linesIn.length===2 && /^yes (?:private car and taxi|valid driving licen[cs]e)$/.test(normalize(linesIn[0])) &&
+      !linesIn[0].includes('?')
+  if (withLicence) linesIn.shift()
+  if (workContext && !booked && !acknowledged && settings.collect &&
+      /^(?:(?:yess? i do )?(?:it|that) depends(?: on the offer)?|i m flexible)$/.test(s))
+    return 'Which hours or days would work for you? Our recruitment team can check the available shifts.'
   const workPattern=/^(?:(?:is it |details of |info about )?(?:both )?(?:full ?time (?:or|and|n) part ?time|part ?time (?:or|and|n) full ?time)(?: plz| pls| please)?(?: thanks)?|how much for full ?time and part ?time)$/.test(normalize(linesIn.join(' ')))
   if (workPattern && !booked && !acknowledged && settings.collect) {
     const pay=payAnswer(settings.rate,facts.vehicle,'en')
     if (!pay) return null
+    if (withLicence) return pay+' Our team can check the available shifts. Which hours or days would work for you?'
     return pay+' Our recruitment team can confirm which shifts are available. '+(intakeQuestions(facts,'en')[0]??'Which working hours would suit you?')
   }
   const pieces=linesIn.join('\n').split(/[?\n]+/u).map(v=>v.trim()).filter(Boolean)
