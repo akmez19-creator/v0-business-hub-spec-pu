@@ -1,6 +1,7 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
+import { applicantUploads } from '@/lib/inbox/draft-recruitment'
 import { jobReply } from '@/lib/recruitment/sales-guard'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { requireWhatsAppInboxUser, requireWhatsAppNumber, validateWhatsAppScope } from '@/lib/whatsapp/number-scope'
@@ -69,7 +70,17 @@ export async function loadWhatsAppDraftContext(
     const freshText = standaloneQuoteOnly ? freshReadableWhatsAppText(chronological) : null
     if (standaloneQuoteOnly && !freshText) throw unreadWhatsAppContext()
     const scopedRows = freshText ? [freshText] : chronological
-    const history = buildWhatsAppDraftHistory(scopedRows.map((row) => ({ ...withoutPinMetadata(row), at: row.at })), { attachmentsReviewed })
+    // A reviewed WhatsApp document normally carries its filename as a
+    // caption. Keep only the gap marker for verified applicant uploads.
+    // Keep the native rows for version, fingerprint and delivery checks.
+    const uploads = attachmentsReviewed
+      ? await applicantUploads('whatsapp', phone, waId as string, scopedRows
+        .filter(row => row.direction === 'in' && row.type === 'document' && row.media_id && row.body)
+        .map(row => row.id), db)
+      : new Set<string>()
+    const history = buildWhatsAppDraftHistory(scopedRows.map(row => ({
+      ...withoutPinMetadata(uploads.has(row.id) ? { ...row, body: null } : row), at: row.at,
+    })), { attachmentsReviewed })
     const deliveryPinSince = (at?: number) => currentDeliveryPin(at === undefined ? scopedRows : scopedRows.filter((row) => row.at >= at))
     // Every turn the model reads as a marker rather than words: media, blanks and lost text.
     const attachmentCount = rows.filter(isUnreadableRow).length
@@ -79,7 +90,7 @@ export async function loadWhatsAppDraftContext(
     const latest = scopedRows.at(-1)
     const recruitmentReview = options.checkRecruitment === true && latest?.direction === 'in' &&
       Object.values(AUTOPILOT_BUSINESSES).some(b => b.phoneNumberId === phone) &&
-      await jobReply({ db, channel: 'whatsapp', inboundId: latest.id, text: typeof latest.body === 'string' ? latest.body : null })
+      (uploads.has(latest.id) || await jobReply({ db, channel: 'whatsapp', inboundId: latest.id, text: typeof latest.body === 'string' ? latest.body : null }))
     await db.query('COMMIT')
     return { waId: waId as string, phoneNumberId: phone, ...history, deliveryPinSince, fingerprint, contextVersion: readiness.contextVersion, attachmentsReviewed, attachmentCount, standaloneQuoteOnly, recruitmentReview }
   } catch (error) {

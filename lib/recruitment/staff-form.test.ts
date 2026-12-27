@@ -156,6 +156,15 @@ describe('continuing after a staff form',()=>{
     expect(applicantFacts(turns)).toEqual({vehicle:null,home:null,licence:null,availability:null})
     expect(JSON.stringify(dialogueMessages(turns))).not.toContain('driving licence')
   })
+  it('keeps a pending or previously acknowledged document name out of the AI transcript',()=>{
+    const document={...follow,hasUpload:true,body:'Personal document.pdf'}
+    expect(dialogueMessages([{...incoming(document.body),hasUpload:true}])).toEqual([])
+    const dialogue=dialogueMessages([incoming('Part time'),document])
+    expect(dialogue).toEqual([
+      {role:'team',text:question,pending:false},
+      {role:'applicant',text:'Part time',pending:true}
+    ])
+  })
   it('never sends form answers, names, contacts or preceding staff exchanges for model interpretation',()=>{
     expect(dialogueMessages([answer,prompt])).toEqual([])
     expect(dialogueMessages([incoming('Full name: Private Example\nAge: 27')])).toEqual([])

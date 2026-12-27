@@ -11,6 +11,8 @@ import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHA
 import { verifiedClosing } from './verified-closings'
 import { licenceContinuation } from './licence-continuation'
 import { privateAnswer, isTentativeVisit, isLaterInterviewRequest } from './private-answer'
+import { attachmentRef } from './attachment-ref'
+import { writtenSummary } from './application-events'
 import { originalAnswer } from './received-application'
 import { channelAction } from './channel-action'
 import { contextualAction } from './context-reply'
@@ -35,9 +37,12 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  hasUpload?:boolean
+  displayEvent?:{kind?:'edit'|'removed'|'reaction'|'file',text:string,available?:boolean}
   contactAfterOffer?:boolean
   shiftExchange?:boolean
   receivedApplication?:import('./received-application').Evidence
+  uploadIntake?:import('./upload-intake').UploadIntake
   overlap?:boolean
   noticeOpening?:import('./capture-notice').NoticeOpening
   workPair?:boolean
@@ -147,7 +152,7 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const t=turns[0]
   const empty = {draft:null, reason:null, automatic:false, open:false}
   if (!t || t.resolved || closed(a.stage)) return empty
-  if ((t.receivedApplication || t.staffReceipts || t.noticeOpening || t.overlap) && t.reason===PRIVATE_REVIEW && !t.status) return {...empty,reason:PRIVATE_REVIEW}
+  if ((t.receivedApplication || t.staffReceipts || t.noticeOpening || t.overlap || t.uploadIntake) && t.reason===PRIVATE_REVIEW && !t.status) return {...empty,reason:PRIVATE_REVIEW}
   if (t.team && (!t.status || t.status==='sent')) {
     if (t.team.form) return empty
     return {...empty,reason:t.staffCheck??'A reply outside Recruitment needs checking in the original conversation.'}
@@ -273,7 +278,13 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     }
     const messages:Applicant['messages']=[]
     for (const t of history.slice().reverse()) {
-      if (!isFollowUpTurn(t)) messages.push({direction:'in',text:t.body,at:t.received.toISOString()})
+      if (!isFollowUpTurn(t)) {
+        const event=t.restricted?undefined:t.displayEvent
+        messages.push({direction:'in',text:event?.text??t.body,at:t.received.toISOString(),
+          ...(event?.kind?{eventKind:event.kind}:{}),
+          ...(actor.role==='admin' && event?.kind==='file' && event.available
+            ? {attachmentRef:attachmentRef(a.id,a.channel,t.inbound_id,t.received)}:{})})
+      }
       for (const ack of t.staffReceipts??[]) messages.push({direction:'out',at:ack.at.toISOString(),text:ack.body})
       if (t.reply && t.sent_at) messages.push({direction:'out',text:t.reply,at:t.sent_at.toISOString()})
       if (t.team?.form) messages.push({direction:'out',at:t.team.at.toISOString(),text:'The team sent the rider application form outside Recruitment.'})
@@ -299,11 +310,12 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
         ? 'eligible' : reviewStatus(a,history,c)
     if (later && last.privateProof && aiReview==='channel' && !a.owner_id && !last.team && a.stage==='new')
       reason='Later interview time requested. Check the calendar for a suitable open window.'
-    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.overlap || last.noticeOpening || last.shiftExchange || last.staffReceipts || last.receivedApplication)) reason='Ready for a follow-up check.'
+    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.uploadIntake || last.overlap || last.noticeOpening || last.shiftExchange || last.staffReceipts || last.receivedApplication)) reason='Ready for a follow-up check.'
     if (replyState==='queued' && reviewing(reason)) background.queued++
     if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD)) background.checked++
     return {replyState,aiReview,...(replyState==='review' && last?.sourceCheck ? {sourceCheck:last.sourceCheck} : {}),id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
       workRegions:a.slot_id && a.channel!=='manual' ? workRegions(history) : undefined,
+      ...(a.channel==='manual'?{}:writtenSummary(history)),
       details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:verified==='failed'?'failed':last?.status??null,
       lastAt:(last?.team?.at??last?.received??a.updated_at).toISOString(),draft:p.draft,reason,
       canReply:!finished && p.open && (!a.owner_id || mine)}

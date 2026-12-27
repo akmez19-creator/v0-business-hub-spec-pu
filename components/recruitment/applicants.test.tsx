@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Applicant, Desk } from '../../lib/recruitment/contract'
-import { ApplicantDetail, Applicants, OriginalTranscript, readOriginalMessages, RecruitmentOverview, when, type ReplyFilter } from './applicants'
+import { ApplicantDetail, Applicants, originalAttachment, OriginalTranscript, readOriginalMessages, RecruitmentFile, RecruitmentOverview, when, type ReplyFilter } from './applicants'
 import { RecruitmentPanel } from './panel'
 
 const sample: Applicant = {
@@ -239,4 +239,94 @@ describe('Recruitment application controls', () => {
     expect(html).toContain('Draft only')
     expect(html).not.toContain(sample.name)
   })
+})
+
+
+describe('Recruitment files in recent messages', () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  const ref = 'a'.repeat(64)
+  const url = '/api/recruitment/attachment?id=' + id + '&ref=' + 'b'.repeat(64) + '&index=0'
+  const msg = {at:sample.lastAt, text:'[Attachment]', direction:'in' as const, attachmentRef:ref}
+  const file = {type:'image/jpeg', url}
+  const original = {...msg, kind:'image', status:null, attachments:[file]}
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('offers the exact inbound file to admins and loads nothing until requested',()=>{
+    const get = vi.fn()
+    vi.stubGlobal('fetch',get)
+    for (const channel of ['whatsapp','messenger'] as const) {
+      const data={channel,id,messages:[msg,{...msg,attachmentRef:'c'.repeat(64),text:'A caption'}]}
+      const html=detail(data,'admin')
+      expect(html.match(/aria-label="View attachment · Applicant/g)).toHaveLength(2)
+      expect(html).toContain('A caption')
+      expect(html).toContain('aria-expanded="false" aria-controls=')
+      expect(html).toContain('View original messages and attachments')
+      expect(html).not.toMatch(/\[Attachment\]|<img|<audio|<video|\/api\//)
+      expect(html).not.toContain(ref)
+      const restricted=detail(data,'storekeeper')
+      expect(restricted).toContain('Only authorised admins can view attachments.')
+      expect(restricted).not.toMatch(/View attachment|<img|<audio|<video|\/api\//)
+    }
+    expect(detail({id,messages:[msg],channel:'manual'},'admin')).not.toContain('View attachment')
+    expect(get).not.toHaveBeenCalled()
+  })
+
+  it('shows edits, removals and reactions separately, including a corrected application',()=>{
+    const html=detail({id,messages:[
+      {...msg,text:'Earlier version · edited',attachmentRef:undefined},
+      {...msg,eventKind:'edit',text:'Residential area: Example Village\nAvailability: Full-time'},
+      {...msg,eventKind:'removed',text:'No longer visible'},
+      {...msg,eventKind:'reaction'},
+      {...msg,eventKind:'edit'}
+    ]},'admin')
+    expect(html).toContain('Earlier version · edited')
+    expect(html).toContain('Residential area: Example Village')
+    expect(html).toContain('Edited message unavailable')
+    expect(html).toContain('Message removed')
+    expect(html).toContain('Reaction')
+    expect(html).not.toMatch(/No longer visible|View attachment|\[Attachment\]|Attachment unavailable/)
+    expect(originalAttachment([{...original,kind:'Edited message'}],ref)).toBeUndefined()
+  })
+  it('shows only the written details supplied for a partial application',()=>{
+    const html=detail({id,messages:[msg],
+      intake:{home:'Other Town',availability:'full',licence:'valid',vehicle:'own'},
+      writtenApplication:{home:'Example Village',availability:'both',licence:null,vehicle:null}},'admin')
+    expect(html).toContain('2 of 4 answered')
+    expect(html).toContain('Example Village')
+    expect(html).toContain('Full-time or part-time')
+    expect(html).not.toMatch(/Other Town|Reported valid/)
+  })
+
+  it('does not offer unresolved or duplicate references, even for identical timestamps',()=>{
+    for (const messages of [[msg,msg],[{...msg,attachmentRef:undefined}],[{...msg,attachmentRef:'bad'}]]) {
+      const html=detail({id,messages},'admin')
+      expect(html).not.toContain('View attachment')
+      expect(html).toContain('Attachment unavailable')
+    }
+    expect(detail({id,messages:[{...msg,direction:'out'}]},'admin')).not.toContain('View attachment')
+    const other={...original,attachmentRef:'c'.repeat(64),attachments:[{...file,url:'different'}]}
+    expect(originalAttachment([other,original],ref)).toEqual([file])
+    for (const messages of [[other],[original,original],[{...original,attachments:[]}],
+        [{...original,direction:'out' as const}],[{...original,attachmentRef:undefined}]])
+      expect(originalAttachment(messages,ref)).toBeUndefined()
+  })
+
+  it('defers all original transcript media and supports reviewed files with scoped URLs',()=>{
+    const transcript=renderToStaticMarkup(<OriginalTranscript messages={[original]} id={id} />)
+    expect(transcript).toContain('View image')
+    expect(transcript).not.toMatch(/<img|<audio|<video|\/api\//)
+    const preview=(type:string)=>renderToStaticMarkup(<RecruitmentFile id={id} index={0} file={{type,url}} preview />)
+    expect(preview('image/png')).toContain('Open image attachment')
+    expect(preview('video/mp4')).toMatch(/<video .*controls.*preload="none"/)
+    expect(preview('audio/ogg; codecs=opus')).toMatch(/<audio .*controls.*preload="none"/)
+    expect(preview('application/pdf')).toContain('Download PDF')
+    expect(preview('application/octet-stream')).toContain('Download file')
+  })
+  it.each(['https://images.example.invalid/file', '/api/inbox/whatsapp/media/123',url+'&extra=1',
+    url.replace(id,id.replace(/^1/,'2')),url.replace('index=0','index=1'),url.replace('b'.repeat(64),'short')])
+    ('refuses an unscoped, invalid or mismatched link · %#',link=>{
+      const html=renderToStaticMarkup(<RecruitmentFile id={id} index={0} file={{...file,url:link}} preview />)
+      expect(html).toContain('Attachment unavailable')
+      expect(html).not.toMatch(/href=|src=/)
+    })
 })

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, Send } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { ArrowLeft, ChevronRight, Download, Paperclip, Pencil, Send } from 'lucide-react'
 import { MAURITIUS_TZ } from '../../lib/business-date'
 import { interviewDocuments } from '@/lib/recruitment/invitations'
 import { bookable, type Action, type Applicant, type Desk, type Slot, type Stage } from '@/lib/recruitment/contract'
@@ -225,7 +225,106 @@ export async function readOriginalMessages(id: string, signal: AbortSignal, show
   }
 }
 
-export function OriginalTranscript({ messages }: { messages: OriginalMessage[] }) {
+const digest = /^[a-f0-9]{64}$/
+const unavailable = 'Attachment unavailable. Check the original conversation.'
+
+// A message reference identifies a single inbound turn. The file URL has
+// its own digest. Never pick a file by caption, name, time or array position.
+export function originalAttachment(messages: OriginalMessage[], ref: string) {
+  if (!digest.test(ref)) return
+  const matches = messages.filter(m => m.attachmentRef === ref)
+  const message = matches[0]
+  if (matches.length === 1 && message.direction === 'in' && message.attachments.length &&
+      /^(?:image|audio|video|document|sticker|attachment)$/i.test(message.kind)) return message.attachments
+}
+
+type FileProps = {
+  id: string, file: OriginalMessage['attachments'][number], index: number, preview: boolean
+}
+
+export function RecruitmentFile({ id, file, index, preview }: FileProps) {
+  const [failed, setFailed] = useState(false)
+  const [visible, setVisible] = useState(preview)
+  const match = /^\/api\/recruitment\/attachment\?id=([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})&ref=[a-f0-9]{64}&index=(0|[1-9]\d*)$/.exec(file.url)
+  if (failed || !match || match[1] !== id || match[2] !== String(index)) return <small role="status">{unavailable}</small>
+  const kind = file.type.toLowerCase().split(';')[0].trim()
+  const medium = /^(?:image|sticker)(?:\/|$)/.test(kind) ? 'image' : /^video(?:\/|$)/.test(kind) ? 'video' :
+    /^(?:audio|voice)(?:\/|$)/.test(kind) ? 'audio' : null
+  const link = { href: file.url, target: '_blank', rel: 'noopener noreferrer' }
+  if (!medium) return <a className={s.fileLink} {...link} download>
+    <Download aria-hidden size={16} />{kind === 'application/pdf' ? 'Download PDF' : 'Download file'}
+  </a>
+  if (!visible) return <button type="button" className={s.viewFile} onClick={() => setVisible(true)}>
+    <Paperclip aria-hidden size={16} />{medium === 'audio' ? 'Show audio player' : 'View ' + medium}
+  </button>
+  const media = { src: file.url, onError: () => setFailed(true) }
+  if (medium === 'audio') return <audio {...media} controls preload="none" aria-label="Applicant audio" />
+  if (medium === 'video') return <video {...media} controls playsInline preload="none" aria-label="Applicant video" />
+  return <a {...link} aria-label="Open image attachment">
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    <img {...media} loading="lazy" alt="Applicant attachment" />
+  </a>
+}
+
+type RecentFile = { ref: string, result: OriginalMessage['attachments'] | 'loading' | 'failed' | 'unavailable' }
+
+function RecentMessages({ person, admin }: { person: Applicant, admin: boolean }) {
+  const [active, setActive] = useState<RecentFile | null>(null)
+  const request = useRef<AbortController | null>(null)
+  const group = useId()
+  useEffect(() => () => request.current?.abort(), [])
+  function toggle(ref: string) {
+    request.current?.abort()
+    if (active?.ref === ref) return setActive(null)
+    const controller = new AbortController()
+    request.current = controller
+    setActive({ ref, result: 'loading' })
+    void readOriginalMessages(person.id, controller.signal, messages => {
+      if (controller.signal.aborted || request.current !== controller) return
+      setActive({ ref, result: messages === 'failed' ? 'failed' : originalAttachment(messages, ref) ?? 'unavailable' })
+    })
+  }
+  return <div className={s.transcript} role="region" aria-label="Recent messages" tabIndex={0}>
+    {[...person.messages].reverse().map((msg, i) => {
+      const incoming = msg.direction === 'in'
+      const placeholder = incoming && msg.text === '[Attachment]'
+      const file = incoming && (msg.eventKind === 'file' || (!msg.eventKind && (placeholder || !!msg.attachmentRef)))
+      const ref = file && typeof msg.attachmentRef === 'string' && digest.test(msg.attachmentRef) &&
+        person.messages.filter(m => m.attachmentRef === msg.attachmentRef).length === 1 ? msg.attachmentRef : null
+      const result = ref && active?.ref === ref ? active.result : null
+      const panel = group + '-' + i
+      const label = result ? 'Hide attachment' : 'View attachment'
+      return <div key={ref ?? msg.at + ':' + i} className={s.bubble} data-out={!incoming}>
+        {msg.eventKind === 'edit' && <span className={s.edited}><Pencil size={13} aria-hidden />Edited</span>}
+        {msg.eventKind === 'removed' ? 'Message removed' :
+          msg.eventKind === 'reaction' ? 'Reaction' :
+          msg.eventKind === 'edit' && (placeholder || !msg.text.trim()) ? 'Edited message unavailable' :
+          !placeholder && msg.text}
+        {admin && ref ? <div className={s.files}>
+          <button type="button" className={s.viewFile} aria-expanded={!!result} aria-controls={panel}
+            aria-label={label + ' · Applicant · ' + when(msg.at) + ' · Message ' + (person.messages.length - i)}
+            onClick={() => toggle(ref)}>
+            <Paperclip aria-hidden size={16} />{label}
+          </button>
+          <div id={panel} hidden={!result} aria-busy={result === 'loading'}>
+            {result === 'loading' && <small role="status">Loading attachment…</small>}
+            {result === 'failed' && <small role="status">Couldn’t open this file. Check your admin access and try again.</small>}
+            {result === 'unavailable' && <small role="status">{unavailable}</small>}
+            {Array.isArray(result) && <div className={s.files}>
+              <small role="status">Private · {result.length === 1 ? '1 file' : result.length + ' files'}</small>
+              {result.map((file, index) => <RecruitmentFile key={index} id={person.id} file={file} index={index} preview />)}
+            </div>}
+          </div>
+        </div> : file && <small>
+          {admin ? unavailable : 'Only authorised admins can view attachments.'}
+        </small>}
+        <small>{incoming ? 'Applicant' : 'Team'} · {when(msg.at)}</small>
+      </div>
+    })}
+  </div>
+}
+
+export function OriginalTranscript({ messages, id }: { messages: OriginalMessage[], id?: string }) {
   if (!messages.length) return <small>No original messages are available for this application.</small>
   return <div>
     <small>Original conversation · Read only · Mauritius time</small>
@@ -235,7 +334,13 @@ export function OriginalTranscript({ messages }: { messages: OriginalMessage[] }
         : <div key={i} className={s.bubble} data-out={msg.direction === 'out'}>
         <small>{msg.direction === 'in' ? 'Applicant' : 'Team'} · {when(msg.at)} · {msg.kind}{msg.status && ' · ' + msg.status}</small>
         {msg.text || (!msg.attachments.length && 'Content unavailable.')}
-        {msg.attachments.map((file, j) => <LeadAttachment key={j} type={file.type} url={file.url} />)}
+        {msg.direction === 'in' && !!msg.attachments.length && <div className={s.files}>
+          {msg.attachments.map((file, j) => id
+            ? <RecruitmentFile key={j} id={id} file={file} index={j} preview={false} />
+            : /^\/api\/inbox\/whatsapp\/media\/\d+$/.test(file.url)
+              ? <LeadAttachment key={j} type={file.type} url={file.url} />
+              : <small key={j}>{unavailable}</small>)}
+        </div>}
       </div>)}
     </div>
   </div>
@@ -259,16 +364,16 @@ function OriginalMessages({ id }: { id: string }) {
     </button>
     {view === 'loading' && <small role="status">Loading original conversation…</small>}
     {view === 'failed' && <small role="status">Original conversation unavailable. Close and reopen it to try again.</small>}
-    {Array.isArray(view) && <OriginalTranscript messages={view} />}
+    {Array.isArray(view) && <OriginalTranscript messages={view} id={id} />}
   </div>
 }
 
-function Answers({facts}: {facts: NonNullable<Applicant['intake']>}) {
+function Answers({facts}: {facts: NonNullable<Applicant['intake'] | Applicant['writtenApplication']>}) {
   const items=[
     ['Home area',facts.home],
     ['Own vehicle',facts.vehicle && (facts.vehicle==='own'?'Yes':'No')],
     ['Driving licence',facts.licence && (facts.licence==='valid'?'Reported valid':'Check with staff')],
-    ['Availability',facts.availability && (facts.availability==='full'?'Full-time':'Part-time')],
+    ['Availability',facts.availability && (facts.availability==='both'?'Full-time or part-time':facts.availability==='full'?'Full-time':'Part-time')],
   ]
   return <section aria-label="Applicant answers">
     <div className={s.spread}><h3>From the conversation</h3>
@@ -281,6 +386,7 @@ function Answers({facts}: {facts: NonNullable<Applicant['intake']>}) {
 
 export function ApplicantDetail({ desk, person: a, save, back }: Props & { person: Applicant, back: () => void }) {
   const admin = desk.role === 'admin'
+  const facts = a.writtenApplication ?? a.intake
   const locked = Boolean(a.owner && !a.mine)
   const editable = !locked && !final(a.stage)
   const id = a.id
@@ -315,7 +421,7 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
           </div>
           {a.owner && <p className={s.hint}>{a.mine ? 'You are handling this application.' : 'Handled by ' + a.owner + '.'} Automatic replies are on hold.</p>}
           {a.details && <p className="whitespace-pre-wrap">{a.details}</p>}
-          {a.intake && <Answers facts={a.intake} />}
+          {facts && <Answers facts={facts} />}
           {!!a.workRegions?.length && <div><small>Preferred work regions</small><strong>{a.workRegions.join(' · ')}</strong></div>}
           {editable && <ApplicationForm key={a.name + a.details} person={a} save={save} />}
         </div>
@@ -324,10 +430,7 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
             <h3>Recent recruitment messages</h3>
             <span className={s.pill}>{replyLabel(a)}</span>
           </div>
-          <div className={s.transcript}>{[...a.messages].reverse().map((msg, i) =>
-            <div key={msg.at + i} className={s.bubble} data-out={msg.direction === 'out'}>
-              {msg.text}<small>{msg.direction === 'in' ? 'Applicant' : 'Team'} · {when(msg.at)}</small>
-            </div>)}</div>
+          <RecentMessages key={[id, a.channel, a.lastAt, desk.revision, desk.role].join(':')} person={a} admin={admin} />
           {a.sendStatus && <small>{sentLabel[a.sendStatus]}</small>}
           {a.reason && <p className={needsStaff(a) ? s.warn : s.hint}>{a.reason}</p>}
           {admin && <OriginalMessages key={id + ':' + a.lastAt + ':' + desk.revision} id={id} />}

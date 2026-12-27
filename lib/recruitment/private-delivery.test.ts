@@ -40,7 +40,7 @@ beforeAll(async()=>{
     create table whatsapp_messages(phone_number_id text,wa_id text,id text primary key,direction text,body text,
       created_at timestamptz,raw jsonb,ad_id text,type text,status text,media_id text);
     create table whatsapp_conversations(phone_number_id text,wa_id text,display_phone text);
-    create table messenger_messages(page_id text,psid text,mid text,direction text,body text,created_at timestamptz,raw jsonb);`)
+    create table messenger_messages(page_id text,psid text,mid text,direction text,body text,created_at timestamptz,raw jsonb,attachments jsonb);`)
   await pg.query("insert into whatsapp_conversations values ($1,$2,'+230 5000 2222')",[owner,contact])
   await pg.exec(readFileSync('scripts/sql/20261225_recruitment.sql','utf8'))
 },30000)
@@ -49,7 +49,7 @@ beforeEach(async()=>{
   mocks.connect.mockReset().mockResolvedValue({query:(sql:string,args?:unknown[])=>pg.query(sql,args),end:async()=>{}})
   mocks.send.mockReset().mockResolvedValue({id:'accepted-outbound'})
   mocks.model.mockReset().mockResolvedValue(verdict)
-  await pg.exec(`truncate recruitment.turns,recruitment.applicants,recruitment.slots,recruitment.activity,whatsapp_messages;
+  await pg.exec(`truncate recruitment.turns,recruitment.applicants,recruitment.slots,recruitment.activity,whatsapp_messages,messenger_messages;
     update recruitment.control set mode_since=now()-interval '1 hour',
       settings=settings||'{"mode":"automatic","intake":"open","collect":true,"faq":true,"location":"Test office","invite":false,"adIds":[],"interviewWindows":{}}'::jsonb`)
   await pg.query("insert into recruitment.applicants (id,business,channel,name,contact) values ($1,'MBM','whatsapp','Example',$2)",[id,contact])
@@ -1101,5 +1101,143 @@ it('avoids repeating a verified licence question and recognises the resulting re
     select $1,$2,outbound_id,'out',reply,sent_at,$3,null,'text','read',null
     from recruitment.turns where inbound_id='latest'`,[owner,contact,localSend])
   expect((await desk()).applicants[0].replyState).toBe('answered')
+  await unchanged()
+})
+
+const writtenDetails=[
+  'Full name: Example Applicant','Age: 30 years old','Residential area: Rose Belle',
+  'Contact number: 50000000 / 50000001','Driving license: Car, Taxi, motorcycle (learner), bus (learner)',
+  'Type of vehicle: Large family car Example','Previous delivery experience: Freelance driver (parcels)',
+  'Employment status: unemployed but working as a freelancer','Availability: Both full time and part time',
+  'Earliest starting date: 4th of January 2027',
+].join('\n')
+
+async function questionnairePhoto(photoFirst=false) {
+  await staffReceipts(writtenDetails)
+  await pg.exec("delete from whatsapp_messages where id in ('ack','receipt')")
+  if (!photoFirst) {
+    await pg.exec(`update whatsapp_messages set id='details',raw=jsonb_set(raw,'{id}','"details"') where id='latest';
+      update recruitment.turns set inbound_id='details' where inbound_id='latest'`)
+  }
+  const mid=photoFirst?'photo':'latest'
+  const mediaId='999888777'
+  await pg.query(`insert into whatsapp_messages
+    select phone_number_id,wa_id,$1,'in',null,created_at+($2::int * interval '1 second'),
+      jsonb_build_object('id',$1::text,'type','image','from',wa_id,'_inbox',raw->'_inbox',
+        'timestamp',(extract(epoch from created_at)::int+$2::int)::text,
+        'image',jsonb_build_object('id',$3::text,'mime_type','image/jpeg')),
+      null,'image',null,$3 from whatsapp_messages where id=$4`,
+    [mid,photoFirst?-10:10,mediaId,photoFirst?'latest':'details'])
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reason)
+    select 'whatsapp',id,$1,created_at,'[Attachment]',$2 from whatsapp_messages where id=$3`,[id,attachmentHold,mid])
+}
+it.each(['photo first','photo last','PDF last'])('clarifies only missing facts from the written questionnaire · %s',async order=>{
+  await questionnairePhoto(order==='photo first')
+  if (order==='PDF last') {
+    await pg.exec(`update whatsapp_messages set type='document',body='synthetic-upload.pdf',
+      raw=(raw-'image')||jsonb_build_object('type','document','document',
+        jsonb_build_object('id',media_id,'filename','synthetic-upload.pdf','mime_type','application/pdf'))
+      where id='latest';
+      update recruitment.turns set body='synthetic-upload.pdf' where inbound_id='latest'`)
+  }
+  const applicant=(await desk()).applicants[0]
+  expect(applicant.writtenApplication).toEqual({home:'Rose Belle',availability:'both',licence:null,vehicle:null})
+  const file=applicant.messages.find(m=>m.eventKind==='file')
+  expect(file?.text).toBe('[Attachment]')
+  expect(file?.attachmentRef).toBeUndefined()
+  expect(applicant).toMatchObject({replyState:'review',aiReview:'eligible'})
+  await queue()
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,
+    'Thanks for the details. Do you have your own vehicle? Do you have a valid driving licence?')
+  expect(await current()).toMatchObject({status:'sent',outbound_id:'accepted-outbound',reason:null})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it.each([
+  "update whatsapp_messages set raw=jsonb_set(raw,'{image,caption}','\"Stop\"') where id='latest'",
+  "update whatsapp_messages set raw=raw||'{\"edit\":{}}' where id='details'",
+  "update whatsapp_messages set status='failed' where id='form'",
+  "update whatsapp_messages set media_id='998877' where id='latest'",
+  "update recruitment.control set settings=settings||'{\"intake\":\"closed\"}'",
+  "update recruitment.applicants set owner_name='Agent'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'staff','out','Staff replied',now(),'{}',null,'text','read',null from whatsapp_messages where id='latest'",
+])('rechecks the written questionnaire and photo before sending · %#',async sql=>{
+  await questionnairePhoto()
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+it('does not queue a written questionnaire and photo outside the reply window',async()=>{
+  await questionnairePhoto()
+  await pg.exec(`update recruitment.control set mode_since=now()-interval '2 days';
+    update recruitment.turns set received=received-interval '25 hours';
+    update whatsapp_messages set created_at=created_at-interval '25 hours',
+      raw=jsonb_set(raw,'{timestamp}',to_jsonb(((raw->>'timestamp')::bigint-90000)::text))`)
+  expect(await sweep()).toEqual([])
+  expect(await transaction(pendingReplies)).toEqual([])
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it('shows a long, linked WhatsApp form edit as text and does not reuse it as consent',async()=>{
+  await editedAnswer()
+  await pg.query("update whatsapp_messages set raw=jsonb_set(raw,'{edit,message,text,body}',to_jsonb($1::text)) where id='latest'",[writtenDetails])
+  const user=await transaction(db=>readDesk(db,{id:'staff',name:'Admin',role:'admin'}),true)
+  const applicant=user.applicants[0]
+  expect(applicant.messages.at(-1)).toMatchObject({eventKind:'edit',text:writtenDetails})
+  expect(applicant.messages.some(m=>m.attachmentRef)).toBe(false)
+  expect(applicant.writtenApplication).toEqual({home:'Rose Belle',availability:'both',licence:null,vehicle:null})
+  expect(await sweep()).toEqual([])
+  await pg.exec(`update whatsapp_messages set raw=jsonb_set(raw,'{edit,original_message_id}','"missing"') where id='latest'`)
+  const broken=(await desk()).applicants[0]
+  expect(broken.messages.at(-1)).toMatchObject({eventKind:'edit',text:'Edited message unavailable'})
+  expect(broken.writtenApplication).toBeUndefined()
+  await unchanged()
+})
+
+it('exposes an opaque, message-specific reference only on an admin applicant card',async()=>{
+  await questionnairePhoto()
+  const user=await transaction(db=>readDesk(db,{id:'staff',name:'Admin',role:'admin'}),true)
+  const msgs=user.applicants[0].messages
+  expect(msgs.filter(m=>m.attachmentRef)).toHaveLength(1)
+  expect(msgs.at(-1)?.attachmentRef).toMatch(/^[a-f0-9]{64}$/)
+  expect((await desk()).applicants[0].messages.some(m=>m.attachmentRef)).toBe(false)
+  await unchanged()
+})
+
+it('checks the exact Messenger page, typed answers and uncaptioned file together',async()=>{
+  const page=ownerOf({channel:'messenger',business:'MBM'})
+  await pg.exec("truncate recruitment.turns,whatsapp_messages; update recruitment.applicants set channel='messenger'")
+  const now=Date.now()
+  for (const [mid,body,age] of [
+    ['request','I want to apply as a delivery rider',1500],['form',LEGACY_STAFF_FORM,1450],
+    ['details',writtenDetails,990],['latest',null,980],
+  ] as const) {
+    const out=mid==='form',timestamp=now-age*1000
+    const files=body?null:[{type:'file',payload:{url:'https://example.invalid/test.pdf'}}]
+    const raw={sender:{id:out?page:contact},recipient:{id:out?contact:page},timestamp,
+      message:{mid,...(out?{is_echo:true}:{}),...(body?{text:body}:{attachments:files})}}
+    await pg.query('insert into messenger_messages values($1,$2,$3,$4,$5,$6,$7,$8)',
+      [page,contact,mid,out?'out':'in',body,new Date(timestamp),raw,files?JSON.stringify(files):null])
+  }
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reason)
+    select 'messenger',mid,$1,created_at,coalesce(body,'[Attachment]'),case when body is null then $2 end
+    from messenger_messages where direction='in'`,[id,attachmentHold])
+  expect((await desk()).applicants[0].aiReview).toBe('eligible')
+  await queue()
+  await pg.exec(`update messenger_messages set raw=jsonb_set(raw,'{recipient,id}','"other-page"') where mid='latest'`)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect((await current()) as {status:unknown}).toMatchObject({status:null})
   await unchanged()
 })

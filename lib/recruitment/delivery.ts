@@ -7,6 +7,7 @@ import { isDirectRiderPayQuestion } from './role-questions'
 import { captureSql } from './capture-notice'
 import { privateAnswer } from './private-answer'
 import { currentEvidence, originalAnswer } from './received-application'
+import { confirmUpload } from './upload-intake'
 import { confirmOverlap } from './overlapping-enquiry'
 import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, attachmentHold, CHANNEL_HELD, CHANNEL_REVIEW, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
 import { channelAction } from './channel-action'
@@ -244,7 +245,9 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
       const superseded=turns.slice(1,alternative.proof.count).filter(x=>x.reason===attachmentHold).map(x=>x.inbound_id)
       return {actor:null,applicant:a,inbound:t.inbound_id,text:alternative.draft,booking:null,personalLimit:PERSONAL_BASE,superseded}
     }
-    if (t.overlap) {
+    if (t.uploadIntake) {
+      if (!await confirmUpload(db,ownerOf(a),a.contact!,a.channel,t.uploadIntake)) return null
+    } else if (t.overlap) {
       if (!await confirmOverlap(db,ownerOf(a),a.contact!,turns)) return null
     } else if (t.noticeOpening) {
       const ids=t.noticeOpening.notices.slice().reverse()
