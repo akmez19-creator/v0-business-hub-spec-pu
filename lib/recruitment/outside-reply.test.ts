@@ -27,6 +27,60 @@ function sample(reply=invite,channel='whatsapp',form=true) {
   return {turns,events,answered:()=>verifiedOutsideReply(turns,events,tail),activity:()=>outsideActivity(turns,events,tail)}
 }
 
+const intake='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
+const statement='am interested i have license of car and bus,live at Plaine Magnien'
+function splitOpening(body='Details plz') {
+  const {turns,events}=sample(intake)
+  events.splice(1,1)
+  delete turns[1].team
+  events[0].body=turns[1].body='Hello! Can I get more info on this?'
+  Object.assign(events[0],{registered:true,original:false,plainExchange:false})
+  events[1].body=turns[0].body=body
+  return {turns,events,answered:()=>verifiedOutsideReply(turns,events,2)}
+}
+
+describe('immediate WhatsApp job-ad intake replies',()=>{
+  it.each(['Details plz','More details please?',statement])('recognises the delivered intake question for two opening lines %#',body=>{
+    const {turns,events,answered}=splitOpening(body)
+    const original=structuredClone({turns,events})
+    expect(answered()).toBe(true)
+    expect({turns,events}).toEqual(original)
+  })
+  it.each(['Details plz',statement])('keeps earlier questions, sales, incomplete evidence and newer activity open %#',body=>{
+    for (const earlier of ['Do you pay for fuel?','Can I get more info on this? What are the hours?','Price?','Please cancel my order']) {
+      const {turns,events,answered}=splitOpening(body)
+      events[0].body=turns[1].body=earlier
+      expect(answered()).toBe(false)
+    }
+    for (const i of [0,1,2]) {
+      for (const patch of [{app:'other'},{channel:'messenger'},{available:false},{intact:false},{nativeText:false},
+        {quote:'other'},{failed:true},{id:'wrong'},{body:'wrong'},{created_at:ago(20)},
+        ...(i===0?[{registered:false},{reviewable:false}]:i===1?[{original:false},{plainExchange:false},{registered:true}]:
+          [{externalProof:false},{delivered:false},{body:intake+' Your order is confirmed.'}])]) {
+        const {events,answered}=splitOpening(body)
+        Object.assign(events[i],patch)
+        expect(answered(),i+' '+Object.keys(patch)[0]).toBe(false)
+      }
+    }
+    const {events,turns,answered}=splitOpening(body)
+    events.push({...events[1],id:'next',created_at:ago(1)})
+    expect(answered()).toBe(false)
+    events.pop()
+    turns[1].status='unknown'
+    expect(answered()).toBe(false)
+    turns[1].status=null
+    turns[1].team=turns[0].team
+    expect(answered()).toBe(false)
+    delete turns[1].team
+    events.unshift({...events[0],id:'previous',created_at:ago(500)})
+    expect(verifiedOutsideReply(turns,events,3)).toBe(false)
+  })
+  it.each(['Details plz for the car',statement+' how much',statement+'?',statement+' and I have an order',
+    'What is the salary?', 'Details plz. Cancel', 'Phone details please', 'No thanks'])('rejects incomplete matches %#',body=>{
+    expect(splitOpening(body).answered()).toBe(false)
+  })
+})
+
 describe('outside recruitment replies',()=>{
   it.each(['whatsapp','messenger'])('recognises a delivered %s invitation without changing the chat or booking',channel=>{
     const {turns,events,answered,activity}=sample(invite,channel)

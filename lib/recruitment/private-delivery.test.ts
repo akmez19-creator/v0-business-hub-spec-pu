@@ -544,3 +544,38 @@ it('verifies a merged ad placeholder from the retained native text and exact reg
   expect(mocks.send).not.toHaveBeenCalled()
   await unchanged()
 })
+
+async function duplicateGreeting() {
+  await staffReceipts(missingTown)
+  await pg.query("update whatsapp_messages set raw=$1::jsonb where direction='out'",[localSend])
+  await pg.query(`update whatsapp_messages set type='unsupported',
+    raw=raw||$1::jsonb||jsonb_build_object('timestamp',(extract(epoch from created_at)::bigint+1)::text)
+    where id='request'`,[{errors:[{code:131060}],unsupported:{type:'unknown',raw_type:'unknown'},imported:false}])
+  await pg.query("update recruitment.turns set reason=$1 where inbound_id='request'",[attachmentHold])
+}
+it('can verify a duplicate provider greeting without using it for an application answer',async()=>{
+  await duplicateGreeting()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,townQuestion)
+  expect(await sweep()).toEqual([])
+  await unchanged()
+})
+it.each([
+  "update whatsapp_messages set raw=raw||'{\"imported\":true}' where id='request'",
+  "update whatsapp_messages set raw=raw||'{\"forwarded\":true}' where id='request'",
+  "update whatsapp_messages set raw=raw||'{\"edit\":{}}' where id='request'",
+  "update whatsapp_messages set raw=raw||'{\"image\":{}}' where id='request'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{_inbox,importObservation}','{}') where id='request'",
+  "update whatsapp_messages set raw=raw-'unsupported' where id='request'",
+  "update whatsapp_messages set raw=raw||jsonb_build_object('timestamp',(extract(epoch from created_at)::bigint+61)::text) where id='request'",
+  "update whatsapp_messages set raw=raw||jsonb_build_object('timestamp',(extract(epoch from created_at)::bigint+1)::text) where id='latest'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{referral,source_id}','\"wrong\"') where id='request'",
+])('never applies duplicate greeting handling to an unverified message · %#',async sql=>{
+  await duplicateGreeting()
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})

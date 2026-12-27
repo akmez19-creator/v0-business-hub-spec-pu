@@ -74,3 +74,14 @@ it('honours the current admin switches',()=>{
   for(const patch of [{faq:false},{mode:'paused' as const},{mode:'drafts' as const},{intake:'waitlist' as const},{collect:false}])
     expect(privateFaq(rateQuestion,preference,{...settings,...patch},[window])).toBeNull()
 })
+
+it('uses absolute dates from the live calendar after a two-day preference without recording a booking',()=>{
+  const prior='The only interview date I can offer right now is Tuesday, 29 December 2099, 10:00–12:00. Which day would suit you better?'
+  const text='Tomorrow or Wednesday'
+  const answer=privateFaq(text,prior,settings,[window])
+  expect(answer).toMatch(/29 December 2099, 10:00–12:00/)
+  expect(answer).not.toMatch(/tomorrow|booked|Reply YES/i)
+  expect(privateFaq(text,prior,settings,[{...window,paused:true}])).not.toMatch(/29 December/)
+  expect(privateFaq(text,vehicle,settings,[window])).toBeNull()
+  expect(privateFaq(text+' I want to cancel',prior,settings,[window])).toBeNull()
+})

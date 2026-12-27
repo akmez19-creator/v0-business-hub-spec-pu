@@ -10,6 +10,7 @@ import { isWorkRegionAcknowledgement } from './work-regions'
 const rolePrompt=/\b(?:riders?|recruitment|application|own vehicle|driving licen[cs]e|part[ -]time|working hours|successful customer delivery|shifts?|shift time|interview|entretien)\b/i
 const interviewPrompt=/\b(?:interview|entretien|certificate of character|morality|what day and time would be better for you)\b|^You can reach our recruitment team right here in this chat\./i
 const day='(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow)'
+const requestedDays=new RegExp('^'+day+' or '+day+'$')
 const hour='(?:0?[1-9]|1[0-2]) ?(?:am|pm)'
 const options=new RegExp('^(?:on )?'+day+'(?: morning| afternoon| evening)? is it possible(?: or (?:on )?'+day+'(?: morning| afternoon| evening)?)?$')
 const earlier=new RegExp('^(?:can|could|may) i (?:come|attend) (?:earlier|later)(?: (?:like|at|around) '+hour+')?$')
@@ -71,6 +72,10 @@ export function privateFaq(text:string,previous:string,settings:Settings,diary:S
   if (/^(?:i (?:dnt|dont|don t|do not) (?:hv|have) (?:my |the |a )?(?:morality|certificate of character)(?: yet)?|(?:can|may) i (?:come|attend) without (?:my |a )?(?:morality|certificate of character))$/.test(s)) {
     return certificateGuidance.en+' Please don’t send documents in this chat.'
   }
+  // Alternatives are preferences only. Use dated windows from the
+  // current calendar instead of interpreting "tomorrow" after midnight.
+  if (requestedDays.test(s) && previous.startsWith('The only interview date I can offer right now is ') &&
+      previous.endsWith('Which day would suit you better?')) return calendarInfo(settings,diary)
   if (options.test(s) || earlier.test(s) || afterWork.test(s) ||
       (afternoon.test(s) && /\bwhat day and time would be better for you\?/i.test(previous))) return calendarInfo(settings,diary)
   return null
