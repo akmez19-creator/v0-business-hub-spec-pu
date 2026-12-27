@@ -1,3 +1,4 @@
+import { loadClosingRound } from '@/lib/stock/earlier-orders'
 import { planningDay } from '@/lib/planning-day'
 import { VanDayLedger } from '@/components/storekeeper/van-day-ledger'
 import { DayReconciliation } from '@/components/stock/day-reconciliation'
@@ -289,8 +290,7 @@ export default async function StockInPage({ searchParams }: { searchParams: Prom
   const { data: globalLast } = await adminDb.from('deliveries').select('active_date').lt('active_date', planDay).not('rider_id', 'is', null).in('status', ['delivered', 'cms']).order('active_date', { ascending: false }).limit(1)
   const globalRoundDay = (globalLast?.[0]?.active_date as string | undefined) ?? planDay
   const { count: openClientsCount } = await adminDb.from('deliveries').select('id', { count: 'exact', head: true }).lt('active_date', planDay).gte('active_date', '2026-11-03').in('status', ['pending', 'assigned']).not('rider_id', 'is', null).not('no_stock', 'is', true)
-  const { data: lastRoundRow } = params.contractor ? await adminDb.from('deliveries').select('active_date').eq('contractor_id', params.contractor).in('status', ['delivered', 'cms', 'pending', 'assigned']).lt('active_date', planDay).order('active_date', { ascending: false }).limit(1) : { data: [] }
-  const latestRoundDay = (lastRoundRow?.[0]?.active_date as string | undefined) ?? selectedDate
+  const latestRoundDay = params.contractor ? (await loadClosingRound(adminDb, params.contractor, planDay, selectedDate, false)).day : selectedDate
   // A RETURNS CHECK STILL OPEN STAYS ON SCREEN (owner, 14 Nov: checking Patrice's and Thierry's returns of the 13th,
   // the first rider began closing the 14th - planDay moved on, the default day jumped to the 14th and the two open
   // checks "disappeared"). The oldest recent day whose return photos are not verified yet wins: a check already
@@ -335,7 +335,7 @@ export default async function StockInPage({ searchParams }: { searchParams: Prom
               <span className="flex items-center gap-2"><ClipboardEdit className="w-4 h-4 text-sky-500" aria-hidden="true" />Adjust this contractor&apos;s round entries</span>
               <ChevronRight className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
             </Link>
-            <VanDayLedger contractorId={params.contractor} day={params.day ?? ''} />
+            <VanDayLedger contractorId={params.contractor} day={params.day || lastRoundDay} />
             <DayReconciliation riderIds={(await adminDbRidersOf(params.contractor))} day={params.day || lastRoundDay} />
             <ReturnPhotos contractorId={params.contractor} riderIds={(await adminDbRidersOf(params.contractor))} day={params.day || lastRoundDay} days={workedDays} dayHref={(d) => `/dashboard/storekeeper/stock-in?contractor=${params.contractor}&date=${selectedDate}&day=${d}`} canDelete />
           </>

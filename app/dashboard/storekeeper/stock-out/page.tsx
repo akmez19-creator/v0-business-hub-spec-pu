@@ -1,3 +1,5 @@
+import { earlierCheckCounts, loadEarlierOrders } from '@/lib/stock/earlier-orders'
+import { EarlierOrderChecks } from '@/components/storekeeper/earlier-order-checks'
 import { phoneContext } from '@/lib/admin-account-panel/server'
 import { nextWorkingDay } from '@/lib/orders/quick-order'
 import { planningDay } from '@/lib/planning-day'
@@ -280,10 +282,9 @@ export default async function StockOutPage({ searchParams }: PageProps) {
     }
   }
 
-  // Batch readiness: contractors whose previous round still has open entries are not final yet.
-  const { data: prevOpenRows } = await adminDb.from('deliveries').select('contractor_id').in('status', ['pending', 'assigned']).lt('active_date', selectedDate).gte('active_date', '2026-11-03').not('contractor_id', 'is', null)
-  const openPreviousByContractor: Record<string, number> = {}
-  for (const r of prevOpenRows ?? []) openPreviousByContractor[r.contractor_id as string] = (openPreviousByContractor[r.contractor_id as string] ?? 0) + 1
+  const batchIds = [...new Set(deliveryList.map(row => row.contractor_id).filter(Boolean))]
+  const checks = await loadEarlierOrders(adminDb, selectedDate, batchIds)
+  const canOpen = authUser.email?.toLowerCase() !== AI_AGENT_EMAIL && (profile.role === 'admin' || profile.approved === true)
 
   return (
     <div className="max-w-4xl mx-auto px-3 space-y-4">
@@ -309,7 +310,8 @@ export default async function StockOutPage({ searchParams }: PageProps) {
         </div>
       </details>
       <StockDispatchContent
-        openPreviousByContractor={openPreviousByContractor}
+        openPreviousByContractor={earlierCheckCounts(checks)}
+        earlierChecks={<EarlierOrderChecks checks={checks} names={contractorMap} today={today} canOpen={canOpen} canDispatch={profile.role !== 'storekeeper'} />}
         userId={profile.id}
         today={today}
         selectedDate={selectedDate}
