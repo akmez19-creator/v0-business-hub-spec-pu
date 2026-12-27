@@ -85,6 +85,18 @@ export function isFormQuestion(text:string) {
 export function intakeConfirmation(previous:string, text:string) {
   if (/[\r\n]/.test(text)) return null
   const answer=text.trim().normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[.!]+$/,'').trim()
+  // Scope informal motorcycle spellings to our own vehicle question.
+  // Keep the locality only if the entire home answer matches the directory.
+  const vehiclePrompt=previous===opening || previous==='Thanks for the details. Do you have your own vehicle?' ||
+    manualVehicle.has(previous) || previous===formPrefix+'Do you have your own vehicle?'
+  if (vehiclePrompt && !/[?？]/u.test(answer)) {
+    const motorcycle=/^(?:(?:yes|oui|wi) )?(?:(?:i (?:have|own)|mo ena|j ai) )?(?:(?:a|my|my own|own|une?|enn?) )?(?:moto|motocycle|motorcycle|motorbike|motor cycle|motor bike)(?: (?:i live in|i live at|i am from|i m from|j habite a|mo reste) (.+))?$/.exec(words(answer))
+    if (motorcycle && !motorcycle[1]) return {vehicle:'own' as const}
+    if (motorcycle?.[1]) {
+      const home=town(motorcycle[1])
+      if (home) return {vehicle:'own' as const,home}
+    }
+  }
   const affirmative=/^yes(?:,? i (?:do|have|do have|have one))?$/.test(answer)
   if ((manualVehicle.has(previous) || previous===formPrefix+'Do you have your own vehicle?') && affirmative)
     return {vehicle:'own' as const}
