@@ -10,7 +10,7 @@ import { acceptedWindow, languages } from './invitations'
 import { CHECKED, FOLLOWUP, RECHECK, WAITING } from './pending'
 import type { RecordRow, Turn } from './store'
 import { verifiedClosing } from './verified-closings'
-import { withWorkRegionPrompt } from './work-regions'
+import { withWorkRegionPrompt, workRegions } from './work-regions'
 
 vi.mock('server-only',()=>({}))
 vi.mock('@/lib/messenger/pg',()=>({}))
@@ -36,6 +36,60 @@ function thread(reply:string,...bodies:string[]):Turn[] {
     resolved:false,reason:null,claimed:ago(25),sent_at:ago(20),outbound_id:'answer',reply,acknowledged:true})
   return messages
 }
+
+const deferRegion='I will answer this question in the interview thank you.'
+const flexibleRegion='Yes if there’s other region also it’s not a problem'
+const confirmationWithArea=withWorkRegionPrompt(confirmed)
+const regionReply='Thanks. I’ve noted your preferred work areas – Centre. This is a preference only.'
+function afterRegion(text:string):Turn[] {
+  const [last,prior]=thread(regionReply,text)
+  return [last,{...prior,body:'Centre plz'},{...prior,body:'Yes',received:ago(60),claimed:ago(55),
+    sent_at:ago(50),inbound_id:'accepted',outbound_id:'confirmed',reply:confirmationWithArea}]
+}
+
+it.each(['Yes', flexibleRegion, flexibleRegion.replace('’',"'")])('recognises a courtesy to the exact existing preference without changing it · %s',text=>{
+  const turns=afterRegion(text)
+  const before=JSON.stringify({turns,booked,slot})
+  expect(verifiedClosing(booked,turns,[{...slot,paused:true}],settings)).toBe(true)
+  expect(workRegions(turns)).toEqual(['Centre'])
+  expect(verifiedClosing(a,turns,[slot],settings)).toBe(false)
+  expect(verifiedClosing(booked,thread(confirmationWithArea,text),[slot],settings)).toBe(false)
+  expect(verifiedClosing(booked,thread(regionReply,text),[slot],settings)).toBe(false)
+  expect(JSON.stringify({turns,booked,slot})).toBe(before)
+})
+it('only recognises deferring the optional question on the tracked confirmation',()=>{
+  const turns=thread(confirmationWithArea,deferRegion)
+  expect(verifiedClosing(booked,turns,[slot],settings)).toBe(true)
+  expect(workRegions(turns)).toEqual([])
+  for(const other of [confirmed,receipt,role,regionReply,confirmationWithArea+' Can you confirm?'])
+    expect(verifiedClosing(booked,thread(other,deferRegion),[slot],settings)).toBe(false)
+  expect(verifiedClosing(booked,thread(confirmationWithArea,deferRegion+' When?'),[slot],settings)).toBe(false)
+})
+it('retains substantive replies, other regions and unanswered questions',()=>{
+  for (const text of ['Yes?', 'Yes, North', 'Yes and I need to change my visit', 'Other region please',
+      flexibleRegion+' What about fuel?', 'Stop', 'Yes, but what are the hours?', 'Yes if I can',deferRegion]) {
+    expect(verifiedClosing(booked,afterRegion(text),[slot],settings)).toBe(false)
+  }
+  const [last,area,source]=afterRegion('Yes')
+  const check=(turns:Turn[])=>verifiedClosing(booked,turns,[slot],settings)
+  expect(check([last,{...area,body:'South'},source])).toBe(false)
+  expect(check([last,{...area,reply:regionReply+' When?'},source])).toBe(false)
+  expect(check([last,area,source,{...last,received:ago(80),body:'What time?',inbound_id:'older'}])).toBe(false)
+  expect(check([{...last,body:'Yes'}, {...last,body:'Can I start later?',received:ago(14)},area,source])).toBe(false)
+})
+it('requires the actual booking, unbroken sender history and the verified channel exchange',()=>{
+  const turns=afterRegion(flexibleRegion),[last,area,source]=turns
+  for(const a1 of [{...booked,owner_id:'taken'},{...booked,owner_name:'Agent'},{...booked,details:'staff'},
+    {...booked,slot_id:null},{...booked,slot_id:later.id}]) expect(verifiedClosing(a1,turns,[slot],settings)).toBe(false)
+  expect(verifiedClosing(booked,turns,[{...later,id:slot.id}],settings)).toBe(false)
+  expect(verifiedClosing(booked,turns,[slot],{...settings,location:'Other'})).toBe(false)
+  for (const patch of [{status:'failed' as const},{status:'unknown' as const},{sent_at:null},{claimed:null},{restricted:true},
+    {received:source.sent_at!},{reply:receipt},{reply:confirmed},{reason:CHECKED},{unsafeHistory:true},{sent_at:area.received}])
+    expect(verifiedClosing(booked,[last,area,{...source,...patch}],[slot],settings)).toBe(false)
+  for (const patch of [{recentExchange:false},{reason:WAITING},{reviewProof:'failed' as const},{unsafeHistory:true},
+      {team:{id:'staff',delivered:true,at:ago(3),form:false}}])
+    expect(verifiedClosing(booked,[{...last,...patch},area,source],[slot],settings)).toBe(false)
+})
 
 it.each(languages)('understands courtesies for the existing appointment only, without changing any record · %s',lang=>{
   const sent=applicationReceipt(true,lang,slot,settings.location)
@@ -160,6 +214,36 @@ it('rechecks the actual private exchange, including a scheduled appointment with
     expect(await check()).toBe(false)
     expect((await pg.query('select stage,slot_id from recruitment.applicants')).rows).toEqual([{stage:'scheduled',slot_id:booking}])
     expect((await pg.query("select inbound_id from recruitment.turns where resolved or (inbound_id<>'offer-answer' and claimed is not null)")).rows).toEqual([])
+
+    // Use the channel reader, not a hand-set recentExchange flag, for the
+    // optional question, its exact acknowledgement and a later question.
+    await pg.exec("delete from whatsapp_messages where id in ('unseen','thanks','attend'); delete from recruitment.turns where inbound_id in ('thanks','attend')")
+    await pg.query("update whatsapp_messages set body=$1 where id='confirmation'",[confirmationWithArea])
+    await pg.query("update recruitment.turns set reply=$1 where inbound_id='offer-answer'",[confirmationWithArea])
+    const incoming=async(key:string,body:string,age:number)=>{
+      const at=new Date((now-age)*1000)
+      const raw={type:'text',from:person,id:key,timestamp:String(now-age),text:{body},
+        _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+      await pg.query("insert into whatsapp_messages values($1,$2,$3,'in',$4,$5,$6,'text',null,null)",[business,person,key,body,at,raw])
+      await pg.query("insert into recruitment.turns(channel,inbound_id,applicant_id,received,body) values('whatsapp',$1,$2,$3,$4)",[key,id,at,body])
+    }
+    await incoming('defer',deferRegion,100)
+    expect(await check()).toBe(true)
+    await pg.exec("delete from whatsapp_messages where id='defer'; delete from recruitment.turns where inbound_id='defer'")
+    await incoming('place','Centre plz',100)
+    await pg.query("insert into whatsapp_messages values($1,$2,'ack','out',$3,$4,'{}','text','read',null)",
+      [business,person,regionReply,new Date((now-85)*1000)])
+    await pg.query(`update recruitment.turns set status='sent',claimed=received+interval '10 seconds',
+      sent_at=received+interval '16 seconds',reply=$1,outbound_id='ack' where inbound_id='place'`,[regionReply])
+    await incoming('flexible',flexibleRegion,75)
+    expect(await check()).toBe(true)
+    await pg.exec("update whatsapp_messages set status='failed' where id='ack'")
+    expect(await check()).toBe(false)
+    await pg.exec("update whatsapp_messages set status='read' where id='ack'")
+    await incoming('question','Can I change the date?',65)
+    expect(await check()).toBe(false)
+    expect((await pg.query("select stage,slot_id from recruitment.applicants")).rows).toEqual([{stage:'scheduled',slot_id:booking}])
+    expect((await pg.query("select inbound_id from recruitment.turns where resolved or (inbound_id in ('flexible','question') and claimed is not null)")).rows).toEqual([])
   } finally { await pg.close() }
 },30000)
 

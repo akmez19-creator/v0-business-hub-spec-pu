@@ -1,4 +1,5 @@
 import { workEnquiryReply } from './work-pattern'
+import { intakeFollowup } from './intake-followup'
 import { availabilityReply } from './availability-reply'
 import { certificateEditReply } from './certificate-edit'
 import { zoneForLocality } from '../ads-region-zones'
@@ -306,11 +307,21 @@ function pickupAfterRate(turns:Turn[],settings:Settings) {
 export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
   const t=turns[0], settings=c.settings, now=Date.now()
   const booked=a.stage==='scheduled' && a.slot_id ? diary.find(s=>s.id===a.slot_id) : undefined
-  if ((!t?.privateProof && !t?.staffReceipts && !t?.workPair) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
+  if ((!t?.privateProof && !t?.staffReceipts && !t?.workPair && !t?.shiftExchange && !t?.noticeOpening) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
       a.owner_id || a.owner_name || a.details || !a.contact || !['whatsapp','messenger'].includes(a.channel) ||
       (!booked && (a.stage!=='new' || a.slot_id)) || (booked && (!booked.end || Date.parse(booked.end)<=now)) ||
       !(+t.received<=now && now-+t.received<maxWait) || (t.storedReason && t.storedReason!==t.reason) ||
       (worker ? t.reason!==PRIVATE_REVIEW : t.reason!==null && !oldReasons.has(t.reason))) return null
+  if (t.noticeOpening) {
+    if (booked || !settings.faq || a.channel!=='messenger' || !t.team ||
+        !t.noticeOpening.notices.includes(t.team.id) || turns.some(x=>x.received<=c.mode_since)) return null
+    return {draft:t.noticeOpening.draft,count:turns.length,history:turns}
+  }
+  if (t.shiftExchange) {
+    if (booked || !settings.faq || a.channel!=='whatsapp' || turns.slice(0,3).some(x=>x.received<=c.mode_since)) return null
+    const draft=availabilityReply([{...t,privateProof:'text'},...turns.slice(1)],3)
+    return draft ? {draft,count:3,history:turns} : null
+  }
   if (t.workPair) {
     if (booked || !settings.faq || a.channel!=='whatsapp' || t.received<=c.mode_since ||
         turns.length!==2 || t.received.getTime()!==turns[1].received.getTime() ||
@@ -368,7 +379,7 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     return result(reply)
   }
   if (!booked && settings.faq && t.privateProof==='text') {
-    const availability=availabilityReply(history,count)
+    const availability=availabilityReply(history,count) ?? intakeFollowup(history,count)
     if (availability) return result(availability)
   }
   if (!booked && previous===roseHillPrompt) return result(intakeReply(text,previous,history,settings,diary))

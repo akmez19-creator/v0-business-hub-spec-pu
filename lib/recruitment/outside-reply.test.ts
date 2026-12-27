@@ -40,7 +40,7 @@ function splitOpening(body='Details plz') {
 }
 
 describe('immediate WhatsApp job-ad intake replies',()=>{
-  it.each(['Details plz','More details please?',statement])('recognises the delivered intake question for two opening lines %#',body=>{
+  it.each([statement,statement.replace('interested i','interested  i')])('recognises the delivered intake question for a licence statement %#',body=>{
     const {turns,events,answered}=splitOpening(body)
     const original=structuredClone({turns,events})
     expect(answered()).toBe(true)
@@ -75,9 +75,63 @@ describe('immediate WhatsApp job-ad intake replies',()=>{
     events.unshift({...events[0],id:'previous',created_at:ago(500)})
     expect(verifiedOutsideReply(turns,events,3)).toBe(false)
   })
-  it.each(['Details plz for the car',statement+' how much',statement+'?',statement+' and I have an order',
+  it.each(['Details plz','More details please?','Details plz for the car',statement+' how much',statement+'?',statement+' and I have an order',
     'What is the salary?', 'Details plz. Cancel', 'Phone details please', 'No thanks'])('rejects incomplete matches %#',body=>{
     expect(splitOpening(body).answered()).toBe(false)
+  })
+})
+
+function trackedOpening(body=statement.replace('interested i','interested  i')) {
+  const example=splitOpening(body)
+  const {turns,events}=example
+  const at=events[2].created_at.getTime()
+  events[0].created_at=turns[1].received=new Date(at-57009)
+  events[1].created_at=turns[0].received=new Date(at-2009)
+  Object.assign(turns[1],{status:'sent',claimed:ago(31),sent_at:ago(29),outbound_id:events[2].id,reply:intake})
+  return example
+}
+describe('registered WhatsApp greeting with a statement just before the tracked send',()=>{
+  it('matches the AI send to its actual message ID without changing the transcript or application',()=>{
+    const {turns,events,answered}=trackedOpening()
+    const before=structuredClone({turns,events})
+    expect(answered()).toBe(true)
+    expect({turns,events}).toEqual(before)
+  })
+  it.each(['Details plz','More details please?',statement+'?',statement+' How much?',statement+' Stop',
+    statement+' I need my order',statement+' or Curepipe','Yes','Please send my application'])(
+    'keeps unresolved questions and ambiguous requests visible · %#',body=>{
+      expect(trackedOpening(body).answered()).toBe(false)
+    })
+  it('requires an intact, signed original exchange, no missing messages and the exact successful claim',()=>{
+    for(const patch of [{outbound_id:'other'},{reply:'Details'},{status:'unknown'},{status:'failed'},{sent_at:null},
+      {claimed:null},{claimed:ago(28)},{sent_at:ago(31)},{sent_at:ago(-10)},{claimed:ago(90)},{storedReason:'Hold'},
+      {acknowledged:true},{unsafeHistory:true},{resolved:true},{restricted:true},{reason:'Hold'}]) {
+      const {turns,answered}=trackedOpening()
+      Object.assign(turns[1],patch)
+      expect(answered(),Object.keys(patch)[0]).toBe(false)
+    }
+    for(const i of [0,1,2]) {
+      for(const patch of [{app:'other'},{channel:'messenger'},{id:'other'},{nativeText:false},{intact:false},
+        {body:'other'},{quote:'another'},{failed:true},{created_at:ago(12)},
+        ...(i===0?[{registered:false}]:i===1?[{registered:true},{original:false},{plainExchange:false}]:
+          [{externalProof:false},{delivered:false}])]) {
+        const {events,answered}=trackedOpening()
+        Object.assign(events[i],patch)
+        expect(answered(),i+' '+Object.keys(patch)[0]).toBe(false)
+      }
+    }
+    const {events,turns,answered}=trackedOpening()
+    events[1].created_at=turns[0].received=ago(38)
+    expect(answered()).toBe(false)
+    events[1].created_at=turns[0].received=ago(32)
+    events[0].created_at=turns[1].received=ago(120)
+    expect(answered()).toBe(false)
+    events[0].created_at=turns[1].received=ago(50)
+    events.push({...events[1],id:'later',created_at:ago(2)})
+    expect(answered()).toBe(false)
+    events.pop()
+    events.unshift({...events[0],id:'before',created_at:ago(70)})
+    expect(verifiedOutsideReply(turns,events,3)).toBe(false)
   })
 })
 

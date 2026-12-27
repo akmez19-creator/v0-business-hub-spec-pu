@@ -34,6 +34,8 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  shiftExchange?:boolean
+  noticeOpening?:import('./capture-notice').NoticeOpening
   workPair?:boolean
   staffCheck?:string
   staffReceipts?:import('./staff-receipts').Receipts
@@ -139,7 +141,7 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   const t=turns[0]
   const empty = {draft:null, reason:null, automatic:false, open:false}
   if (!t || t.resolved || closed(a.stage)) return empty
-  if (t.staffReceipts && t.reason===PRIVATE_REVIEW && !t.status) return {...empty,reason:PRIVATE_REVIEW}
+  if ((t.staffReceipts || t.noticeOpening) && t.reason===PRIVATE_REVIEW && !t.status) return {...empty,reason:PRIVATE_REVIEW}
   if (t.team && (!t.status || t.status==='sent')) {
     if (t.team.form) return empty
     return {...empty,reason:t.staffCheck??'A reply outside Recruitment needs checking in the original conversation.'}
@@ -269,7 +271,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       for (const ack of t.staffReceipts??[]) messages.push({direction:'out',at:ack.at.toISOString(),text:ack.body})
       if (t.reply && t.sent_at) messages.push({direction:'out',text:t.reply,at:t.sent_at.toISOString()})
       if (t.team?.form) messages.push({direction:'out',at:t.team.at.toISOString(),text:'The team sent the rider application form outside Recruitment.'})
-      if (staffAnswered && t===last && t.team) messages.push({direction:'out',at:t.team.at.toISOString(),text:'A recruitment reply was verified in the original conversation.'})
+      if (staffAnswered && t===last && t.team && !history.some(x=>x.outbound_id===t.team?.id)) messages.push({direction:'out',at:t.team.at.toISOString(),text:'A recruitment reply was verified in the original conversation.'})
     }
     const mine=a.owner_id===actor.id
     // A team form can be a real reply even when the AI did not send it.
@@ -291,7 +293,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
         ? 'eligible' : reviewStatus(a,history,c)
     if (later && last.privateProof && aiReview==='channel' && !a.owner_id && !last.team && a.stage==='new')
       reason='Later interview time requested. Check the calendar for a suitable open window.'
-    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.staffReceipts)) reason='Ready for a follow-up check.'
+    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.noticeOpening || last.shiftExchange || last.staffReceipts)) reason='Ready for a follow-up check.'
     if (replyState==='queued' && reviewing(reason)) background.queued++
     if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD)) background.checked++
     return {replyState,aiReview,...(replyState==='review' && last?.sourceCheck ? {sourceCheck:last.sourceCheck} : {}),id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,

@@ -1,0 +1,60 @@
+import type { Client } from 'pg'
+import type { Turn } from './store'
+import { zoneForLocality } from '../ads-region-zones'
+import { PRIVATE_REVIEW } from './pending'
+
+// A Messenger Graph history record can be a notification. Never trust the
+// string by itself, an app message, a handover, an attachment or an echo.
+export const captureSql=`coalesce(m.direction='out' and m.body='Lead information detected and captured'
+  and to_jsonb(m)->'is_echo'='false'::jsonb and to_jsonb(m)->>'app_id' is null
+  and m.raw#>>'{_akmez_history,source}'='meta_graph'
+  and coalesce(m.raw#>>'{_akmez_history,liveWebhookSeen}','false')='false'
+  and coalesce(m.raw#>>'{_akmez_history,attachmentsTruncated}','false')='false'
+  and m.raw#>>'{message,id}'=m.mid and m.raw#>>'{message,from,id}'=m.page_id
+  and m.raw#>>'{message,message}'=m.body and not (m.raw ?| array['referral','reaction','postback','message_edit'])
+  and not ((m.raw->'message') ?| array['is_echo','is_deleted','is_edited','reply_to','referral','quick_reply'])
+  and coalesce(to_jsonb(m)->'attachments','null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb)
+  and coalesce(m.raw#>'{message,attachments}','null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb),false)`
+
+type Event={id:string,app:string,channel:string,available:boolean,created_at:Date,direction:string,
+  capture:boolean,body:string|null,intact:boolean,failed:boolean,plainExchange:boolean,
+  original:boolean,registered:boolean,reviewable:boolean,quote:string|null,adId:string|null}
+export type NoticeOpening={draft:string,notices:string[]}
+
+// Verify the entire private chat. A town alone never establishes a job enquiry.
+// Require an attributable registered job ad and exclude conflicting clicks.
+export async function verifyNoticeOpening(db:Pick<Client,'query'>,turns:Turn[],events:Event[],page:string):Promise<NoticeOpening|undefined> {
+  const n=turns.length
+  if (n<1 || n>2 || events.length<=n || events.length>n+2 || !events[n].capture ||
+      !turns[0].team || turns[0].team.id!==events.at(-1)?.id ||
+      new Set(events.map(e=>e.id)).size!==events.length) return
+  const first=events[0]
+  if (events.some((e,i)=>!e.id || e.id.startsWith('local-') || e.channel!=='messenger' || !e.available ||
+      e.app!==first.app || e.failed || +e.created_at>Date.now() ||
+      (i && e.created_at<=events[i-1].created_at) || +e.created_at-+first.created_at>120000 ||
+      (i>=n && !e.capture))) return
+  for (const [i,t] of turns.entries()) {
+    const e=events[n-1-i]
+    if (e.direction!=='in' || !e.intact || !e.reviewable || !e.plainExchange || e.quote ||
+        (!e.registered && (!e.original || e.adId)) || e.id!==t.inbound_id || e.body!==t.body ||
+        +e.created_at!==+t.received || t.status || t.reply || t.sent_at || t.outbound_id || t.claimed ||
+        t.restricted || t.resolved || t.unsafeHistory || t.acknowledged ||
+        (i>0 && t.team) || (t.reason && (i!==0 || t.reason!==PRIVATE_REVIEW)) ||
+        (t.storedReason && t.storedReason!==t.reason)) return
+  }
+  const company=n===2 && /^do you have (?:a )?company vehicle[?]$/i.test(turns[1].body.trim())
+  if (n===2 && !company) return
+  const town=turns[0].body.trim().replace(/^i live (?:in|at) /i,'').replace(/[.!]$/,'')
+  if (!/^[a-z '-]{2,45}$/i.test(town) || /^(fuel|modern)$/i.test(town) || !zoneForLocality(town)) return
+  const {rows}=await db.query<{ad:string,job:boolean}>(`select distinct k.ad_id as ad,
+    coalesce(c.settings->'adIds' ? k.ad_id,false) as job
+    from recruitment.applicants a cross join recruitment.control c join public.inbox_ad_clicks k on k.channel='messenger'
+    where a.id=$1 and c.singleton and a.channel='messenger' and k.page_id=$2 and k.customer_id=a.contact
+      and k.clicked_at between $3::timestamptz-interval '10 minutes' and $4::timestamptz+interval '1 minute' limit 2`,
+    [first.app,page,first.created_at,turns[0].received])
+  const ads=new Set([...events.slice(0,n).map(e=>e.adId).filter(Boolean),...rows.map(r=>r.ad)])
+  if (ads.size!==1 || rows.some(r=>!r.job) || (!first.registered && !rows.length)) return
+  return {notices:events.slice(n).map(e=>e.id),draft:company
+    ? 'I can’t confirm whether a company vehicle is available. Do you have your own vehicle?'
+    : 'Thanks for your interest in rider recruitment. Do you have your own vehicle?'}
+}

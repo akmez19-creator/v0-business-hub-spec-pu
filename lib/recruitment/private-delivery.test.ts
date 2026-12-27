@@ -681,3 +681,15 @@ it('holds the split schedule if a message was removed before the worker claimed 
   expect(mocks.send).not.toHaveBeenCalled()
   await unchanged()
 })
+
+it('uses a verified duplicate shift enquiry only for the matching non-booking response',async()=>{
+  await eveningAvailability()
+  await pg.query("update whatsapp_messages set raw=$1 where id='sent'",[localSend])
+  await pg.exec(`update whatsapp_messages set raw=raw||'{"imported":false}'::jsonb||
+    jsonb_build_object('timestamp',(extract(epoch from created_at)::bigint+1)::text) where id in ('ad','inquiry');
+    update whatsapp_messages set raw=raw||'{"type":"unsupported"}'::jsonb where id='inquiry'`)
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(/can’t promise evening shifts.*own vehicle/))
+  await unchanged()
+})
