@@ -365,7 +365,8 @@ describe('Hiring ad checks in Lead Desk', () => {
     expect(rows[1].recruitment).toBeUndefined()
   })
   it('keeps orders, mixed issues, conflicting hints and product matches with customers',()=>{
-    for (const c of [{...check,productId:'active'},{...check,orderOnFileAt:iso(3)},
+    expect(fromWhatsApp({...check,product:'APPLY NOW'}).jobAdReview).toBe(true)
+    for (const c of [{...check,product:'Portable Fan'},{...check,productId:'active'},{...check,orderOnFileAt:iso(3)},
       {...check,jobAdFollowup:true},{...check,recruitment:true,recruitmentCustomerReview:true}]) {
       const r=fromWhatsApp(c)
       expect(newestConversations([r],'needs-reply-24h',now)).toEqual([r])

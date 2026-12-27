@@ -867,3 +867,135 @@ it.each(['My order is late. I have a driving licence','I would like to apply for
     const row=await reviewMessage('How much do you pay?','text',{},4)
     expect(await result(row)).toEqual(row)
   })
+
+// These are display tests only. The source ad is missing or too far back,
+// and a reply to a tracked Recruitment prompt needs a visible destination.
+async function trackedPrompt(body = 'Thanks for the details. Do you have a valid driving licence?') {
+  await wa(1,job)
+  await claim(1,job)
+  await wa(2,body,'out','text','read')
+  await pg.query("update recruitment.turns set status='sent', outbound_id='2', reply=$1, sent_at=$2 where inbound_id='1'",[body,when(2)])
+}
+async function trackedReaction(n:number, target='2') {
+  const row=await reviewMessage('','reaction',{reaction:{message_id:target,emoji:'👍'}},n)
+  await claim(n,'[Attachment]')
+  return row
+}
+it.each(['Yes','Centre','Thank you... 🖤','Yes 10 years plus','If possible','What are the shifts?'])(
+  'preserves ownership for a verified reply and leaves an unclaimed quote alone · %s',async text=>{
+    await trackedPrompt()
+    const row=await reviewMessage(text,'text',{context:{id:'2'}})
+    await claim(3,text)
+    // A clean, already owned exchange keeps the normal Recruitment path.
+    expect(await result(row)).toEqual({...row,recruitment:true})
+    await pg.query("delete from recruitment.turns where inbound_id='3'")
+    expect(await result(row)).toEqual(row)
+  })
+it('keeps a separate recorded reaction visible without interpreting it as a confirmed appointment',async()=>{
+  await trackedPrompt('Thanks, your rider interview is confirmed for Tuesday.')
+  await trackedReaction(3)
+  const row=await trackedReaction(4)
+  const snapshot=await result(row)
+  expect(snapshot).toEqual({...row,recruitmentContext:true,jobAdReview:true})
+  const thread=fromWhatsApp(snapshot)
+  expect(leadWaiting24h(thread,Date.parse(when(5)))).toBe(false)
+  expect(privateRecruitmentWaiting(thread)).toBe(false)
+  expect(thread.recruitment).toBeUndefined()
+  expect(thread.recruitmentAnswered).toBeUndefined()
+  const counts=await pg.query("select count(*)::int as n from recruitment.turns where status='sent'")
+  expect(counts.rows).toEqual([{n:1}])
+})
+it('sorts the question even after an earlier reaction and an old ad lost from history',async()=>{
+  await trackedPrompt()
+  await trackedReaction(3)
+  const row=await reviewMessage('I have a valid driving licence','text',{},4)
+  await claim(4,'I have a valid driving licence')
+  expect(await result(row)).toEqual({...row,jobAdFollowup:true})
+  await pg.query("update recruitment.turns set status='unknown' where inbound_id='4'")
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+})
+it('keeps a verified edit on the work answer in checks and a changed product question in customer replies',async()=>{
+  await trackedPrompt()
+  await reviewMessage('Full time','text',{},3)
+  await claim(3,'Full time')
+  const row=await reviewMessage('','edit',{edit:{original_message_id:'3',message:{type:'text',text:{body:'Part time work. My driving license is valid'}}}},4)
+  await claim(4,'[Attachment]')
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  await pg.exec('update whatsapp_messages set raw=jsonb_set(raw,\'{edit,message,text,body}\',\'"Where is my order?"\') where id=\'4\'')
+  expect(await result(row)).toEqual(row)
+})
+it.each([
+  "update whatsapp_messages set status='sent' where id='2'",
+  "update whatsapp_messages set raw='{\"_inbox\":{\"receipts\":{\"failed\":true}}}' where id='2'",
+  "update whatsapp_messages set raw='{\"imported\":true}' where id='2'",
+  "update whatsapp_messages set raw='{}' where id='3'",
+  "update whatsapp_messages set ad_id='product' where id='3'",
+  "update whatsapp_messages set raw=jsonb_set(raw,'{reaction,message_id}','\"99\"') where id='3'",
+  "update whatsapp_messages set created_at=created_at-interval '1 day' where id in ('1','2')",
+  "update recruitment.turns set restricted=true where inbound_id='1'",
+  "update recruitment.turns set status='failed' where inbound_id='1'",
+  "update recruitment.turns set resolved=true where inbound_id='3'",
+  "update recruitment.turns set reply='Another reply' where inbound_id='1'",
+  "update recruitment.turns set outbound_id='99' where inbound_id='1'",
+])('requires consistent channel and application evidence for the latest job question · %#',async sql=>{
+  await trackedPrompt()
+  const row=await trackedReaction(3)
+  await pg.exec(sql)
+  expect((await result(row)).jobAdReview).toBeUndefined()
+})
+it.each(['How much for a fan?','I want 2','Do not contact me','I need a refund','Where is my order?',
+  'Interested as a driver and want a wallet','The item broke','My address changed','How much?'])(
+  'a later reaction does not take a customer or ambiguous exchange out of customer replies · %s',async text=>{
+    await trackedPrompt()
+    await reviewMessage(text)
+    await claim(3,text)
+    const row=await trackedReaction(4)
+    expect(await result(row)).toEqual(row)
+  })
+it('does not route reactions to an earlier product or an unverified intervening reply',async()=>{
+  await trackedPrompt()
+  await wa(3,'Do you want this product?','out','text','read')
+  const row=await trackedReaction(4)
+  expect(await result(row)).toEqual(row)
+})
+it('checks a short new answer to the exact licence prompt but never uses it to book or claim',async()=>{
+  const lastOutboundText='Thanks for the details. Do you have a valid driving licence?'
+  await trackedPrompt(lastOutboundText)
+  const row={...await reviewMessage('Yes'),lastOutboundText}
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  const stale={...row,lastOutboundText:'Your order is ready.'}
+  expect(await result(stale)).toEqual(stale)
+  await pg.exec("update whatsapp_messages set created_at=created_at-interval '1 millisecond' where id='3'")
+  expect(await result(row)).toEqual(row)
+})
+it('keeps a thanks after several reactions in checks instead of closing the interview',async()=>{
+  await trackedPrompt('You’re invited to a rider interview.')
+  await trackedReaction(3)
+  await trackedReaction(4)
+  const row=await reviewMessage('Thank you... 🖤','text',{},5)
+  await claim(5,'Thank you... 🖤')
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+})
+it('does not move a generic yes following a product enquiry or a staff message',async()=>{
+  await trackedPrompt('Do you want to purchase this?')
+  const row=await reviewMessage('Yes')
+  expect(await result(row)).toEqual(row)
+  await pg.exec("update whatsapp_messages set body='Do you have your own vehicle?' where id='2'")
+  expect(await result(row)).toEqual(row)
+})
+it.each([
+  ['I’m sorry you had to ask twice. Working hours and the number of days per week haven’t been confirmed yet. Which days and hours would work for you?', 'From 17h to 21h monday to friday?', 'Rs 75 per colis delivered?\nOr Rs 75 for all colis received to deliver per day'],
+  ['Thanks. I’ve noted your own transport and Nouvelle France. Do you have a valid driving licence, and are you looking for full-time or part-time work?', 'Yes driving licence ok', 'Provide me the details and price, i’ll confirm whether full time or part time'],
+])('sorts an exact pay exchange for checking, preserving the uncertain send · %#', async(prompt,first,second)=>{
+  await trackedPrompt(prompt)
+  await reviewMessage(first)
+  await claim(3,first)
+  const row=await reviewMessage(second,'text',{context:{id:'2'}},4)
+  await claim(4,second)
+  await pg.exec("update recruitment.turns set status='unknown' where inbound_id='4'")
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  const current=await pg.query("select status from recruitment.turns where inbound_id='4'")
+  expect(current.rows).toEqual([{status:'unknown'}])
+  await pg.exec("update whatsapp_messages set body='How can we help?' where id='2'")
+  expect(await result(row)).toEqual(row)
+})
