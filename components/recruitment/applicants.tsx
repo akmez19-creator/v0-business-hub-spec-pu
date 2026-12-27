@@ -29,7 +29,7 @@ export type ReplyFilter = keyof typeof replies
 const replyHints: Record<ReplyFilter, string> = {
   all: 'Needs attention includes outstanding questions and uncertain sends. No reply needed covers short closing messages after an answer.',
   review: 'Check the latest message and any delivery warning before replying. These applications also appear in Follow-up.',
-  queued: 'Includes replies waiting to go out and replies being sent.',
+  queued: 'Includes chats queued for AI review, replies waiting to go out and replies being sent.',
   answered: 'A reply was recorded. Delivery or read confirmation may still be pending.',
   finished: 'The applicant acknowledged an earlier answer without asking another question. Their application stage stays the same.',
   other: 'Includes manual entries and applications without a current reply status.',
@@ -255,6 +255,7 @@ export function ApplicantDetail({ desk, person: a, save, back }: Props & { perso
           {a.owner && <p className={s.hint}>{a.mine ? 'You are handling this application.' : 'Handled by ' + a.owner + '.'} Automatic replies are on hold.</p>}
           {a.details && <p className="whitespace-pre-wrap">{a.details}</p>}
           {a.intake && <Answers facts={a.intake} />}
+          {!!a.workRegions?.length && <div><small>Preferred work regions</small><strong>{a.workRegions.join(' · ')}</strong></div>}
           {editable && <ApplicationForm key={a.name + a.details} person={a} save={save} />}
         </div>
         {a.channel !== 'manual' && <div className={s.card + ' ' + s.stack}>

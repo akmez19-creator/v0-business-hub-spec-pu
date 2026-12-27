@@ -43,6 +43,48 @@ describe('Continue with AI', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
+  it.each(['admin', 'storekeeper'] as const)('summarises automatic review in both lists without submitting or counting unrelated queued messages for %s', role => {
+    const source: Desk = {
+      ...desk, role, capacity: {queued: 9, used: 21, limit: 240},
+      applicants: [...desk.applicants, { ...person, id: '4', aiReview: 'unclear' }],
+      background: { enabled: true, lastScan: '2026-12-22T20:10:07Z', queued: 1, checked: 1 },
+    }
+    const save = vi.fn(async () => true)
+    const overview = renderToStaticMarkup(<RecruitmentOverview desk={source} save={save} filter="queued" onFilter={() => {}} />)
+    const followUp = renderToStaticMarkup(<Applicants desk={source} save={save} open={() => {}} followUp />)
+    for (const html of [overview, followUp]) {
+      const copy = text(html)
+      expect(copy).toContain('Automatic review · On')
+      expect(copy).toContain('Every minute, AI checks eligible chats after two minutes without a new message.')
+      expect(copy).toContain('Eligible 1 Queued for review 1 Blocked 2')
+      expect(copy).toMatch(/Last scan 23 Dec,? 00:10:07 · Mauritius/)
+      expect(copy).toContain('AI found no safe reply to the latest message in 1 blocked chat.')
+      expect(copy).toContain('Why chats are blocked')
+      expect(copy).toContain('Refresh to update counts')
+      expect(html).toContain('aria-label="Continue now with AI for 1 eligible chat across all filters"')
+      expect(html).toContain('aria-live="polite"')
+    }
+    const detail = renderToStaticMarkup(<ApplicantDetail desk={source} person={person} save={save} back={() => {}} />)
+    expect(detail).not.toMatch(/Last scan|Automatic review ·|Queued for review/)
+    expect(detail).toContain('Continue with AI for Sample applicant')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('keeps a paused review and an unavailable scan explicit, with no automatic action', () => {
+    const source: Desk = {
+      ...desk, settings: { ...desk.settings, mode: 'paused' },
+      background: { enabled: false, lastScan: '', queued: 0, checked: 0 },
+    }
+    const save = vi.fn(async () => true)
+    const html = renderToStaticMarkup(<Applicants desk={source} save={save} open={() => {}} followUp />)
+    expect(text(html)).toContain('Automatic review · Off')
+    expect(text(html)).toContain('Last scan unavailable')
+    expect(text(html)).toContain('Eligible 0 Queued for review 0 Blocked 2')
+    expect(html).toMatch(/<button[^>]*disabled[^>]*aria-label="Continue now/)
+    expect(html).not.toMatch(/Every minute|Invalid Date|no safe reply/)
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('keeps blocked cases and legacy replies visible without inferring eligibility', () => {
     const blocked = ['delivery', 'channel', 'paused', 'closed', 'protected', 'unclear', undefined] as const
     const applicants = blocked.map((aiReview, i) => ({ ...person, id: String(i), aiReview }))

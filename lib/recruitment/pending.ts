@@ -7,6 +7,9 @@ export const PERSONAL_BASE = 5
 // Only explicitly deferred, unattempted turns can return to the worker.
 export const WAITING = 'Recruitment reply queued. Waiting for sending capacity.'
 export const RECHECK = 'Queued for a fresh Recruitment AI check.'
+export const RECHECK_QUOTE = 'Queued for a verified Recruitment question check.'
+export const attachmentHold = 'Check the original message and any attachments.'
+export const reviewing = (reason?:string|null) => reason===RECHECK || reason===RECHECK_QUOTE
 export const CHECKED = 'AI checked this message and could not verify a safe reply.'
 export const maxWait = 23 * 60 * 60_000 + 50 * 60_000
 
@@ -31,7 +34,8 @@ export async function pendingReplies(db:Client) {
     join recruitment.turns t on t.applicant_id=a.id
     cross join recruitment.control c
     where c.singleton and c.settings->>'mode'='automatic' and a.owner_id is null
-    and (t.reason=$1 or (t.reason=$5 and t.reply is null and a.stage='new' and a.slot_id is null
+    and (t.reason=$1 or (t.reason in ($5,$6) and t.reply is null and a.stage='new' and a.slot_id is null
+      and (select count(*) from recruitment.turns p where p.applicant_id=a.id and p.claimed>now()-interval '1 hour')<$3
       and c.settings->>'intake'='open' and c.settings->>'collect'='true'))
     and t.status is null and t.claimed is null and t.sent_at is null and t.outbound_id is null
     and not t.restricted and not t.resolved and t.received>c.mode_since
@@ -39,7 +43,7 @@ export async function pendingReplies(db:Client) {
     and not exists(select from recruitment.turns n where n.applicant_id=a.id and n.inbound_id<>t.inbound_id and n.received>=t.received)
     and (select count(*) from recruitment.turns where claimed>now()-interval '1 hour')<$2
     order by limited, t.received, t.inbound_id
-    limit $4`,[WAITING,HOURLY_REPLY_LIMIT,PERSONAL_BASE,queueBatch+Math.floor(HOURLY_REPLY_LIMIT/PERSONAL_BASE),RECHECK])
+    limit $4`,[WAITING,HOURLY_REPLY_LIMIT,PERSONAL_BASE,queueBatch+Math.floor(HOURLY_REPLY_LIMIT/PERSONAL_BASE),RECHECK,RECHECK_QUOTE])
   return pendingBatch(rows.rows, Math.floor(Date.now()/60000))
 }
 

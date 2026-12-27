@@ -4,7 +4,9 @@ import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, tra
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { isDirectRiderPayQuestion } from './role-questions'
-import { CHECKED, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, WAITING, maxWait, waitForCapacity } from './pending'
+import { CHECKED, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing, waitForCapacity } from './pending'
+import { backgroundCheck, backgroundReply, type BackgroundVerdict } from './background-reader'
+import { withWorkRegionPrompt } from './work-regions'
 import { reviewStatus } from './review-status'
 import { possiblePurchase } from './customer-request'
 import { resumeQuestion } from './resume-question'
@@ -21,7 +23,12 @@ import type { Control, Turn } from './store'
 import { canReview, reviewedReply, secondReview, type SecondReview, type SecondReviewInput } from './second-review'
 
 type Manual = { user:string, revision:number, text:string }
-type Automatic = { inbound:string, interpretation?:{source:string,reading:Reading|null}, review?:{source:string,result:SecondReview} }
+type Automatic = {
+  inbound:string
+  interpretation?:{source:string,reading:Reading|null}
+  review?:{source:string,result:SecondReview}
+  background?:{source:string,result:BackgroundVerdict}
+}
 type Claim = { actor:Actor|null, applicant:RecordRow, inbound:string, text:string }
 
 // The template alone says nothing about the job. Require a first, plain
@@ -130,6 +137,12 @@ function unresolved(p:ReturnType<typeof plan>) {
   return p.open && !p.draft && !p.automatic
 }
 
+// The verdict also binds the exact turns and settings. Keep channel identity
+// and the activation boundary local to this invocation.
+function backgroundSource(a:RecordRow,c:Control) {
+  return JSON.stringify([a.id,a.business,a.channel,a.contact,c.mode_since])
+}
+
 // Generate outside the database transaction. Re-read the application, the
 // original channel, admin switches and booking availability under lock later.
 async function readingWork(db:Client,id:string,inbound:string) {
@@ -138,7 +151,7 @@ async function readingWork(db:Client,id:string,inbound:string) {
   const a=await byId(db,id)
   if (a.stage!=='new'||a.owner_id||!a.contact||a.channel==='manual') return null
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
-  const resuming=t?.reason===RECHECK
+  const resuming=reviewing(t?.reason)
   if (resuming) {
     if (reviewStatus(a,turns,c,true)!=='eligible') return null
     t.reason=null
@@ -160,9 +173,11 @@ async function readingWork(db:Client,id:string,inbound:string) {
   if (unresolved(proposed) && reviewStatus(a,turns,c)==='eligible' && resumeQuestion(turns,c.settings,diary)) return null
   const candidate=unresolved(proposed) ? reviewCandidate(a,turns,c) : null
   const check=candidate && await sameExchange(db,a,turns,true) ? {...candidate,a,turns,settings:c.settings,diary} : null
-  if (previous?.team) return check ? {messages:null,check} : null
   if (!check && !await sameExchange(db,a,turns)) return null
-  return {messages:dialogueMessages(turns),check}
+  const background=resuming && unresolved(proposed)
+    ? {turns,settings:c.settings,diary,source:backgroundSource(a,c)} : null
+  if (previous?.team && !check && !background) return null
+  return {messages:previous?.team ? null : dialogueMessages(turns),check,background}
 }
 
 export async function contextForReading(db:Client,id:string,inbound:string) {
@@ -178,7 +193,7 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const a=await byId(db,id)
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   const automatic='inbound' in request
-  const resuming=automatic && t?.reason===RECHECK
+  const resuming=automatic && reviewing(t?.reason)
   if (resuming) {
     if (reviewStatus(a,turns,c,true)!=='eligible') return null
     t.reason=null
@@ -204,12 +219,18 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const {pending,previous}=conversation(turns)
   if (automatic && pending.some(x=>possiblePurchase(x.body))) return null
   const pair=automatic && yesAfterOk(pending,previous,c.mode_since)
-  const booking=automatic && p.open && !t.reason && !a.slot_id && a.stage==='new' &&
+  const booking=automatic && p.open && !t.reason && !t.verifiedIntakeQuote && !a.slot_id && a.stage==='new' &&
     c.settings.intake==='open' && c.settings.collect && previous?.reply && !previous.team &&
     pending.length<=3 && (pair || pending.every(x=>acceptedWindow(x.body,previous.reply,diary,c.settings.location))) &&
     !previous.resolved && !turns.some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))
       ? acceptedWindow(t.body,previous.reply,diary,c.settings.location) : null
   let reviewed:string|null=null
+  if (automatic && request.background) {
+    if (!resuming || booking || greeting || interpretation || request.review || !unresolved(p) ||
+        request.background.source!==backgroundSource(a,c)) return null
+    reviewed=backgroundReply(turns,c.settings,diary,request.background.result)
+    if (!reviewed) return null
+  }
   if (automatic && request.review) {
     if (queued || booking || greeting || !unresolved(p) || !unresolved(plan(a,turns,c.settings,diary))) return null
     const check=reviewCandidate(a,turns,c)
@@ -223,7 +244,7 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   if (!p.open || !t || !a.contact || a.channel==='manual' || (a.owner_id && a.owner_id!==actor?.id)) {
     return conflict('Check the latest message and who is handling this application.')
   }
-  const text=automatic?(booking?.reply??reviewed??p.draft):request.text
+  const text=automatic?(booking ? withWorkRegionPrompt(booking.reply) : reviewed??p.draft):request.text
   if (resuming && text && turns.some(x=>x.status==='sent' && x.reply===text)) return null
   if (!text || text.length>1500) throw new RecruitmentError('Check the reply length.')
   // A reply from the native app or a new sales question supersedes a draft.
@@ -258,9 +279,9 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
   const next=await proposal(db,id,request,false)
   if (!next) {
     if ('inbound' in request) await db.query(`update recruitment.turns set reply=null,
-      reason=case when reason=$4 then $5 else 'Review this conversation before replying.' end
-      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4) and status is null and claimed is null and not resolved`,
-      [id,request.inbound,WAITING,RECHECK,CHECKED])
+      reason=case when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
+      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6) and status is null and claimed is null and not resolved`,
+      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE])
     return null
   }
   const {actor,applicant:a,inbound,text,booking,personalLimit}=next
@@ -319,11 +340,13 @@ export async function deliver(id:string,request:Manual|Automatic) {
   if ('inbound' in request) {
     const {inbound}=request
     const work=await transaction(db=>readingWork(db,id,inbound),true)
-    const messages=work?.messages
+    const background=work?.background
+    const verdict=background && await backgroundCheck(background.turns,background.settings,background.diary)
+    const messages=!verdict && work?.messages
     const interpretation=messages ? {source:JSON.stringify(messages),reading:await understandRecruitment(messages)} : undefined
-    request={inbound,interpretation}
+    request=verdict ? {inbound,background:{source:background.source,result:verdict}} : {inbound,interpretation}
     const check=work?.check
-    if (check && (!interpretation?.reading || unresolved(plan(check.a,check.turns,check.settings,check.diary,interpretation.reading)))) {
+    if (!verdict && check && (!interpretation?.reading || unresolved(plan(check.a,check.turns,check.settings,check.diary,interpretation.reading)))) {
       const result=await secondReview(check.input)
       if (result) request.review={source:check.source,result}
     }

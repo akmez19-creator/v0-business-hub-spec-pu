@@ -2,7 +2,9 @@ import type { Client } from 'pg'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import type { Turn } from './store'
 import { verifiedAdTextSql } from './ad-text'
-import { WAITING } from './pending'
+import { WAITING, RECHECK_QUOTE, attachmentHold, maxWait } from './pending'
+import { intakeQuestions } from './questions'
+import { isFormQuestion } from './intake'
 import { isRecruitmentThanks, endsRecruitmentExchange } from './closing'
 import { listFacts, reviewAfterReply } from './follow-up-replies'
 import { isStaffForm, staffFormFacts } from './staff-form'
@@ -14,6 +16,7 @@ export type ReplyEvidence = 'answered' | 'finished' | 'failed'
 
 type Event = {
   registered:boolean
+  nativeText:boolean, quoteSender:string|null
   reviewable:boolean
   available:boolean, opening:'ad'|'continuation'|null
   app:string, channel:string, quote:string|null, intact:boolean, intakeText:boolean
@@ -26,7 +29,6 @@ const termsReview='Confirm the working terms with the applicant in the original 
 const areaAnswer='You can apply here in this chat. Thanks for letting us know you’re available now. Our recruitment team has to confirm any start date. Which town do you live in, Vacoas or Quatre Bornes?'
 const hoursAnswer='Thanks for explaining your schedule. I’ve noted your availability for our recruitment team to review. They’ll need to confirm which hours can work around it.'
 const fuelAnswer='Thanks for asking about fuel. Our recruitment team needs to confirm this with you.'
-const attachmentHold='Check the original message and any attachments.'
 const adGreeting='Hello! Can I get more info on this?'
 const continuations=['Hello','What are your shifts?','I have my own vehicle ,can I have an appointment, thanks.']
 
@@ -200,17 +202,82 @@ function latestEvidence(turns: Turn[], events: Event[]): ReplyEvidence | undefin
   return 'finished'
 }
 
+// A question suffix alone isn't proof of an intake exchange. Restrict delayed
+// quotes to the complete usual intake prompts and known legacy questions.
+const prefixes={
+  en:['Thanks for getting in touch about rider recruitment.','Thanks for the details.',
+    'You can apply right here in this chat.','Thanks for sending your rider application details.'],
+  fr:['Merci de nous avoir contactés pour le recrutement de livreurs.','Merci pour ces précisions.',
+    'Vous pouvez postuler directement ici.'],
+  mfe:['Mersi pou ou lintere dan travay livreur.','Mersi pou sa bann detay-la.','Ou kapav aplik direk isi dan chat.'],
+}
+const prompts=new Set<string>()
+for (const lang of ['en','fr','mfe'] as const) {
+  const questions=intakeQuestions({vehicle:null,home:null,licence:null,availability:null},lang)
+  for (const prefix of prefixes[lang]) {
+    for (const [i,first] of questions.entries()) {
+      prompts.add(prefix+' '+first)
+      for (let j=i+1;j<questions.length;j++) {
+        if (i===0 && j===2) continue // never pair the two yes/no prompts
+        prompts.add(prefix+' '+first+' '+questions[j])
+      }
+    }
+  }
+}
+function knownPrompt(body:string) {
+  return prompts.has(body) ||
+    (!body.startsWith('Thanks for sending your rider application details. ') && isFormQuestion(body))
+}
+
+// Keep the original attachment hold intact. Only the review worker can act
+// on the proof, which it has to rebuild from the native thread at reservation.
+function intakeQuoteCandidate(turns:Turn[],events:Event[],tail:number) {
+  const [last,prior]=turns, current=events[tail], previous=events[tail-1]
+  if (current.channel!=='whatsapp' || !current.available || !current.quote || !current.nativeText ||
+      current.direction!=='in' || !previous || previous.app!==current.app || previous.direction!=='out' ||
+      !previous.delivered || previous.id!==current.quote || !previous.body ||
+      !prior || last.inbound_id!==current.id || last.reply || last.status || last.team ||
+      (last.reason && last.reason!==attachmentHold && last.reason!==RECHECK_QUOTE) ||
+      Date.now()<+last.received || Date.now()-+last.received>=maxWait ||
+      +last.received-+previous.created_at>=86400_000 || previous.created_at<=prior.received ||
+      turns.some(t=>t.restricted || t.resolved || t.unsafeHistory || (t!==last && t.reason) ||
+        (t.status ? t.status!=='sent' || !t.reply || !t.sent_at || !t.outbound_id || t.sent_at<=t.received || t.sent_at>=last.received
+          : t.sent_at || t.reply || t.claimed || t.outbound_id) || ('channel' in t && t.channel!=='whatsapp'))) return false
+  if (prior.team) return prior.team.id===previous.id && prior.team.form && prior.team.delivered &&
+    isStaffForm(previous.body) && !!(staffFormFacts(last.body) || listFacts(last.body,true))
+  return prior.status==='sent' && prior.outbound_id===previous.id && prior.reply===previous.body && knownPrompt(previous.body)
+}
+
+// Fetch the business sender only for actual native reply-to candidates, in
+// one batch. A quoted ID by itself cannot establish the identity of a sender.
+async function verifiedQuoteSenders(db:Pick<Client,'query'>,histories:Map<string,Turn[]>,events:Event[]) {
+  const apps=events.filter((e,i)=>e.quote && e.nativeText && e.channel==='whatsapp' && e.available &&
+    events[i+1]?.app!==e.app && histories.get(e.app)?.[0]?.inbound_id===e.id &&
+    (knownPrompt(events[i-1]?.body??'') || isStaffForm(events[i-1]?.body??''))).map(e=>e.app)
+  if (!apps.length) return new Map<string,string>()
+  const b=AUTOPILOT_BUSINESSES
+  const result=await db.query<{app:string,sender:string}>(`select a.id as app,
+      regexp_replace(c.display_phone,'[^0-9]','','g') as sender from recruitment.applicants a
+    join public.whatsapp_conversations c on c.wa_id=a.contact and
+      c.phone_number_id=case a.business when 'MBM' then $2 else $3 end
+    where a.id=any($1::uuid[]) and a.channel='whatsapp'
+      and regexp_replace(c.display_phone,'[^0-9]','','g') ~ '^[0-9]{5,15}$'`,
+    [apps,b.made_by_moris.phoneNumberId,b.destockage.phoneNumberId])
+  return new Map(result.rows.map(row=>[row.app,row.sender]))
+}
+
 // Check the full context we would reuse for a delayed reply. Every stored
 // message must still be on this same private thread in this exact order.
 // Unseen staff activity, a new ad, edited messages and ties fail closed.
-function traceReview(turns:Turn[],events:Event[],tail:number):Turn['reviewProof'] {
+function traceReview(turns:Turn[],events:Event[],tail:number,quoteSender?:string):Turn['reviewProof'] {
   const latest=events[tail]
   if (!latest.available || turns[0]?.status || latest.direction!=='in') return
   let i=tail
   let registered=false
   const take=()=>{
     const event=events[i--]
-    if (!event || event.app!==latest.app || !event.intact ||
+    if (!event || event.app!==latest.app || !event.intact || (quoteSender && (!event.nativeText ||
+        (event.quote && event.quoteSender!==quoteSender))) ||
         (events[i]?.app===latest.app && events[i].created_at>=event.created_at)) return
     return event
   }
@@ -231,7 +298,7 @@ function traceReview(turns:Turn[],events:Event[],tail:number):Turn['reviewProof'
     if (e.registered && t===turns.at(-1)) registered=true
     else if (!e.original && !(e.quote && events[i]?.id===e.quote && events[i].direction==='out' &&
         events[i].app===latest.app && events[i].delivered && events[i].intact &&
-        (t.status==='sent' || t.verifiedLicenceQuote))) return
+        (t.status==='sent' || t.verifiedLicenceQuote || (t===turns[0] && quoteSender)))) return
   }
   if (events[i]?.app===latest.app && events[i].direction==='in' && +latest.created_at-+events[i].created_at<7*86400_000) return
   return registered?'registered':'direct'
@@ -239,6 +306,11 @@ function traceReview(turns:Turn[],events:Event[],tail:number):Turn['reviewProof'
 
 export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<string,Turn[]>, evidence?:Map<string,ReplyEvidence>) {
   if (!histories.size) return
+  for (const [latest] of histories.values()) {
+    if (!latest) continue
+    delete latest.reviewProof
+    delete latest.verifiedIntakeQuote
+  }
   const b=AUTOPILOT_BUSINESSES
   const checkLicence=[...histories.values()].some(([last,prior])=>last?.body===licenceAnswer && prior?.reply===licencePrompt)
   const events=await db.query<Event & {recovered:boolean}>(`
@@ -289,7 +361,32 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and exists(select from recruitment.control c where c.singleton and c.settings->'adIds' ? m.ad_id) as registered,
         not (m.raw ?| array['edit','reaction','interactive','button','revoke']) and to_jsonb(m)->>'media_id' is null
           and coalesce(m.raw#>>'{_inbox,provisionalTimestamp}','false')='false'
-          and coalesce(m.raw#>>'{_inbox,receiptOnly}','false')='false' as reviewable
+          and coalesce(m.raw#>>'{_inbox,receiptOnly}','false')='false' as reviewable,
+        to_jsonb(m)->>'media_id' is null and to_jsonb(m)->>'error' is null
+          and not (m.raw ?| array['edit','reaction','interactive','button','revoke','audio','image','video','document','contacts','location','sticker'])
+          and coalesce(m.raw#>>'{_inbox,receiptOnly}','false')='false'
+          and case when m.direction='out' then
+            m.type='text' and m.status in ('sent','delivered','read') and m.ad_id is null
+            and m.raw#>'{_inbox,receipts,failed}' is null and not (m.raw ?| array['context','referral','errors','unsupported'])
+            and coalesce(m.raw#>>'{_inbox,contentSource}','')<>'import'
+          else
+            m.status is null and m.created_at=date_trunc('second',m.created_at)
+            and m.raw->>'timestamp'=extract(epoch from m.created_at)::bigint::text
+            and (m.raw->'_inbox')-array['contentSource','receiptOnly','provisionalTimestamp']='{}'::jsonb
+            and m.raw->'text'=jsonb_build_object('body',m.body)
+            and (not (m.raw ? 'from_user_id') or jsonb_typeof(m.raw->'from_user_id')='string')
+            and (m.raw-array['_inbox','id','from','from_user_id','timestamp','type','text','context','referral','errors','unsupported'])='{}'::jsonb
+            and ((m.type='text' and not (m.raw ?| array['errors','unsupported']))
+              or (m.type='unsupported' and m.raw->'unsupported'='{"type":"unknown","raw_type":"unknown"}'::jsonb
+                and m.raw#>'{errors,0,code}'='131060'::jsonb and m.raw#>'{errors,1}' is null))
+            and case when m.ad_id is null then
+              to_jsonb(m)->>'ad_headline' is null and to_jsonb(m)->>'ad_source_type' is null and
+              to_jsonb(m)->>'ad_source_url' is null and to_jsonb(m)->>'ctwa_clid' is null
+            else
+              (to_jsonb(m)->>'ad_source_type' is null or to_jsonb(m)->>'ad_source_type'=m.raw#>>'{referral,source_type}')
+              and (to_jsonb(m)->>'ad_headline' is null or to_jsonb(m)->>'ad_headline'=m.raw#>>'{referral,headline}')
+            end
+          end as "nativeText",m.raw#>>'{context,from}' as "quoteSender"
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -312,13 +409,14 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
             c.settings->'adIds' ? coalesce(raw#>>'{referral,ad_id}',raw#>>'{message,referral,ad_id}')),
         (raw#>>'{recipient,id}' is null or raw#>>'{recipient,id}'=page_id)
           and coalesce(to_jsonb(m)->'attachments','null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb)
-          and not ((raw->'message') ?| array['is_edited','edit','is_deleted','is_echo'])
+          and not ((raw->'message') ?| array['is_edited','edit','is_deleted','is_echo']),false,null
         from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)
     ) e where a.id=any($1::uuid[]) order by a.id,e.created_at,e.id`,
     [[...histories.keys()],b.made_by_moris.phoneNumberId,b.destockage.phoneNumberId,b.made_by_moris.pageId,b.destockage.pageId,
       [adGreeting,...continuations],adGreeting])
+  const senders=await verifiedQuoteSenders(db,histories,events.rows)
   let inbound:Turn|undefined, app='',lastTime=0
   const verified=new Set<Turn>()
   for (const [i,m] of events.rows.entries()) {
@@ -356,8 +454,13 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         if (inbound.reason===attachmentHold) inbound.reason=null
       }
       afterTerms(turns,events.rows,i)
-      const proof=traceReview(turns,events.rows,i)
-      if (proof) turns[0].reviewProof=proof
+      const quoted=senders.has(app) && intakeQuoteCandidate(turns,events.rows,i) ? senders.get(app) : undefined
+      const proof=traceReview(turns,events.rows,i,quoted)
+      if (proof==='failed') turns[0].reviewProof=proof
+      else if (proof && (quoted || turns[0].reason!==RECHECK_QUOTE)) {
+        turns[0].reviewProof=proof
+        if (quoted) turns[0].verifiedIntakeQuote=true
+      }
     }
     lastTime=when
   }

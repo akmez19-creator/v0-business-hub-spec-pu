@@ -315,3 +315,117 @@ it.each(['How much for two?', 'Could I get 2?', 'I would like two', 'I want 2'])
   expect(await queue()).toEqual({queued:0,skipped:1})
   expect(await claim()).toBeNull()
 })
+
+// Exercise the real scheduled scan against the same disposable channel history.
+// Change the deployment flag only for the call, never for any sending workflow.
+async function sweep(active:string[]=[],environment='production') {
+  const {backgroundQueue}=await import('./store')
+  vi.stubEnv('VERCEL_ENV',environment)
+  try { return await backgroundQueue(db,active) }
+  finally { vi.unstubAllEnvs() }
+}
+
+it('background review skips previews, active conversations and messages less than two minutes old',async()=>{
+  await setup(body,opening,person,45)
+  await setup(body,opening,other,600)
+  expect(await sweep([],'preview')).toEqual([])
+  expect(await sweep([],'development')).toEqual([])
+  expect(await sweep([other.id])).toEqual([])
+  expect((await control(db)).revision).toBe(0)
+  expect(await sweep()).toEqual([{id:other.id,inbound:'messenger-current'}])
+  expect(await current()).toMatchObject({reason:null,claimed:null})
+  expect(await sweep()).toEqual([])
+})
+it('waits for a split answer to settle and only queues the newest verified turn',async()=>{
+  await setup(body,opening,person,220)
+  await message(person,'new','I have a valid driving licence',30)
+  expect(await sweep()).toEqual([])
+  await pg.exec("update recruitment.turns set received=received-interval '3 minutes' where inbound_id='whatsapp-new';"+
+    "update whatsapp_messages set created_at=created_at-interval '3 minutes' where id='whatsapp-new'")
+  expect(await sweep()).toEqual([{id:person.id,inbound:'whatsapp-new'}])
+  expect(await current()).toMatchObject({reason:null,claimed:null})
+})
+it('a worker check and a manual selection queue once and leave an abstention visible without retry',async()=>{
+  await setup('Not sure yet')
+  expect(await sweep()).toEqual([target])
+  expect(await current()).toMatchObject({reason:RECHECK,claimed:null,reply:null,status:null})
+  expect((await desk()).background).toMatchObject({enabled:true,queued:1,checked:0})
+  await expect(queue()).rejects.toMatchObject({status:409})
+  expect(await queue([person.id],(await control(db)).revision)).toEqual({queued:0,skipped:1})
+  expect(await sweep()).toEqual([])
+  expect(await claim()).toBeNull()
+  expect(await current()).toMatchObject({reason:CHECKED,claimed:null,status:null})
+  expect((await desk()).background).toMatchObject({queued:0,checked:1})
+  expect(await sweep()).toEqual([])
+  expect(await pendingReplies(db)).toEqual([])
+})
+it('background review leaves an existing manual check alone and skips unseen channel activity',async()=>{
+  await setup()
+  await setup(body,opening,other)
+  expect(await queue()).toEqual({queued:1,skipped:0})
+  await native(other,'external','An agent already replied.',ago(60),true)
+  expect(await sweep()).toEqual([])
+  expect((await control(db)).revision).toBe(1)
+  expect(await pendingReplies(db)).toEqual([target])
+})
+it.each([...changes,
+  ['restricted','update recruitment.turns set restricted=true'],
+  ['collection off',"update recruitment.control set settings=settings||'{\"collect\":false}'"],
+  ['do not revive',"update recruitment.turns set received=received-interval '24 hours';update whatsapp_messages set created_at=created_at-interval '24 hours'"],
+] as const)('background review honours the block · %s',async(_label,sql)=>{
+  await setup()
+  await pg.exec(sql)
+  expect(await sweep()).toEqual([])
+  expect((await control(db)).revision).toBe(0)
+})
+it('background review honours personal and rolling hourly capacity before writing',async()=>{
+  await setup()
+  for (let i=1;i<PERSONAL_BASE;i++) await message(person,'prior-'+i,'Rider enquiry',1600+i*30,opening)
+  expect(await sweep()).toEqual([])
+  await pg.exec("update recruitment.turns set claimed=now()-interval '65 minutes' where inbound_id like 'whatsapp-prior-%'")
+  await applicant(other)
+  await pg.query("insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,claimed,status) "+
+    "select 'messenger','busy-'||n,$1,now()-interval '15 minutes','Sample',now(),'unknown' from generate_series(1,$2::int) n",
+    [other.id,HOURLY_REPLY_LIMIT-1])
+  expect(await sweep()).toEqual([])
+  await pg.exec("update recruitment.turns set claimed=now()-interval '65 minutes' where inbound_id='busy-1'")
+  expect(await sweep()).toEqual([target])
+})
+
+// The first 120 rows in this fixture can look eligible to SQL, but the actual
+// sales and cancellation guards reject them. The worker must reach the rest.
+async function backlog(size:number,blocked:number) {
+  await pg.query("with apps as (insert into recruitment.applicants(channel,business,contact,name) "+
+    "select 'whatsapp','MBM','230500'||lpad(n::text,5,'0'),'Sample' from generate_series(1,$1::int) n returning id,contact), "+
+    "turns as (insert into recruitment.turns(channel,applicant_id,inbound_id,body,received) "+
+    "select 'whatsapp',id,'bulk-'||contact,case when right(contact,5)::int<=$2 then 'Please cancel my order' "+
+    "else 'Interested in the rider job' end,date_trunc('milliseconds',now()-interval '40 minutes'+right(contact,5)::int*interval '1 second') "+
+    "from apps returning applicant_id,inbound_id,body,received) "+
+    "insert into whatsapp_messages(phone_number_id,wa_id,id,direction,body,created_at,raw,type) "+
+    "select $3,a.contact,t.inbound_id,'in',t.body,t.received,jsonb_build_object('type','text','id',t.inbound_id,"+
+    "'from',a.contact,'text',jsonb_build_object('body',t.body),'_inbox',jsonb_build_object('contentSource','webhook')),'text' "+
+    "from turns t join apps a on a.id=t.applicant_id",[size,blocked,owner.phoneNumberId])
+}
+it('rotates beyond an entire page of blocked chats and never queues those chats',async()=>{
+  await backlog(132,120)
+  // At a multiple of eleven minutes, the starting offset is zero (11 * 120 = 10 * 132).
+  const start=Math.floor(Date.now()/660000)*660000
+  const clock=vi.spyOn(Date,'now').mockReturnValue(start)
+  try {
+    expect(await sweep()).toEqual([])
+    clock.mockReturnValue(start+60000)
+    const next=await sweep()
+    expect(next).toHaveLength(12)
+    expect(next.every(x=>Number(x.inbound.slice(-5))>120)).toBe(true)
+    expect(await sweep()).toEqual([])
+    expect((await control(db)).revision).toBe(1)
+    expect((await pg.query("select count(*)::int n from recruitment.turns where claimed is not null or status is not null")).rows).toEqual([{n:0}])
+  } finally { clock.mockRestore() }
+})
+it('drains eligible backlog twelve at a time without a duplicate check',async()=>{
+  await backlog(25,0)
+  const batches=[await sweep(),await sweep(),await sweep(),await sweep()]
+  expect(batches.map(rows=>rows.length)).toEqual([12,12,1,0])
+  expect(new Set(batches.flat().map(row=>row.id)).size).toBe(25)
+  expect((await desk()).background).toMatchObject({queued:25,checked:0})
+})
