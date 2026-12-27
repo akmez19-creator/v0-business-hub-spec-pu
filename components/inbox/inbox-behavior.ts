@@ -39,7 +39,9 @@ export function jobCommentWaiting(row: Outcome): boolean {
 
 /** Manual Lead Desk visibility is broader than the shared sales AI queue. */
 export function leadWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'> & Outcome): boolean {
-  return isClientThread(row) ? isWaitingOnUs(row) : isLeadVisible(row) && !row.mark
+  if (isClientThread(row)) return isWaitingOnUs(row)
+  // A closing acknowledgment keeps the conversation in All and search.
+  return isLeadVisible(row) && !row.mark && !(row.recruitment && row.closingAck)
 }
 
 export function leadWaiting24h(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone' | 'updatedAt'> & Outcome, now = Date.now()): boolean {

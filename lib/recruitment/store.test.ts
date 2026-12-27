@@ -1150,3 +1150,38 @@ it('continues a typed application privately, checks the licence and books only a
   expect((await reserve(db,id,{inbound:'yes'}))?.text).toContain('interview is confirmed')
   expect((await desk()).slots[0].booked).toBe(1)
 })
+
+const oldReceipt='Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
+async function overviewReceipt(){
+  const [opening]=await openingFromWhatsApp(infoText,'ad')
+  const claim=await reserve(db,opening.id,{user:admin.id,revision:(await control(db)).revision,text:oldReceipt})
+  await settle(db,claim!,'reply')
+  await pg.query("insert into whatsapp_messages values($1,$2,'reply','out',$3,now()-interval '10 seconds','{}',null,null,'text','delivered')",[number,person,oldReceipt])
+  await pg.exec("update recruitment.turns set sent_at=now()-interval '10 seconds'")
+}
+
+it('separates the verified receipt from follow-up without deleting the original note or masking a failed send',async()=>{
+  await overviewReceipt()
+  expect((await desk()).applicants[0]).toMatchObject({replyState:'answered',reason:expect.stringMatching(/Details received/),canReply:false})
+  await pg.exec("update whatsapp_messages set body='A different message' where direction='out'")
+  expect((await desk()).applicants[0].replyState).toBe('review')
+  await pg.exec("update whatsapp_messages set status='failed' where direction='out'")
+  expect((await desk()).applicants[0]).toMatchObject({replyState:'review',reason:expect.stringMatching(/failed/)})
+})
+
+it('only finishes the courtesy after the matching receipt while keeping its stage and the entire conversation',async()=>{
+  await overviewReceipt()
+  const body='Okay thanks'
+  await pg.query("insert into whatsapp_messages values($1,$2,'end','in',$3,now()-interval '4 seconds',$4::jsonb,null,null,'text',null)",
+    [number,person,body,JSON.stringify({id:'end',type:'text',from:person,text:{body},_inbox:{contentSource:'webhook'}})])
+  await ingest(db)
+  const finished=(await desk()).applicants[0]
+  expect(finished).toMatchObject({replyState:'finished',stage:'new',canReply:false,reason:null})
+  expect(finished.messages).toHaveLength(3)
+  await pg.exec("update whatsapp_messages set status='failed' where direction='out'")
+  expect((await desk()).applicants[0].replyState).toBe('review')
+  await pg.exec("update whatsapp_messages set status='delivered' where direction='out'")
+  await pg.query("insert into whatsapp_messages values($1,$2,'question','in','When is the interview?',now()-interval '6 seconds','{}',null,null,'text',null)",[number,person])
+  expect((await desk()).applicants[0].replyState).toBe('review')
+  expect((await pg.query('select count(*)::int as n from recruitment.turns where resolved')).rows).toEqual([{n:0}])
+})

@@ -8,7 +8,7 @@ import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
 import { HOURLY_REPLY_LIMIT, WAITING, maxWait } from './pending'
-import { channelHistory } from './channel-history'
+import { channelHistory, type ReplyEvidence } from './channel-history'
 import { staffFormReply } from './staff-form'
 import { routineReply, reviewAfterReply } from './follow-up-replies'
 import { jobQuestion } from './questions'
@@ -76,7 +76,7 @@ export async function slots(db:Client):Promise<Slot[]> {
 export async function byId(db:Client,id:string):Promise<RecordRow> {
   return (await db.query('select * from recruitment.applicants where id=$1',[id])).rows[0] ?? conflict('Application not found.')
 }
-export async function recentTurns(db:Client, id?:string):Promise<Map<string,Turn[]>> {
+export async function recentTurns(db:Client, id?:string, evidence?:Map<string,ReplyEvidence>):Promise<Map<string,Turn[]>> {
   // Check the whole application for an earlier receipt, even beyond the 12 visible turns.
   const rows=(await db.query(`select t.*, exists(select from recruitment.turns r where r.applicant_id=a.id
     and r.status='sent' and exists(select from unnest($2::text[]) receipt where starts_with(r.reply,receipt))) as acknowledged
@@ -100,7 +100,7 @@ export async function recentTurns(db:Client, id?:string):Promise<Map<string,Turn
         !prior.resolved && !prior.restricted && history[0].received>prior.sent_at &&
         prior.reason && prior.reason===reviewAfterReply(prior.reply)) prior.reason=null
   }
-  await channelHistory(db,result)
+  await channelHistory(db,result,evidence)
   return result
 }
 export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[], reading?:Reading|null) {
@@ -173,14 +173,17 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   return {...result,open:true,automatic:result.automatic && settings.mode==='automatic' && !t.reason && !result.reason}
 }
 export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
-  const c=await control(db), diary=await slots(db), turns=await recentTurns(db)
+  const evidence=new Map<string,ReplyEvidence>()
+  const c=await control(db), diary=await slots(db), turns=await recentTurns(db,undefined,evidence)
   const rows = (await db.query<RecordRow>('select * from recruitment.applicants order by updated_at desc,id')).rows
   const {used}=(await db.query(`select count(*)::int as used from recruitment.turns
     where claimed>now()-interval '1 hour'`)).rows[0]
   const capacity={used,limit:HOURLY_REPLY_LIMIT,queued:0}
   const applicants=rows.map((a):Applicant=>{
     const history=turns.get(a.id)??[], last=history[0], p=plan(a,history,c.settings,diary)
-    let reason=p.reason
+    const verified=evidence.get(a.id)
+    const finished=verified==='finished' && !a.owner_id && !p.draft && !last.team
+    let reason=finished ? null : verified==='failed' ? 'WhatsApp reported a failed send. Check the original conversation.' : p.reason
     if (reason===WAITING) {
       const age=Date.now()-last.received.getTime()
       if (c.settings.mode==='automatic' && !a.owner_id && !last.status && !last.restricted && !last.claimed &&
@@ -196,17 +199,20 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     }
     const mine=a.owner_id===actor.id
     // A team form can be a real reply even when the AI did not send it.
-    // Keep failures and questions referred to staff visible in Follow-up.
+    // Historic receipt notes stay on the record without inflating the pending count.
     const replyState:Applicant['replyState']=!last ? 'other'
+      : verified==='failed' ? 'review'
+      : finished ? 'finished'
+      : verified==='answered' && !a.owner_id && !last.team ? 'answered'
       : reason===WAITING ? 'queued'
       : last.status==='sending' && !reason ? 'sending'
       : !last.resolved && (reason || p.draft || p.open || last.status==='failed' || last.status==='unknown') ? 'review'
       : (last.status==='sent' && last.sent_at && last.outbound_id) || (last.team?.delivered && last.team.form) ? 'answered'
       : 'other'
     return {replyState,id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
-      details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:last?.status??null,
+      details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:verified==='failed'?'failed':last?.status??null,
       lastAt:(last?.team?.at??last?.received??a.updated_at).toISOString(),draft:p.draft,reason,
-      canReply:p.open && (!a.owner_id || mine)}
+      canReply:!finished && p.open && (!a.owner_id || mine)}
   })
   const activity=(await db.query('select actor,at,action from recruitment.activity order by revision desc limit 100')).rows
     .map(row=>({actor:row.actor,at:row.at.toISOString(),action:row.action}))

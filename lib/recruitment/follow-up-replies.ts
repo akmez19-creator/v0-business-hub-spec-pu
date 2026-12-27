@@ -7,7 +7,7 @@ import { zoneForLocality } from '../ads-region-zones'
 import { intakeQuestions } from './questions'
 import { applicationReceipt } from './application'
 import { continuationFacts, LEGACY_STAFF_FORM } from './staff-form'
-import type { IntakeFacts } from './intake'
+import { intakeConfirmation, type IntakeFacts } from './intake'
 
 const receipt = 'Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
 const formHold = 'Details received. Review the original application and follow up in the original conversation. No interview booked.'
@@ -83,6 +83,16 @@ export function routineReply(input:{
   const text=bodies.join('\n')
   if (classifyRecruitment({text,recentJob:true})!=='job'||isAfterSalesMessage(text)||isCancellationRequest(text)) return null
   if (acknowledged) return null
+  if (previous && settings.collect && !staffForm && bodies.length===1 && facts.licence!=='invalid') {
+    const answer=intakeConfirmation(previous,text)
+    if (answer && (!answer.vehicle || facts.vehicle===answer.vehicle) && (!answer.home || facts.home===answer.home) &&
+        (!answer.licence || facts.licence===answer.licence)) {
+      const next=intakeQuestions(facts,'en')[0]
+      if (next) return 'Thanks for the details. '+next
+      if (facts.availability && facts.licence==='valid' && facts.home && facts.vehicle)
+        return applicationReceipt(facts.availability==='part','en',input.window,settings.location)
+    }
+  }
   const parts=bodies.slice()
   while(parts.length>1 && recruitmentGreetingLanguage(parts[0])) parts.shift()
   if (settings.collect && (parts.length===1 || staffForm) && parts.length===bodies.length &&

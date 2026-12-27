@@ -23,7 +23,7 @@ export function bookable(slot: Slot, now = Date.now()) {
   return !slot.paused && (slot.end ? Date.parse(slot.end) > now : Date.parse(slot.start) > now && slot.booked < slot.capacity)
 }
 export type Applicant = {
-  replyState?: 'queued' | 'sending' | 'answered' | 'review' | 'other'
+  replyState?: 'queued' | 'sending' | 'answered' | 'finished' | 'review' | 'other'
   id: string
   name: string
   channel: 'messenger' | 'whatsapp' | 'manual'

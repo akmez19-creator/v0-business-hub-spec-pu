@@ -4,7 +4,7 @@ import type { Turn } from './store'
 import { explanationLanguage, isProgressQuestion, receiptLanguage } from './application'
 import { contextualFollowUp } from './followup'
 import type { Lang } from './invitations'
-import { intakeFacts } from './intake'
+import { intakeFacts, isFormQuestion } from './intake'
 import { containsStaffFormField, staffFormFacts } from './staff-form'
 
 // Keep the original team questions alongside applicant answers. A generic
@@ -29,7 +29,8 @@ export function applicantFacts(turns: Turn[]) {
     if (t.status==='sent' && t.reply && t.outbound_id) messages.push({role:'team',text:t.reply})
     // Outside the staff form flow, never feed an unlabelled list through
     // free-text inference. Only use the fields verified for continuation.
-    if (t.status==='sent' && t.reply?.startsWith('Thanks for sending your rider application details.') &&
+    if (t.status==='sent' && t.reply && isFormQuestion(t.reply) &&
+        (t.body.split('\n').length>=5 || containsStaffFormField(t.body)) &&
         !turns.slice(i+1).some(before=>before.team?.form)) {
       const seed=listFacts(t.body,false)
       return intakeFacts(messages.reverse(),seed??undefined)

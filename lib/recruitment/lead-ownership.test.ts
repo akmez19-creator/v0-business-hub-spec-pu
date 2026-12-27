@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { Client } from 'pg'
 import { LEGACY_STAFF_FORM } from './staff-form'
+import { reviewAfterReply } from './follow-up-replies'
 import { PGlite } from '@electric-sql/pglite'
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { AUTOPILOT_BUSINESSES as B } from '@/lib/inbox-autopilot/contract'
@@ -39,6 +40,7 @@ beforeEach(async () => {
   connect.mockResolvedValue({ query, end })
   await pg.exec(`truncate table recruitment.turns, messenger_messages, whatsapp_messages;
     delete from recruitment.applicants where contact <> '${person}';
+    update recruitment.applicants set owner_id=null;
     update recruitment.control set settings = '{"adIds":[]}'`)
 })
 
@@ -374,4 +376,101 @@ it('accepts only a matching Messenger send or original Page echo and rejects not
   await pg.query("update messenger_messages set body=$1 where mid='2'", [notice])
   await pg.query("update recruitment.turns set reply=$1", [notice])
   expect((await read(notice)).recruitmentAnswered).toBeUndefined()
+})
+
+const confirmation = 'Thanks, your rider interview is confirmed for Monday, 28 December 2026, 10:00–12:00.\nTest venue'
+
+async function answeredJob(reply = confirmation, status = 'delivered') {
+  await wa(1, job)
+  await claim(1, job)
+  await wa(2, reply, 'out', 'text', status)
+  await pg.query("update recruitment.turns set status='sent', outbound_id='2', sent_at=$1, reply=$2", [when(2),reply])
+}
+
+async function latestText(body = 'Thanks!', time = 3, extra:Record<string,unknown> = {}) {
+  await wa(time,body)
+  await claim(time,body)
+  const raw = { id:String(time), from:person, type:'text', text:{body}, _inbox:{contentSource:'webhook'}, ...extra }
+  await pg.query("update whatsapp_messages set raw=$1 where id=$2", [JSON.stringify(raw),String(time)])
+  return whatsapp(body,time)
+}
+
+it('distinguishes an applicant closing a verified WhatsApp exchange from a new outgoing answer', async () => {
+  await answeredJob()
+  const last=await latestText()
+  expect(await result(last)).toEqual({...last,recruitment:true,recruitmentClosingAck:true})
+  const next=await latestText('Where should I come?',4)
+  expect(await result(next)).toEqual({...next,recruitment:true})
+})
+
+it('verifies the last two directions and a tracked, related answer on Messenger', async () => {
+  const raw = {sender:{id:person},message:{mid:'3',text:'OK'}}
+  await pg.query(`insert into messenger_messages values ($1,$2,'1','in',$3,$4,null,null),
+    ($1,$2,'2','out',$5,$6,null,null),($1,$2,'3','in','OK',$7,null,$8)`,
+    [pageId,person,job,when(1),confirmation,when(2),when(3),JSON.stringify(raw)])
+  await claim(1,job,false,'messenger')
+  await claim(3,'OK',false,'messenger')
+  const read=async()=> (await withRecruitmentOwnership('messenger',[{...messenger,updatedTime:when(3),snippet:'OK'}]))[0]
+  expect((await read()).recruitmentClosingAck).toBeUndefined()
+  await pg.query("update recruitment.turns set status='sent', outbound_id='2', sent_at=$1, reply=$2 where inbound_id='1'",[when(2),confirmation])
+  expect((await read()).recruitmentClosingAck).toBe(true)
+  await pg.exec("update messenger_messages set body='Different question?' where mid='2'")
+  expect((await read()).recruitmentClosingAck).toBeUndefined()
+})
+
+it.each(['Where should I come?', 'I need to change my order', 'YES', 'My delivery is late', 'Is fuel reimbursed?'])(
+  'never clears an incoming question or answer preceding thanks (%s)', async body=>{
+    await answeredJob()
+    await latestText(body,3)
+    expect((await result(await latestText('Thanks',4))).recruitmentClosingAck).toBeUndefined()
+  })
+
+it.each(['Thanks, which address?', 'Yes', 'OK?','OK, cancel my order'])('does not close a follow-up with added meaning (%s)',async body=>{
+  await answeredJob()
+  expect((await result(await latestText(body))).recruitmentClosingAck).toBeUndefined()
+})
+
+it.each(['pending','failed','unknown','queued'])('keeps unresolved delivery visible after a %s reply',async status=>{
+  await answeredJob(confirmation,status)
+  expect((await result(await latestText())).recruitmentClosingAck).toBeUndefined()
+})
+
+it.each([question,LEGACY_STAFF_FORM,'Noted'])('never treats a prompt or generic message as a verified close',async answer=>{
+  await answeredJob(answer)
+  expect((await result(await latestText())).recruitmentClosingAck).toBeUndefined()
+})
+
+it.each([{context:{id:'another'}},{image:{id:'media'}},{imported:true},{referral:{source_type:'ad',source_id:'product'}}])(
+  'keeps unverified applicant text after a confirmed reply %j',async extra=>{
+    await answeredJob()
+    expect((await result(await latestText('Thanks',3,extra))).recruitmentClosingAck).toBeUndefined()
+  })
+
+it.each([
+  "update recruitment.applicants set owner_id=gen_random_uuid()",
+  "update recruitment.turns set reason='Staff review required' where inbound_id='1'",
+  "update recruitment.turns set status='unknown' where inbound_id='1'",
+  "update recruitment.turns set restricted=true where inbound_id='1'",
+  "update recruitment.turns set reason='Staff review required' where inbound_id='3'",
+  "update whatsapp_messages set created_at=created_at+interval '1 second' where id='2'",
+  "update recruitment.turns set outbound_id='another' where inbound_id='1'",
+])('keeps uncertain or ambiguous previous answers open (%s)',async sql=>{
+  await answeredJob()
+  const row=await latestText()
+  await pg.exec(sql)
+  expect((await result(row)).recruitmentClosingAck).toBeUndefined()
+})
+
+it.each([
+  'Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.',
+  'Thanks for asking about fuel. Our recruitment team needs to confirm this with you.',
+])('recognizes only the matching historical review marker for a receipt or terms acknowledgment', async body=>{
+  await answeredJob(body)
+  const marker = reviewAfterReply(body)
+  expect(marker).toBeTruthy()
+  await pg.query("update recruitment.turns set reason=$1 where inbound_id='1'", [marker])
+  const row=await latestText('OK, thanks')
+  expect(await result(row)).toEqual({...row,recruitment:true,recruitmentClosingAck:true})
+  await pg.query("update recruitment.turns set reason=$1 where inbound_id='1'", [marker+' Check manually.'])
+  expect((await result(row)).recruitmentClosingAck).toBeUndefined()
 })
