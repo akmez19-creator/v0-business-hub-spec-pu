@@ -65,6 +65,46 @@ beforeEach(async()=>{
 afterEach(()=>vi.unstubAllEnvs())
 afterAll(()=>pg.close())
 
+async function checkedPair(body:string) {
+  const paired=prompt+' Are you looking for full-time or part-time work?'
+  await pg.query("update whatsapp_messages set body=$1 where id='prompt'",[paired])
+  await pg.query("update recruitment.turns set reply=$1 where inbound_id='request'",[paired])
+  await pg.query("update whatsapp_messages set body=$1,raw=jsonb_set(raw,'{text,body}',to_jsonb($1::text)) where id='latest'",[body])
+  await pg.query("update recruitment.turns set body=$1,reason=$2 where inbound_id='latest'",[body,CHECKED])
+}
+
+it.each([
+  ['Yes a valid license\nPart time',/Do you have your own vehicle\?/i],
+  ['Yes valid driving licence.... What are you proposing?? For full time or part time',/I don.t have confirmed details about available shifts yet/i],
+] as const)('continues a checked paired intake once without a model or booking · %#',async (body,expected)=>{
+  await checkedPair(body)
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  expect(await current()).toMatchObject({reason:FOLLOWUP,status:null})
+  await run()
+  await run()
+  expect(await sweep()).toEqual([])
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(expected))
+  const reply=mocks.send.mock.calls[0][2]
+  expect(reply).not.toMatch(/licen[cs]e|interview|booked|guarantee|shifts are available/i)
+  expect(await current()).toMatchObject({status:'sent',reply,outbound_id:'accepted-outbound',reason:null})
+  await unchanged()
+})
+
+it.each([
+  "update recruitment.applicants set owner_id=id",
+  "update whatsapp_messages set body='Please stop' where id='latest'",
+])('rechecks a queued paired answer before sending · %#',async sql=>{
+  await checkedPair('Yes a valid license\nPart time')
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await pg.exec(sql)
+  await run()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(await current()).toMatchObject({status:null,claimed:null,reply:null,outbound_id:null})
+  await unchanged()
+})
+
 it.each([null,CHECKED])('picks up both a future and a previously checked intake once · %s',async reason=>{
   await pg.query("update recruitment.turns set reason=$1 where inbound_id='latest'",[reason])
   expect((await desk()).applicants[0]).toMatchObject({replyState:'review',aiReview:'eligible'})

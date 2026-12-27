@@ -1,3 +1,5 @@
+import { licenceFormFacts } from './licence-form'
+import { formLicencePrompt, licenceAnswer } from './licence-answer'
 import { isFollowUpTurn } from './channel-history'
 import { listFacts } from './follow-up-replies'
 import { classifyRecruitment } from './routing'
@@ -23,6 +25,15 @@ export function applicantFacts(turns: Turn[]) {
       const count = firstQuestion<0 ? after.length : firstQuestion
       const verified = !blocked && t.team.delivered && i>0 && t.team.at>t.received && turns[i-1].received>t.team.at
       const source=after.slice(0,count).map(m=>m.text).join('\n')
+      if (verified && count===1 && after[count]?.text===formLicencePrompt) {
+        // Category and current validity are different facts. Never assume
+        // either from an unrecognised form or an answer to a later prompt.
+        const form=licenceFormFacts(source)
+        const answer=after[count+1]
+        if (form && answer?.role==='applicant' && licenceAnswer(formLicencePrompt,answer.text)==='form')
+          return intakeFacts(after.slice(count+2),{...form,licence:'valid'})
+        return form ?? intakeFacts([])
+      }
       const seed = verified ? staffFormFacts(source) ?? listFacts(source,true) : null
       return intakeFacts(after.slice(count),seed ?? undefined)
     }

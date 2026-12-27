@@ -9,6 +9,7 @@ import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
 import { attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
 import { verifiedClosing } from './verified-closings'
+import { licenceContinuation } from './licence-continuation'
 import { contextualAction } from './context-reply'
 import { reviewStatus } from './review-status'
 import { channelHistory, isFollowUpTurn, type ReplyEvidence } from './channel-history'
@@ -123,7 +124,7 @@ export async function recentTurns(db:Client, id?:string|string[], evidence?:Map<
   await channelHistory(db,result,evidence)
   return result
 }
-export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[], reading?:Reading|null) {
+export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[], reading?:Reading|null, controls?:Control) {
   const t=turns[0]
   const empty = {draft:null, reason:null, automatic:false, open:false}
   if (!t || t.resolved || closed(a.stage)) return empty
@@ -144,6 +145,8 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   if (a.owner_id || settings.mode==='paused' || t.reason) return {...empty,open:true,reason:t.reason??'Waiting for a staff reply.'}
   const slot = diary.find(s=>bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const window = diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)
+  const licence=controls && !reading && licenceContinuation(a,turns,controls,diary)
+  if (licence) return {open:true,draft:licence,automatic:true,reason:null,routine:true}
   const {pending,previous,followUp,homeDraft,alternateDate}=conversation(turns)
   const facts=applicantFacts(turns)
   const text=pending.map(x=>x.body).join('\n')
@@ -217,7 +220,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
   const background={lastScan:c.last_scan.toISOString(),enabled:c.settings.mode==='automatic' &&
     c.settings.intake==='open' && c.settings.collect,queued:0,checked:0}
   const applicants=rows.map((a):Applicant=>{
-    const history=turns.get(a.id)??[], last=history[0], p=plan(a,history,c.settings,diary)
+    const history=turns.get(a.id)??[], last=history[0], p=plan(a,history,c.settings,diary,undefined,c)
     const verified=evidence.get(a.id)
     const finished=(verified==='finished' || verifiedClosing(a,history,diary,c.settings)) &&
       !a.owner_id && !p.draft && !last?.team

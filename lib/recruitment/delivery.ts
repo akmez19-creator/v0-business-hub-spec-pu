@@ -179,7 +179,7 @@ async function readingWork(db:Client,id:string,inbound:string) {
   if (previous?.reply && acceptedWindow(t.body,previous.reply,diary,c.settings.location)) return null
   const text=pending.map(x=>x.body).join('\n')
   if (jobQuestion({text,previous:previous?.reply??'',settings:c.settings,facts:applicantFacts(turns),diary,acknowledged:t.acknowledged})) return null
-  const proposed=plan(a,turns,c.settings,diary)
+  const proposed=plan(a,turns,c.settings,diary,undefined,c)
   if ('routine' in proposed && proposed.routine) return null
   if (unresolved(proposed) && reviewStatus(a,turns,c)==='eligible' && resumeQuestion(turns,c.settings,diary)) return null
   const candidate=unresolved(proposed) ? reviewCandidate(a,turns,c) : null
@@ -232,7 +232,7 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const greeting = automatic && !action && !interpretation && c.settings.intake === 'open' && c.settings.collect
     ? await firstAdGreeting(db,a,turns,c.settings.adIds) : null
   if (automatic && !greeting && turns.length===1 && isRecruitmentApplyPrompt(t.body)) return null
-  const p=plan(a,turns,c.settings,diary,greeting ?? interpretation?.reading)
+  const p=plan(a,turns,c.settings,diary,greeting ?? interpretation?.reading,c)
   const {pending,previous}=conversation(turns)
   if (automatic && pending.some(x=>possiblePurchase(x.body))) return null
   const pair=automatic && yesAfterOk(pending,previous,c.mode_since)
