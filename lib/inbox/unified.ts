@@ -23,6 +23,11 @@ export type UnifiedThread = {
   channel: UnifiedChannel
   /** Recruitment owns the current exchange. The same contact may return to sales. */
   recruitment?: boolean
+  recruitmentAnswered?: boolean
+  /** Public job questions have their own queue and manual reply path. */
+  jobAdComment?: boolean
+  jobCommentAnswered?: boolean
+  commentHidden?: boolean
   /** Native id, used to preselect the thread in its own channel view. */
   nativeId: string
   commentPostId?: string
@@ -161,6 +166,7 @@ type AttributedRow = {
 export type MessengerRow = AttributedRow & {
   id: string
   recruitment?: boolean
+  recruitmentAnswered?: boolean
   snippet?: string
   updatedTime?: string
   unreadCount?: number
@@ -191,6 +197,7 @@ export function effectiveDone(doneAt: string | null | undefined, updatedAt: stri
 export type WhatsAppRow = AttributedRow & {
   waId: string
   recruitment?: boolean
+  recruitmentAnswered?: boolean
   customerTextCount?: number
   orderOnFileAt?: string | null
   phoneNumberId?: string | null
@@ -222,7 +229,7 @@ export function fromMessenger(c: MessengerRow): UnifiedThread {
     lastReplyBasis: done ? 'business-suite-done' : 'meta',
     key: `messenger:${c.id}`,
     channel: 'messenger',
-    ...(c.recruitment === true ? { recruitment: true } : {}),
+    ...(c.recruitment === true ? { recruitment: true, recruitmentAnswered: c.recruitmentAnswered === true } : {}),
     nativeId: c.id,
     name: c.customer?.name?.trim() || 'Facebook user',
     snippet: c.snippet ?? '',
@@ -256,7 +263,7 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
     lastReplyBasis: 'meta',
     key: whatsappConversationKey(c),
     channel: 'whatsapp',
-    ...(c.recruitment === true ? { recruitment: true } : {}),
+    ...(c.recruitment === true ? { recruitment: true, recruitmentAnswered: c.recruitmentAnswered === true } : {}),
     nativeId: c.waId,
     name: c.profileName?.trim() || c.waId,
     snippet: c.lastSnippet ?? '',
@@ -282,6 +289,9 @@ export function fromWhatsApp(c: WhatsAppRow): UnifiedThread {
 
 export type CommentRow = AttributedRow & {
   id: string
+  jobAdComment?: boolean
+  jobCommentAnswered?: boolean
+  hidden?: boolean
   postId?: string
   message?: string | null
   createdTime?: string | null
@@ -300,15 +310,17 @@ export type CommentRow = AttributedRow & {
  */
 export function fromComment(c: CommentRow): UnifiedThread {
   const updatedAt = c.createdTime ?? null
+  const needsReply = c.jobAdComment === true ? c.jobCommentAnswered !== true && !c.hidden : c.needsReply
   return {
     key: `comment:${c.id}`,
     channel: 'comment',
+    ...(c.jobAdComment === true ? { jobAdComment: true, jobCommentAnswered: c.jobCommentAnswered === true, commentHidden: c.hidden === true } : {}),
     nativeId: c.id,
     commentPostId: c.postId,
     name: c.authorName?.trim() || 'Facebook user',
     snippet: c.message ?? '',
     updatedAt,
-    unreadCount: c.needsReply ? 1 : 0,
+    unreadCount: needsReply ? 1 : 0,
     // Comment replies have no 24h window the way messaging does.
     outsideWindow: false,
     source: c.pageName ?? 'Page',
@@ -320,7 +332,7 @@ export function fromComment(c: CommentRow): UnifiedThread {
     adId: null,
     adName: null,
     ...attribution(
-      { ...c, messageCount: 1, lastFromCustomer: c.needsReply ?? true },
+      { ...c, messageCount: 1, lastFromCustomer: needsReply ?? true },
       updatedAt,
       'comment',
     ),
@@ -356,12 +368,30 @@ export function sortThreads(rows: UnifiedThread[], key: SortKey): UnifiedThread[
   }
 }
 
+export function isJobComment(row: Partial<Pick<UnifiedThread, 'channel' | 'jobAdComment'>>) {
+  return row.channel === 'comment' && row.jobAdComment === true
+}
+
+/** A past ad or snippet alone must never hide a customer. Only accept the
+ * verified server flag specific to the current channel. */
+export function isClientThread(row: Partial<Pick<UnifiedThread, 'channel' | 'recruitment' | 'jobAdComment'>>) {
+  return row.channel === 'comment' ? !isJobComment(row) : row.recruitment !== true
+}
+
+/** Staff still need to see unanswered applicants. Never use this broader
+ * visibility check to authorise sales drafts, automation or orders. */
+export function isLeadVisible(row: Partial<Pick<UnifiedThread, 'channel' | 'recruitment' | 'recruitmentAnswered' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'>>) {
+  if (isJobComment(row)) return !row.commentHidden && row.jobCommentAnswered !== true
+  return isClientThread(row) || row.recruitmentAnswered !== true
+}
+
 export function filterThreads(
   rows: UnifiedThread[],
   opts: {
     channel: ChannelFilter
     ad: AdFilter
     unreadOnly: boolean
+    jobComments?: boolean
     query: string
     /** Empty set means "no stage filter", not "hide everything". */
     stages?: Set<LeadStage>
@@ -372,6 +402,7 @@ export function filterThreads(
   ): UnifiedThread[] {
   const words = searchWords(opts.query)
   return rows.filter((r) => {
+    if (opts.jobComments ? !isJobComment(r) : !isLeadVisible(r)) return false
     if (opts.channel !== 'all' && r.channel !== opts.channel) return false
     if (opts.unreadOnly && r.unreadCount === 0) return false
     if (opts.ad === 'ads' && !r.adId) return false
@@ -387,7 +418,7 @@ export function filterThreads(
     }
   if (!words.length) return true
   const haystack = searchText(
-  r.name, r.snippet, r.source, r.adName, r.product, r.campaignName, r.adId, r.recruitment ? 'Recruitment' : null,
+  r.name, r.snippet, r.source, r.adName, r.product, r.campaignName, r.adId, isClientThread(r) ? null : 'recruitment',
   )
   // The phone is searched on digits alone so "5250 1972", "+230 5250 1972"
   // and "23052501972" all reach the same WhatsApp thread.
@@ -415,7 +446,7 @@ export function findCustomerThreads(
   const needles = phoneNeedles(customer.phones ?? [])
   for (const needle of needles) {
     const threads = rows.filter((r) => {
-      if (r.channel !== 'whatsapp') return false
+      if (r.channel !== 'whatsapp' || !isClientThread(r)) return false
       const digits = (r.recipientId ?? r.nativeId).replace(/\D/g, '')
       return digits.endsWith(needle)
     })
@@ -423,10 +454,21 @@ export function findCustomerThreads(
   }
   const name = foldText(customer.name ?? '')
   if (name) {
-    const threads = rows.filter((r) => foldText(r.name) === name)
+    const threads = rows.filter((r) => isClientThread(r) && foldText(r.name) === name)
     if (threads.length) return { threads: newestFirst(threads), matchedOn: 'name', query: customer.name!.trim() }
   }
   return { threads: [], matchedOn: null, query: needles[0] ?? (customer.name ?? '').trim() }
+}
+
+/** Legacy order links can refer to a customer whose current messages belong to
+ * Recruitment. Never use a name, a partial phone match or a choice of business
+ * numbers to open such a chat. This lookup is separate from Lead Desk search. */
+export function exactOrderThread(rows: UnifiedThread[], phones: string[]) {
+  const digits = (s: string) => s.replace(/\D/g, '').replace(/^00/, '').replace(/^230(?=\d{8}$)/, '')
+  const numbers = new Set(phones.map(digits).filter(value => /^\d{8,15}$/.test(value)))
+  const matches = rows.filter(row => row.channel === 'whatsapp' && row.recruitment &&
+    row.phoneNumberId && row.recipientId && numbers.has(digits(row.recipientId)))
+  return matches.length === 1 ? matches[0] : null
 }
 
 /**

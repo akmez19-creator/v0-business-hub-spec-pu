@@ -913,3 +913,87 @@ it('honours the current product referral over a separate recent job click',async
   expect(await ingest(db)).toEqual([])
   expect((await desk()).applicants).toHaveLength(0)
 })
+
+it('rotates personal-limit checks so an eligible interview response is not stranded behind 15 other chats',async()=>{
+  const {pendingBatch}=await import('./pending')
+  const people=Array.from({length:16},(_,i)=>({id:String(i),inbound:'hello',limited:true}))
+  expect(pendingBatch(people,0).map(r=>r.id)).not.toContain('15')
+  expect(pendingBatch(people,1)[0].id).toBe('15')
+})
+
+it('shows a stopped queue entry for staff instead of promising a delayed reply',async()=>{
+  const {waitForCapacity}=await import('./pending')
+  const [opening]=await openingFromWhatsApp(infoText,'ad')
+  expect(await waitForCapacity(db,opening.id,opening.inbound,null)).toBe(true)
+  await save({type:'pause'})
+  const current=await desk()
+  expect(current.capacity?.queued).toBe(0)
+  expect(current.applicants[0].reason).toMatch(/no longer queued/i)
+})
+
+it('reserves slot 240 once across channels and businesses, then releases the queue as the hour rolls',async()=>{
+  const {pendingReplies}=await import('./pending')
+  const [opening]=await openingFromWhatsApp(infoText,'ad')
+  await pg.exec(`with other as (
+    insert into recruitment.applicants(business,channel,name,contact)
+      values('DBM','messenger','Test applicant','23051111111') returning id
+  ) insert into recruitment.turns(applicant_id,channel,inbound_id,received,body,claimed,status)
+    select other.id,'messenger','used-'||i,now()-interval '16 minutes','Example',
+      now()-interval '15 minutes',case when i=239 then 'unknown' else 'sent' end
+    from other cross join generate_series(1,239) i`)
+  expect((await desk()).capacity).toEqual({used:239,limit:240,queued:0})
+  expect(await reserve(db,opening.id,opening)).toBeTruthy()
+  await message('next','Interested for contractor',12)
+  const [next]=await ingest(db)
+  expect(await reserve(db,next.id,next)).toBeNull()
+  expect(await pendingReplies(db)).toEqual([])
+  expect((await desk()).capacity).toEqual({used:240,limit:240,queued:1})
+  await pg.exec("update recruitment.turns set claimed=now()-interval '61 minutes' where inbound_id='used-1'")
+  expect(await pendingReplies(db)).toEqual([next])
+  expect(await reserve(db,next.id,next)).toBeTruthy()
+  expect(await reserve(db,next.id,next)).toBeNull()
+  expect((await desk()).capacity).toEqual({used:240,limit:240,queued:0})
+})
+
+it('alternates older waiting and new enquiries without moving a newer turn behind an older one',async()=>{
+  const {waitForCapacity}=await import('./pending')
+  await pg.exec(`update recruitment.control set settings=settings||'{"mode":"automatic"}'::jsonb`)
+  await message('waiting1','Interested for contractor',90)
+  await message('waiting2','Interested for contractor',60,'in','23051111111')
+  const older=await ingest(db)
+  expect(older).toHaveLength(2)
+  for (const row of older) expect(await waitForCapacity(db,row.id,row.inbound,null)).toBe(true)
+  await message('new1','Interested for contractor',25,'in','23052222222')
+  await message('new2','Interested for contractor',15,'in','23053333333')
+  expect((await ingest(db)).map(x=>x.inbound)).toEqual(['waiting1','new1','waiting2','new2'])
+})
+
+it('does not let 15 people at their personal limit block a younger eligible reply',async()=>{
+  const {WAITING,pendingReplies,waitForCapacity}=await import('./pending')
+  const [opening]=await openingFromWhatsApp(infoText,'ad')
+  await waitForCapacity(db,opening.id,opening.inbound,null)
+  await pg.query(`with people as (
+    insert into recruitment.applicants(business,channel,name,contact)
+      select 'DBM','messenger','Example','230533333'||i from generate_series(1,15) i returning id
+  ) insert into recruitment.turns(applicant_id,channel,inbound_id,received,body,claimed,status,reason)
+    select p.id,'messenger',p.id::text||'-'||n,now()-(7-n)*interval '1 minute','Example',
+      case when n<=5 then now()-interval '10 minutes' end,
+      case when n<=5 then 'sent' end,case when n=6 then $1 end
+    from people p cross join generate_series(1,6) n`,[WAITING])
+  const queue=await pendingReplies(db)
+  expect(queue).toHaveLength(15)
+  expect(queue[0]).toEqual(opening)
+})
+
+it('keeps the five ordinary reply limit even with shared capacity available',async()=>{
+  const {applicantId,slotId}=await offeredInterview(true)
+  // With no open interview this is a normal FAQ, not an invitation.
+  await save({type:'windowState',id:slotId,paused:true})
+  await message('another-pay','How much do you pay?',15)
+  const [latest]=await ingest(db)
+  expect(latest).toEqual({id:applicantId,inbound:'another-pay'})
+  const {previewRecovery}=await import('./delivery')
+  expect((await previewRecovery(db,applicantId,latest.inbound))?.text).toBeTruthy()
+  expect(await reserve(db,applicantId,latest)).toBeNull()
+  expect((await desk()).capacity).toEqual({used:5,limit:240,queued:1})
+})

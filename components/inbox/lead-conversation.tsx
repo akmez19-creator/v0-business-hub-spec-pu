@@ -59,7 +59,7 @@ import { Textarea } from '@/components/ui/textarea'
 
 export type CommentModeration = 'hide' | 'unhide' | 'delete' | 'block'
 import type { LeadMessage } from '@/lib/inbox/lead-actions'
-import type { UnifiedChannel, UnifiedThread } from '@/lib/inbox/unified'
+import { isClientThread, type UnifiedChannel, type UnifiedThread } from '@/lib/inbox/unified'
 import { DraftReadinessWatch } from './draft-readiness-watch'
 import type { DraftContextStatus } from './draft-readiness-client'
 
@@ -281,7 +281,7 @@ export function LeadConversation({
   // customer actually saw. Same key as the media picker's "Share the ad's
   // post" tab, so one request serves both.
   const { data: adPost } = useSWR<{ post: { permalinkUrl: string } | null }>(
-    thread.adId && thread.productSource !== 'comment' ? `/api/inbox/media?adId=${encodeURIComponent(thread.adId)}` : null,
+    isClientThread(thread) && thread.adId && thread.productSource !== 'comment' ? `/api/inbox/media?adId=${encodeURIComponent(thread.adId)}` : null,
     readInbox,
     { revalidateOnFocus: false },
   )
@@ -289,7 +289,8 @@ export function LeadConversation({
     ? comment?.permalink || comment?.postPermalink || null
     : adPost?.post?.permalinkUrl ?? null
   // The same catalogue the Quick Order and media picker read: the ad's product is shown with its price.
-  const { data: catalogue } = useSWR<{ products?: QuickOrderProduct[] }>(thread.product ? '/api/extension' : null, readInbox, { revalidateOnFocus: false })
+  const sales = isClientThread(thread)
+  const { data: catalogue } = useSWR<{ products?: QuickOrderProduct[] }>(thread.product && sales ? '/api/extension' : null, readInbox, { revalidateOnFocus: false })
   const adPrice = adPriceLabel(thread.product, catalogue?.products)
 
   const Icon = CHANNEL_ICON[thread.channel]
@@ -319,7 +320,7 @@ export function LeadConversation({
               <span className="tabular-nums"> · {thread.messageCount} messages</span>
             ) : null}
           </p>
-          {thread.product ? (
+          {thread.product && sales ? (
             <p className="flex min-w-0 items-center text-xs text-primary">
               {postUrl ? (
                 <a
@@ -354,7 +355,7 @@ export function LeadConversation({
               )}
             </p>
           ) : null}
-          <AdHistoryLine history={thread.adHistory} currentAdId={thread.adId} />
+          {sales && <AdHistoryLine history={thread.adHistory} currentAdId={thread.adId} />}
           {thread.call ? (
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -662,14 +663,14 @@ export function LeadConversation({
           <div className="flex items-center gap-1.5 sm:shrink-0">
             {!isComment && onAttach ? (
               <MediaPicker
-                productId={mediaProductId ?? thread.productId ?? null}
-                adId={thread.adId ?? null}
+                productId={sales ? mediaProductId ?? thread.productId ?? null : null}
+                adId={sales ? thread.adId ?? null : null}
                 disabled={sending || Boolean(replyUnavailable) || Boolean(attachment)}
                 onAttach={onAttach}
                 onInsertLink={(url) => onDraftChange(draft.trim() ? `${draft.trimEnd()}\n${url}` : url)}
               />
             ) : null}
-            <Button
+            {sales && <Button
               variant="outline"
               size="sm"
               onClick={onRegenerate}
@@ -680,11 +681,11 @@ export function LeadConversation({
             >
               <RefreshCw className={`h-3.5 w-3.5 ${aiPending ? 'animate-spin' : ''}`} aria-hidden="true" />
               {aiPending ? 'Working…' : aiError ? 'Retry AI assistance' : aiHasRun ? 'Redraft with AI' : 'Draft with AI'}
-            </Button>
+            </Button>}
           </div>
         </div>
 
-        {aiSpecGap && !aiPending && !readOnly ? <SpecGapActions key={`${aiSpecGap.productId}:${aiSpecGap.topic}`} gap={aiSpecGap} onResolved={onRegenerate} /> : null}
+        {sales && aiSpecGap && !aiPending && !readOnly ? <SpecGapActions key={`${aiSpecGap.productId}:${aiSpecGap.topic}`} gap={aiSpecGap} onResolved={onRegenerate} /> : null}
 
         {attachment ? (
           <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 p-1.5 pr-2">

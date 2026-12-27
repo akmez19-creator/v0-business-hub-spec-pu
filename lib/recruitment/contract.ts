@@ -41,6 +41,7 @@ export type Applicant = {
   sendStatus: 'sending' | 'sent' | 'failed' | 'unknown' | null
 }
 export type Desk = {
+  capacity?: { used: number, limit: number, queued: number }
   role: Role
   revision: number
   settings: Settings

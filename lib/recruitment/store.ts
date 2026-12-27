@@ -7,7 +7,7 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
-import { WAITING } from './pending'
+import { HOURLY_REPLY_LIMIT, WAITING, maxWait } from './pending'
 import { channelHistory } from './channel-history'
 import { staffFormReply } from './staff-form'
 import { jobQuestion } from './questions'
@@ -153,8 +153,19 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
 export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
   const c=await control(db), diary=await slots(db), turns=await recentTurns(db)
   const rows = (await db.query<RecordRow>('select * from recruitment.applicants order by updated_at desc,id')).rows
+  const {used}=(await db.query(`select count(*)::int as used from recruitment.turns
+    where claimed>now()-interval '1 hour'`)).rows[0]
+  const capacity={used,limit:HOURLY_REPLY_LIMIT,queued:0}
   const applicants=rows.map((a):Applicant=>{
     const history=turns.get(a.id)??[], last=history[0], p=plan(a,history,c.settings,diary)
+    let reason=p.reason
+    if (reason===WAITING) {
+      const age=Date.now()-last.received.getTime()
+      if (c.settings.mode==='automatic' && !a.owner_id && !last.status && !last.restricted && !last.claimed &&
+          !last.sent_at && !last.outbound_id && last.received>c.mode_since && age>=0 && age<maxWait &&
+          (!history[1] || history[1].received<last.received)) capacity.queued++
+      else reason='No longer queued. Check the latest conversation before replying.'
+    }
     const messages:Applicant['messages']=[]
     for (const t of history.slice().reverse()) {
       messages.push({direction:'in',text:t.body,at:t.received.toISOString()})
@@ -164,12 +175,12 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     const mine=a.owner_id===actor.id
     return {id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
       details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:last?.status??null,
-      lastAt:(last?.team?.at??last?.received??a.updated_at).toISOString(),draft:p.draft,reason:p.reason,
+      lastAt:(last?.team?.at??last?.received??a.updated_at).toISOString(),draft:p.draft,reason,
       canReply:p.open && (!a.owner_id || mine)}
   })
   const activity=(await db.query('select actor,at,action from recruitment.activity order by revision desc limit 100')).rows
     .map(row=>({actor:row.actor,at:row.at.toISOString(),action:row.action}))
-  return {role:actor.role, revision:c.revision,settings:c.settings,slots:diary,applicants,activity}
+  return {role:actor.role, revision:c.revision,settings:c.settings,slots:diary,applicants,activity,capacity}
 }
 
 const slotDate=(start:string)=>new Date(start).toLocaleString('en-GB',{timeZone:'Indian/Mauritius',dateStyle:'medium',timeStyle:'short'})

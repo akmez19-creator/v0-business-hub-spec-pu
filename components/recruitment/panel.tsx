@@ -85,6 +85,7 @@ export function RecruitmentPanel() {
             <span className={s.pill}>AI · {modes[desk.settings.mode]}</span>
             <small>Applications · {intake[desk.settings.intake]}</small>
           </div>}
+          {desk?.capacity && <small>Last 60 minutes · {desk.capacity.used} of {desk.capacity.limit} reply slots used · {desk.capacity.queued} queued</small>}
         </div>
         <div className={s.row}>
           {desk && desk.settings.mode !== 'paused' && <button onClick={() => save({ type: 'pause' })}><Pause size={16} /> Pause recruitment AI</button>}

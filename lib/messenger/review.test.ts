@@ -36,6 +36,12 @@ describe('unanswered Messenger review', () => {
     expect(review({ pending: ['Need to apply for contractor', 'Cancel my order'] })?.topic).toBe('review')
     expect(review({ pending: ['[Attachment]', 'Thanks'] })?.canSuggest).toBe(false)
   })
+  it('marks verified job snapshots separately from the suggested topic', () => {
+    expect(review({ recruitment: true, pending: ['Grand Port'] })).toMatchObject({ recruitment: true, canSuggest: false, topic: 'recruitment' })
+    expect(review({ recruitment: true, pending: ['Grand Port'] })).not.toHaveProperty('recruitmentAnswered')
+    expect(review({ pending: ['Need to apply for contractor'] })).not.toHaveProperty('recruitment')
+    expect(review({ pending: ['Need to apply for contractor','Cancel my order'] })).not.toHaveProperty('recruitment')
+  })
   it('keeps two Pages separate and invalidates labels on new activity', () => {
     const rows = reviewRows([sample, { ...sample, pageId: '234567' }])
     expect(rows[0].key).not.toBe(rows[1].key)

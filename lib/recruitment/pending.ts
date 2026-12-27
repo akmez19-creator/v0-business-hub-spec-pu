@@ -1,13 +1,31 @@
 import type { Client } from 'pg'
 
-// Only explicitly deferred, unattempted turns can return to the worker. Save
-// the exact proposed text so a different question, rate or window cannot
-// silently replace a reviewed reply. Never requeue an attempted transmission.
+// One rolling allowance for both businesses and channels. Count attempts
+// (including in-flight or uncertain sends) before reserving another reply.
+export const HOURLY_REPLY_LIMIT = 240
+export const PERSONAL_BASE = 5
+// Only explicitly deferred, unattempted turns can return to the worker.
 export const WAITING = 'Recruitment reply queued. Waiting for sending capacity.'
 export const maxWait = 23 * 60 * 60_000 + 50 * 60_000
 
+const queueBatch = 15
+type Entry = {id:string,inbound:string}
+
+// Rotate the small group at the personal limit. Some people can still receive
+// an invitation or booking confirmation once reserve() verifies the exception.
+export function pendingBatch(rows: (Entry & {limited:boolean})[], minute: number): Entry[] {
+  const ready = rows.filter(row => !row.limited)
+  const limited = rows.filter(row => row.limited)
+  const offset = limited.length ? (minute * queueBatch) % limited.length : 0
+  return [...ready, ...limited.slice(offset), ...limited.slice(0,offset)]
+    .slice(0,queueBatch).map(({id,inbound})=>({id,inbound}))
+}
+
 export async function pendingReplies(db:Client) {
-  const rows=await db.query(`select a.id,t.inbound_id as inbound from recruitment.applicants a
+  const rows=await db.query(`select a.id,t.inbound_id as inbound,
+    ((select count(*) from recruitment.turns x where x.applicant_id=a.id
+      and x.claimed>now()-interval '1 hour') >= $3) as limited
+    from recruitment.applicants a
     join recruitment.turns t on t.applicant_id=a.id
     cross join recruitment.control c
     where c.singleton and c.settings->>'mode'='automatic' and a.owner_id is null
@@ -15,9 +33,10 @@ export async function pendingReplies(db:Client) {
     and not t.restricted and not t.resolved and t.received>c.mode_since
     and t.received>now()-interval '23 hours 50 minutes' and t.received<now()
     and not exists(select from recruitment.turns n where n.applicant_id=a.id and n.inbound_id<>t.inbound_id and n.received>=t.received)
-    and (select count(*) from recruitment.turns where claimed>now()-interval '1 hour')<60
-    order by t.received limit 15`,[WAITING])
-  return rows.rows as {id:string,inbound:string}[]
+    and (select count(*) from recruitment.turns where claimed>now()-interval '1 hour')<$2
+    order by limited, t.received, t.inbound_id
+    limit $4`,[WAITING,HOURLY_REPLY_LIMIT,PERSONAL_BASE,queueBatch+Math.floor(HOURLY_REPLY_LIMIT/PERSONAL_BASE)])
+  return pendingBatch(rows.rows, Math.floor(Date.now()/60000))
 }
 
 export async function waitForCapacity(db:Client, id:string, inbound:string, text:string|null) {
