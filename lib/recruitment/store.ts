@@ -7,9 +7,10 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
-import { CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
+import { PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
 import { verifiedClosing } from './verified-closings'
 import { licenceContinuation } from './licence-continuation'
+import { privateAnswer } from './private-answer'
 import { channelAction } from './channel-action'
 import { contextualAction } from './context-reply'
 import { reviewStatus } from './review-status'
@@ -33,6 +34,7 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  privateProof?:'text'|'file'
   correctedAnswer?: string
   channelProof?: 'plain'|'attachment'|'quoted'
   sourceCheck?: Applicant['sourceCheck']
@@ -115,7 +117,7 @@ export async function recentTurns(db:Client, id?:string|string[], evidence?:Map<
   // A newer message supersedes a reply which never went out. It must not
   // become a permanent staff hold or part of the applicant's history.
   for (const history of result.values()) for (const prior of history.slice(1)) {
-    if (prior.reason!==CHANNEL_REVIEW && (prior.reason===WAITING || reviewing(prior.reason) || prior.reason===CHECKED || prior.reason===FOLLOWUP_HELD) &&
+    if (prior.reason!==PRIVATE_REVIEW && prior.reason!==CHANNEL_REVIEW && (prior.reason===WAITING || reviewing(prior.reason) || prior.reason===CHECKED || prior.reason===FOLLOWUP_HELD) &&
         !prior.status && !prior.claimed && history[0].received>prior.received) {prior.reason=null;prior.reply=null}
   }
   // A delivered answer on the old form/terms path must not block a new
@@ -143,6 +145,7 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
   if (t.restricted) return {...empty,reason:t.reason}
   const age=Date.now()-t.received.getTime()
   if (age<0 || age>=86_400_000) return {...empty,reason:'Reply window closed. Check the original channel before following up.'}
+  if (t.reason===PRIVATE_REVIEW) return {...empty,reason:PRIVATE_REVIEW}
   if (turns.slice(1).some(x=>!x.resolved && (x.reason || x.restricted || x.status==='sending'))) {
     return {...empty,open:true,reason:'Review earlier recruitment messages before replying.'}
   }
@@ -238,7 +241,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       if (c.settings.mode==='automatic' && !a.owner_id && !last.status && !last.restricted && !last.claimed &&
           !last.sent_at && !last.outbound_id && last.received>c.mode_since && age>=0 && age<maxWait &&
           (!reviewing(reason) || (background.enabled && ((a.stage==='new' && !a.slot_id) ||
-            (reason===FOLLOWUP && a.stage==='scheduled' && !!a.slot_id)))) &&
+            ((reason===FOLLOWUP || reason===PRIVATE_REVIEW) && a.stage==='scheduled' && !!a.slot_id)))) &&
           (!history[1] || history[1].received<last.received)) capacity.queued++
       else reason='No longer queued. Check the latest conversation before replying.'
     }
@@ -262,11 +265,11 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       : !last.resolved && (reason || p.draft || p.open || last.status==='failed' || last.status==='unknown') ? 'review'
       : (last.status==='sent' && last.sent_at && last.outbound_id) || (last.team?.delivered && last.team.form) ? 'answered'
       : 'other'
-    const aiReview=replyState==='review' ? contextualAction(a,history,c,diary) || channelAction(a,history,c,diary)
+    const aiReview=replyState==='review' ? contextualAction(a,history,c,diary) || privateAnswer(a,history,c,diary) || channelAction(a,history,c,diary)
       ? 'eligible' : reviewStatus(a,history,c) : undefined
-    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold)) reason='Ready for a follow-up check.'
+    if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof)) reason='Ready for a follow-up check.'
     if (replyState==='queued' && reviewing(reason)) background.queued++
-    if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD)) background.checked++
+    if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD)) background.checked++
     return {replyState,aiReview,...(replyState==='review' && last?.sourceCheck ? {sourceCheck:last.sourceCheck} : {}),id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
       workRegions:a.slot_id && a.channel!=='manual' ? workRegions(history) : undefined,
       details:a.details,intake:a.channel==='manual'?undefined:applicantFacts(history),owner:a.owner_name,mine,messages,sendStatus:verified==='failed'?'failed':last?.status??null,
@@ -306,27 +309,29 @@ async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
     const turns=histories.get(a.id)??[]
     if (verifiedClosing(a,turns,diary,c.settings)) return []
     const followup=!!contextualAction(a,turns,c,diary)
-    // Give the normal intake and consent paths first refusal.
-    const regular=!followup && reviewStatus(a,turns,c)==='eligible'
-    const channel_review=!followup && !regular && !!channelAction(a,turns,c,diary)
-    if (!followup && !regular && !channel_review) return []
+    // The additional response path cannot book a visit or replace consent.
+    const direct=!followup && !!privateAnswer(a,turns,c,diary)
+    const regular=!followup && !direct && reviewStatus(a,turns,c)==='eligible'
+    const channel_review=!followup && !direct && !regular && !!channelAction(a,turns,c,diary)
+    if (!followup && !direct && !regular && !channel_review) return []
     const t=turns[0]
-    return [{id:a.id,inbound:t.inbound_id,body:t.body,quoted:!!t.verifiedIntakeQuote,reason:t.storedReason,followup,channel_review}]
+    return [{id:a.id,inbound:t.inbound_id,body:t.body,quoted:!!t.verifiedIntakeQuote,reason:t.storedReason,followup,direct,channel_review}]
   }).slice(0,limit)
   if (!targets.length) return []
-  const updated=await db.query<{id:string,inbound:string}>(`update recruitment.turns t set reason=case when x.channel_review then $7 when x.followup then $5 when x.quoted then $3 else $2 end
-    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text,quoted boolean,reason text,followup boolean,channel_review boolean), recruitment.applicants a
+  const updated=await db.query<{id:string,inbound:string}>(`update recruitment.turns t set reason=case when x.direct then $8 when x.channel_review then $7 when x.followup then $5 when x.quoted then $3 else $2 end
+    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text,quoted boolean,reason text,followup boolean,channel_review boolean,direct boolean), recruitment.applicants a
     where t.applicant_id=x.id and t.inbound_id=x.inbound and t.body=x.body
       and a.id=x.id and a.channel=t.channel and a.channel in ('whatsapp','messenger')
       and a.owner_id is null and a.owner_name is null and a.details=''
-      and ((a.stage='new' and a.slot_id is null) or (x.followup and a.stage='scheduled' and a.slot_id is not null))
-      and t.reason is not distinct from x.reason and (t.reason is null or ((x.quoted or x.channel_review) and t.reason=$4) or ((x.followup or x.channel_review) and t.reason=$6))
+      and ((a.stage='new' and a.slot_id is null) or ((x.followup or x.direct) and a.stage='scheduled' and a.slot_id is not null))
+      and t.reason is not distinct from x.reason and (t.reason is null or ((x.quoted or x.channel_review) and t.reason=$4)
+        or ((x.followup or x.channel_review) and t.reason=$6) or (x.direct and t.reason in ($4,$6,$9,$10)))
       and t.reply is null and t.status is null and t.claimed is null
       and t.sent_at is null and t.outbound_id is null and not t.resolved and not t.restricted
       and t.received>now()-interval '23 hours 50 minutes' and t.received<now()
       and not exists(select from recruitment.turns n where n.applicant_id=a.id
         and n.inbound_id<>t.inbound_id and n.received>=t.received)
-    returning t.applicant_id as id,t.inbound_id as inbound`,[JSON.stringify(targets),RECHECK,RECHECK_QUOTE,attachmentHold,FOLLOWUP,CHECKED,CHANNEL_REVIEW])
+    returning t.applicant_id as id,t.inbound_id as inbound`,[JSON.stringify(targets),RECHECK,RECHECK_QUOTE,attachmentHold,FOLLOWUP,CHECKED,CHANNEL_REVIEW,PRIVATE_REVIEW,FOLLOWUP_HELD,CHANNEL_HELD])
   return updated.rows
 }
 
@@ -347,14 +352,14 @@ export async function backgroundQueue(db:Client,active:string[]) {
       and a.owner_id is null and a.owner_name is null and a.details=''
       and not (a.id=any($1::uuid[])) and t.received>$2 and t.received<now()-interval '2 minutes'
       and t.received>now()-interval '23 hours 50 minutes'
-      and (t.reason is null or t.reason=$5 or t.reason=$3) and t.status is null
+      and (t.reason is null or t.reason in ($3,$5,$6,$7)) and t.status is null
       and t.sent_at is null and t.outbound_id is null and t.claimed is null and t.reply is null
       and not t.restricted and not t.resolved
       and not exists(select from recruitment.turns n where n.applicant_id=a.id and
         ((n.inbound_id<>t.inbound_id and n.received>=t.received)
         or (not n.resolved and (n.restricted or n.status in ('unknown','failed','sending')))))
       and (select count(*) from recruitment.turns p where p.applicant_id=a.id and p.claimed>now()-interval '1 hour')<$4
-    order by t.received,a.id`,[active,c.mode_since,attachmentHold,PERSONAL_BASE,CHECKED])
+    order by t.received,a.id`,[active,c.mode_since,attachmentHold,PERSONAL_BASE,CHECKED,FOLLOWUP_HELD,CHANNEL_HELD])
   const rows=candidates.rows
   const width=120
   const offset=rows.length>width ? (Math.floor(Date.now()/60000)*width)%rows.length : 0

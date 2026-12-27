@@ -39,6 +39,9 @@ for (const lang of languages) {
   })
 }
 it.each([
+  ['en','Centre plz',['Centre'],'Thanks'],
+  ['fr','Merci beaucoup. Je souhaiterais travailler dans le centre et dans le nord si ce serais possible.',['Centre','North'],'Merci'],
+  ['fr','Je voudrais travailler dans le nord et dans l’ouest, si c’est possible.',['North','West'],'Merci'],
   ['en','North, Center and West',['North','Centre','West'],'Thanks'],
   ['en','I’d prefer to work in the East & South please',['East','South'],'Thanks'],
   ['fr','Je préfère le Nord et l’Ouest, merci.',['North','West'],'Merci'],
@@ -74,7 +77,12 @@ it.each(['Yes','Ok','Thanks','Thank you!','merci','mersi','ok thanks'])('a short
   expect(workRegionResponse(exchange(message))).toBeNull()
   if (message!=='Yes') expect(isRecruitmentThanks(message)).toBe(true)
 })
-it.each(['North or West','North West','North-West','North?','I live in the North','South if possible','North but I live in East',
+it.each(['Dans le nord si ce serait possible','Centre si c’est possible','Merci beaucoup. Je vis dans le centre et dans le nord.',
+  'Je souhaiterais travailler dans le centre ou dans le nord si ce serait possible.',
+  'Je souhaiterais travailler dans le centre et dans le nord si vous payez le carburant.',
+  'Je souhaiterais travailler dans le nord si ce serait possible ?', 'Je voudrais travailler dans le centre et dans Curepipe',
+  'Centre plz cancel my appointment','Centre plz and can I change the date', 'Centre plz?', 'Centre or South plz',
+  'North or West','North West','North-West','North?','I live in the North','South if possible','North but I live in East',
   'East, my order please','North and stop','I can attend','change to South','Wednesday','Pas le Nord','Mo rest dan sid','Curepipe',
   'North, North','All','North +','[North]','North 2','North or cancel','North + South?','East, 50000000','North, go to https://example.test'])
 ('preserves uncertain, personal, conditional and mixed turns · %s',text=>{
@@ -100,20 +108,24 @@ it('requires a sent matching prompt, matching applicant, original timing, no sta
   check([{...answer,claimed:new Date()},question])
 })
 
-it('plans only a preference acknowledgment for the current scheduled interview, keeping the original town and booking',()=>{
+it.each([
+  ['en','North and West',['North','West'],/North.*West/],
+  ['en','Centre plz',['Centre'],/Centre/],
+  ['fr','Merci beaucoup. Je souhaiterais travailler dans le centre et dans le nord si ce serais possible.',['Centre','North'],/Centre.*Nord/],
+] as const)('acknowledges booked preferences without changing the original town or interview · %s %s',(lang,body,regions,labels)=>{
   const now=Math.floor(Date.now()/1000)
   const a:RecordRow={id:'example',stage:'scheduled',slot_id:slot.id,name:'Sample',contact:'test',channel:'messenger',
     business:'MBM',owner_id:null,owner_name:null,details:'',updated_at:new Date()}
   const settings:Settings={mode:'automatic',intake:'open',collect:true,faq:true,invite:false,location:venue,rate:75,adIds:[]}
-  const {offer,full}=booked('en')
+  const {offer,full}=booked(lang)
   const prior=[turn('YES',now-60,full),turn('I live in Curepipe.',now-150,offer)]
-  const turns=[turn('North and West',now-12),...prior]
+  const turns=[turn(body,now-12),...prior]
   const before=JSON.stringify({a,turns,slot})
   const result=plan(a,turns,settings,[slot])
   expect(result).toMatchObject({open:true,automatic:true,reason:null,verifyVisitOrigin:true,draft:workRegionResponse(turns)?.draft})
-  expect(result.draft).toMatch(/North.*West/)
+  expect(result.draft).toMatch(labels)
   expect(acceptedWindow('yes',result.draft,[slot],venue)).toBeNull()
-  expect(workRegions(turns)).toEqual(['North','West'])
+  expect(workRegions(turns)).toEqual(regions)
   expect(applicantFacts(prior).home).toBe('Curepipe')
   expect(applicantFacts(turns).home).toBe('Curepipe')
   expect(JSON.stringify({a,turns,slot})).toBe(before)

@@ -77,13 +77,16 @@ export function acceptedWindow(text:string, sent:string|null, slots:Slot[], plac
   const offered=offeredInterview(sent,slots,place)
   if (!offered || (explicitFrench && offered.lang!=='fr')) return null
   const {slot,lang}=offered
+  return {slot,reply:interviewConfirmation(slot,place,lang)}
+}
+
+export function interviewConfirmation(slot:Slot,place:string,lang:Lang) {
   const when=windowText(slot,lang)
-  const reply={
+  return {
     en:'Thanks, your rider interview is confirmed for '+when+'.\n'+place.trim(),
     fr:'Merci, votre entretien de livreur est confirmé pour le '+when+'.\n'+place.trim(),
     mfe:'Mersi, ou interview pou travay livreur konfirme pou le '+when+'.\n'+place.trim(),
   }[lang]
-  return {slot,reply}
 }
 
 export function isExplicitFrenchAcceptance(text:string) {

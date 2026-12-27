@@ -2,6 +2,8 @@ import type { Client } from 'pg'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import type { Turn } from './store'
 import { verifiedAdTextSql } from './ad-text'
+import { privateHistory } from './private-history'
+import { privateMedia } from './private-media'
 import { verifiedEdit } from './channel-edit'
 import { readerPrompt } from './channel-reader'
 import { channelReviewProof } from './channel-review-proof'
@@ -21,6 +23,7 @@ import { classifyRecruitment, isDirectRiderApplication, recruitmentGreetingLangu
 export type ReplyEvidence = 'answered' | 'finished' | 'failed' | 'staffAnswered'
 
 type Event = {
+  verifiedDocument:boolean
   editTarget:string|null, editedBody:string|null
   verifiedMedia:boolean, originalType:string, verifiedMessengerQuote:boolean
   registered:boolean
@@ -341,10 +344,12 @@ function intakeQuoteCandidate(turns:Turn[],events:Event[],tail:number) {
 // Fetch the business sender only for actual native reply-to candidates, in
 // one batch. A quoted ID by itself cannot establish the identity of a sender.
 async function verifiedQuoteSenders(db:Pick<Client,'query'>,histories:Map<string,Turn[]>,events:Event[]) {
-  const apps=Array.from(new Set(events.filter((e,i)=>e.quote && e.nativeText && e.channel==='whatsapp' && e.available &&
+  const staffForms=new Set(events.filter(e=>e.direction==='out' && e.externalProof && isStaffForm(e.body??''))
+    .map(e=>JSON.stringify([e.app,e.id])))
+  const apps=Array.from(new Set(events.filter((e,i)=>e.quote && e.nativeText && e.channel==='whatsapp' && (e.unowned || e.available) &&
     histories.get(e.app)?.some(t=>t.inbound_id===e.id) &&
     ((events[i+1]?.app!==e.app && (knownPrompt(events[i-1]?.body??'') || isStaffForm(events[i-1]?.body??''))) ||
-      histories.get(e.app)?.some(t=>t.outbound_id===e.quote && t.reply && reviewPrompt(t.reply)))).map(e=>e.app)))
+      staffForms.has(JSON.stringify([e.app,e.quote])) || histories.get(e.app)?.some(t=>t.outbound_id===e.quote && t.reply))).map(e=>e.app)))
   if (!apps.length) return new Map<string,string>()
   const b=AUTOPILOT_BUSINESSES
   const result=await db.query<{app:string,sender:string}>(`select a.id as app,
@@ -399,6 +404,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
   if (!histories.size) return
   for (const [latest] of histories.values()) {
     if (!latest) continue
+    delete latest.privateProof
     delete latest.correctedAnswer
     delete latest.channelProof
     delete latest.sourceCheck
@@ -526,7 +532,18 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
               'message',jsonb_build_object('type','text','text',jsonb_build_object('body',m.raw#>>'{edit,message,text,body}'))))
           then m.raw#>>'{edit,original_message_id}' end as "editTarget",
         case when m.type='edit' and length(m.raw#>>'{edit,message,text,body}') between 1 and 160
-          then m.raw#>>'{edit,message,text,body}' end as "editedBody"
+          then m.raw#>>'{edit,message,text,body}' end as "editedBody",
+        -- Only verify a captionless, original PDF. Never download a file or
+        -- infer details from its name, and never send it to a model.
+        coalesce(m.direction='in' and m.type='document' and m.status is null and m.ad_id is null
+          and m.raw->>'type'='document' and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id
+          and m.created_at=date_trunc('second',m.created_at)
+          and m.raw->>'timestamp'=extract(epoch from m.created_at)::bigint::text
+          and to_jsonb(m)->>'error' is null and nullif(to_jsonb(m)->>'media_id','')=m.raw#>>'{document,id}'
+          and m.raw#>>'{document,mime_type}'='application/pdf' and m.raw#>>'{document,filename}'=m.body
+          and m.body ~* '[.]pdf$' and m.raw->'_inbox'='{"contentSource":"webhook","provisionalTimestamp":false,"receiptOnly":false}'::jsonb
+          and (m.raw-array['_inbox','from_user_id','id','from','type','timestamp','document'])='{}'::jsonb
+          and ((m.raw->'document')-array['filename','mime_type','sha256','id'])='{}'::jsonb,false) as "verifiedDocument"
         from public.whatsapp_messages m where a.channel='whatsapp'
         and m.phone_number_id=case a.business when 'MBM' then $2 else $3 end and m.wa_id=a.contact
         order by m.created_at desc,m.id desc limit 32)
@@ -566,7 +583,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
           and nullif(raw#>>'{message,reply_to,mid}','') is not null
           and raw->>'timestamp'=floor(extract(epoch from created_at)*1000)::bigint::text
           and raw->'message'=jsonb_build_object('mid',mid,'text',body,'reply_to',jsonb_build_object('mid',raw#>>'{message,reply_to,mid}'))
-          and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text
+          and (raw-array['sender','recipient','timestamp','message'])='{}'::jsonb,false), null::text, null::text, false
         from public.messenger_messages m
         where a.channel='messenger' and page_id=case a.business when 'MBM' then $4 else $5 end and psid=a.contact
         order by created_at desc,mid desc limit 32)
@@ -618,6 +635,11 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
       else if (proof && (quoted || turns[0].reason!==RECHECK_QUOTE)) {
         turns[0].reviewProof=proof
         if (quoted) turns[0].verifiedIntakeQuote=true
+      }
+      const latest=turns[0]
+      if (latest && latest.inbound_id===m.id && !latest.status && latest.reviewProof!=='failed') {
+        if (privateHistory(turns,events.rows,i,senders.get(app))) latest.privateProof='text'
+        else if (privateMedia(turns,events.rows,i)) latest.privateProof='file'
       }
       const channel=channelReviewProof(turns,events.rows,i,senders.get(app),reviewPrompt)
       if (channel) turns[0].channelProof=channel
