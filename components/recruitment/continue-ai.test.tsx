@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseCommand } from '@/lib/recruitment/validation'
 import type { Applicant, Desk } from '@/lib/recruitment/contract'
 import { ApplicantDetail, Applicants, RecruitmentOverview } from './applicants'
-import { askToContinue, continuationNotice, hasDraft, reviewSummary } from './continue-ai'
+import { askToContinue, continuationNotice, ContinueAI, hasDraft, reviewLabel, reviewSummary } from './continue-ai'
 
 const person: Applicant = {
   id: '1', name: 'Sample applicant', channel: 'whatsapp', business: 'MBM', details: '', stage: 'new',
@@ -56,6 +56,7 @@ describe('Continue with AI', () => {
       const copy = text(html)
       expect(copy).toContain('Automatic review · On')
       expect(copy).toContain('Every minute, AI checks eligible chats after two minutes without a new message.')
+      expect(copy).toContain('It checks the original Messenger or WhatsApp conversation before replying.')
       expect(copy).toContain('Eligible 1 Queued for review 1 Blocked 2')
       expect(copy).toMatch(/Last scan 23 Dec,? 00:10:07 · Mauritius/)
       expect(copy).toContain('Automatic review ended without a reply in 1 chat. These remain visible.')
@@ -102,6 +103,47 @@ describe('Continue with AI', () => {
       { replyState: 'answered' }, { replyState: 'finished' }, { replyState: 'queued' }, { replyState: 'sending' },
       { sendStatus: 'failed' }, { sendStatus: 'unknown' }, { sendStatus: 'sending' }]
     expect(reviewSummary(protectedCases.map(change => ({ ...person, ...change })), 'automatic').ids).toEqual([])
+  })
+
+  it.each(['channel', 'unclear'] as const)('explains each original source check in the %s list and applicant detail', aiReview => {
+    const labels = {
+      edit: 'Edited answer', removed: 'Deleted message',
+      media: 'Photo or voice note', quoted: 'Reply to an earlier message', earlier: 'Earlier message unresolved',
+      unavailable: 'Content unavailable', reaction: 'Reaction only', activity: 'Outside activity',
+      receipt: 'Acknowledgement only', text: 'More context needed', unverified: 'Unverified reply',
+      response: 'Possible answer', mixed: 'Possible customer issue',
+    } satisfies Record<NonNullable<Applicant['sourceCheck']>, string>
+    const applicants = (Object.keys(labels) as Array<keyof typeof labels>).map(sourceCheck => ({
+      ...person, aiReview, sourceCheck, id: sourceCheck, reason: 'Check the original message and any attachments.',
+    }))
+    const source: Desk = {...desk, applicants, background: {enabled: true, lastScan: '', queued: 0, checked: 0}}
+    const save = vi.fn(async () => true)
+    const summary = text(renderToStaticMarkup(<ContinueAI desk={source} save={save} />))
+    expect(summary).toContain('Why chats are blocked')
+    expect(reviewSummary(applicants, 'automatic')).toMatchObject({ids: [], blocked: applicants.length})
+    for (const applicant of applicants) {
+      const expected = labels[applicant.sourceCheck]
+      expect(summary).toContain(expected + ' 1')
+      expect(reviewLabel(applicant, 'automatic')).toBe(expected)
+      const detail = renderToStaticMarkup(<ContinueAI desk={source} person={applicant} save={save} />)
+      expect(detail).toContain(expected)
+      expect(detail).not.toContain('<button')
+    }
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('keeps delivery and access restrictions and completed review reasons ahead of text checks', () => {
+    for (const aiReview of ['delivery', 'paused', 'closed', 'protected', 'eligible', undefined] as const) {
+      const original = {...person, aiReview}
+      expect(reviewLabel({...original, sourceCheck: 'media'}, 'automatic')).toBe(reviewLabel(original, 'automatic'))
+    }
+    expect(reviewLabel({...person, aiReview: 'channel', sourceCheck: 'new-source' as Applicant['sourceCheck']}, 'automatic')).toBe('Check original chat')
+    for (const reason of ['Automatic review ended without a verified reply.', 'No reply sent. Check the original conversation before following up.']) {
+      expect(reviewLabel({...person, reason, aiReview: 'channel', sourceCheck: 'text'}, 'automatic')).toBe('No verified reply')
+    }
+    for (const replyState of ['queued', 'sending', 'answered', 'finished', 'other'] as const) {
+      expect(reviewLabel({...person, replyState, aiReview: 'unclear', sourceCheck: 'text'}, 'automatic')).toBeNull()
+    }
   })
 
   it('uses only the first 500 eligible IDs, never submits without consent, and leaves a larger batch visible', async () => {

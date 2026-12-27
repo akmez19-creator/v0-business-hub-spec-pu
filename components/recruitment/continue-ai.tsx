@@ -6,9 +6,20 @@ import type { Save } from './applicants'
 import s from './panel.module.css'
 
 const reasons = {
+  edit: ['Edited answer', 'WhatsApp shows an edit. AI couldn’t verify the corrected answer against the original message.'],
+  removed: ['Deleted message', 'The sender removed a message. AI won’t act on the missing text.'],
+  media: ['Photo or voice note', 'The original chat contains a photo or voice note. AI still needs enough context to reply.'],
+  quoted: ['Reply to an earlier message', 'AI couldn’t confirm which earlier question the applicant answered.'],
+  content: ['Content unavailable', 'AI couldn’t retrieve the message content. Check the original chat in Messenger or WhatsApp.'],
+  reaction: ['Reaction only', 'A reaction alone doesn’t confirm an answer or an interview.'],
+  receipt: ['Acknowledgement only', 'The chat shows an acknowledgement. AI couldn’t verify a follow-up.'],
+  unverified: ['Unverified reply', 'AI couldn’t verify who sent the reply or whether it went through. Check the chat before replying again.'],
+  response: ['Possible answer', 'Someone replied outside Recruitment. AI couldn’t confirm that the reply answered the applicant’s question.'],
+  mixed: ['Possible customer issue', 'The chat may include a customer request. Check the original conversation before continuing recruitment.'],
+  text: ['More context needed', 'AI verified the message text but couldn’t determine the next recruitment step.'],
   attachment: ['Original message needed', 'Recruitment could not verify this text or attachment. Check the original before replying.'],
   earlier: ['Earlier message unresolved', 'An earlier message or attachment still needs verification.'],
-  outside: ['Outside activity', 'A reply outside Recruitment could not be verified as an answer.'],
+  outside: ['Outside activity', 'Someone replied outside Recruitment. Check the original chat to avoid a duplicate reply.'],
   scheduled: ['Booked follow-up', 'A message needs review after booking. The existing appointment stays in place.'],
   held: ['No verified reply', 'The review ended without a reply. The applicant is still visible.'],
   delivery: ['Check delivery', 'A send failed or delivery is uncertain. Check the original chat before retrying.'],
@@ -29,9 +40,16 @@ function status(a: Applicant, mode: Settings['mode']): Blocked | 'eligible' | nu
   if (!a.aiReview) return 'unavailable'
   if (a.aiReview==='closed' && a.stage==='scheduled' && a.slotId && !a.reason?.startsWith('Reply window closed')) return 'scheduled'
   if (a.aiReview==='channel' || a.aiReview==='unclear') {
+    if (a.sourceCheck && a.sourceCheck !== 'text') {
+      if (a.sourceCheck === 'unavailable') return 'content'
+      if (a.sourceCheck === 'activity') return 'outside'
+      // An older tab may receive a newer source code. Keep the generic block.
+      if (Object.hasOwn(reasons, a.sourceCheck)) return a.sourceCheck
+    }
     if (a.reason?.startsWith('Automatic review ended') || a.reason?.startsWith('No reply sent.')) return 'held'
     if (a.reason?.startsWith('A reply outside Recruitment')) return 'outside'
     if (a.reason?.startsWith('Review earlier recruitment')) return 'earlier'
+    if (a.sourceCheck === 'text') return 'text'
     if (a.reason?.startsWith('Check the original message and any attachments')) return 'attachment'
   }
   if (a.aiReview !== 'eligible') return a.aiReview
@@ -130,7 +148,7 @@ export function ContinueAI({ desk, person, save }: { desk: Desk, person?: Applic
         <h3>{label}</h3>
         <small id={description}>
           {background ? automatic
-            ? 'Every minute, AI checks eligible chats after two minutes without a new message. It may send a reply.'
+            ? 'Every minute, AI checks eligible chats after two minutes without a new message. It checks the original Messenger or WhatsApp conversation before replying.'
             : 'Automatic review is off. Check the current recruitment settings.'
             : singleBlock ? reasons[singleBlock][1]
             : count ? (person ? '' : 'Across all filters. ') + 'AI checks the latest messages and may send a reply.'
