@@ -1416,3 +1416,68 @@ it('checks a masked pay question against the original hours and pay pair while k
   await pg.exec("update recruitment.turns set body='different history'")
   expect(await result(row)).toEqual(row)
 })
+
+it('recognises the two-line rider pay question quoting only the delivered questionnaire',async()=>{
+  const row=await questionnaireExchange(hoursPrompt,jobSequences[1].lines)
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{context}','{\"id\":\"2\"}') where id='7'")
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  await claim(7,'[Recruitment and customer enquiry]',true)
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  await pg.exec("update whatsapp_messages set status='failed' where id='2'")
+  expect(await result(row)).toEqual(row)
+  await pg.exec("update whatsapp_messages set status='read' where id='2'; update whatsapp_messages set raw=jsonb_set(raw,'{context,id}','\"4\"') where id='7'")
+  expect(await result(row)).toEqual(row)
+})
+
+const hiringGreeting='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
+const formAcknowledgement='Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
+const basicForm='Sample Applicant\n30\nRose Belle\n50000000\nD/licence both\nOwn vehicle\nSmall family car\nPart time'
+const correctedForm=basicForm.replace('30','30 yrs')
+async function amendForm(ack:boolean,original:string,edit:string) {
+  await adReviewFixture()
+  await wa(2,LEGACY_STAFF_FORM,'out','text','read')
+  await reviewMessage(original,'text',{},3)
+  if(ack) await wa(4,formAcknowledgement,'out','text','read')
+  const row=await reviewMessage('','edit',{edit:{original_message_id:'3',message:{type:'text',text:{body:edit}}}},5)
+  return {...row,...afterAd,lastOutboundText:ack?formAcknowledgement:LEGACY_STAFF_FORM}
+}
+it.each([true,false])('reviews the complete form and its short edit, with a receipt %s',async ack=>{
+  const row=await amendForm(ack,basicForm,correctedForm)
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{edit,original_message_id}','\"other\"') where id='5'")
+  expect(await result(row)).toEqual(row)
+})
+it.each([[basicForm,correctedForm+'\nWhere is my order?'],['A parcel for me',correctedForm],
+  [basicForm+'\nI want a fan',correctedForm],[basicForm,'Stop contacting me'],[basicForm,correctedForm+'\nI want to cancel']])(
+  'preserves customer questions on either version of a form · %#',async(a,b)=>{
+    const row=await amendForm(true,a,b)
+    expect(await result(row)).toEqual(row)
+  })
+async function withdrawJob(prompt:string,a:string,b:string) {
+  await adReviewFixture()
+  await wa(2,hiringGreeting,'out','text','read')
+  if(prompt!==hiringGreeting) await wa(3,prompt,'out','text','read')
+  await reviewMessage(a,'text',{},4)
+  await reviewMessage(b,'text',{},5)
+  const row=await reviewMessage('','revoke',{revoke:{original_message_id:'5'}},6)
+  return {...row,...afterAd,lastOutboundText:prompt}
+}
+it.each([
+  [hiringGreeting,'No vehicle','Example road Rose Hill'],
+  ['Thanks for the details. Which town or village do you live in? Do you have a valid driving licence?',
+    'Yes I have my driving licence','Lived in plaine Wilhems curepipe'],
+  ['Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?',
+    'Currently jobless. Have a degree in business. Anything would be suitable for the moment.','No vehicle'],
+])('keeps the deleted job answer visible without claiming or reviving it · %#',async(prompt,a,b)=>{
+  const row=await withdrawJob(prompt,a,b)
+  const view=await result(row)
+  expect(view).toEqual({...row,jobAdReview:true})
+  expect(await pg.query('select * from recruitment.turns')).toMatchObject({rows:[]})
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{revoke,original_message_id}','\"other\"') where id='6'")
+  expect(await result(row)).toEqual(row)
+})
+it.each(['Deliver to Example road','I want my order','Refund','Road fan','Stop','Cancel my order','Do you ship to Bath Road?'])(
+  'customer issues stay visible when a later message is withdrawn · %#',async text=>{
+    const row=await withdrawJob(hiringGreeting,'No vehicle',text)
+    expect(await result(row)).toEqual(row)
+  })

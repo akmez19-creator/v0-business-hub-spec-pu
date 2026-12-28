@@ -505,16 +505,20 @@ function areaPreference(text:string) {
 // No deleted text is used as the current answer or as booking consent.
 function questionnaireFollowup(events:Event[], boundary:number, source:Event) {
   const prompt=events[boundary]
-  if (!prompt?.receipt_ok || prompt.created_at<=source.created_at ||
-      !events.slice(boundary).some(m=>m.direction==='out' && m.provider_confirmed && m.receipt_ok &&
-        m.plain && m.body && isStaffForm(m.body) && m.created_at>source.created_at)) return false
+  if (!prompt?.receipt_ok || prompt.created_at<=source.created_at) return false
+  const form=events.slice(boundary).find(m=>m.direction==='out' && m.provider_confirmed && m.receipt_ok &&
+    m.plain && m.body && isStaffForm(m.body) && m.created_at>source.created_at && !m.id.startsWith('local-'))
+  if (!form) return false
   const burst=events.slice(0,boundary)
   const [answer,prior,original]=burst
+  // An applicant can quote the remuneration section of the staff form
+  // when replying to the later question about their working hours.
+  const quotesForm=answer.review_target===form.id && form.created_at<prompt.created_at
   if (burst.length<2 || burst.length>3 || new Set(burst.map(m=>m.id)).size!==burst.length ||
       burst.some((m,i)=>!m.id || m.id===prompt.id || m.created_at<=events[i+1].created_at ||
         m.direction!=='in' || m.other_ad || m.source || m.pending_delivery ||
         (m.kind!=='revoke' && (m.kind!=='text' || !m.plain || !m.body || !m.reviewable ||
-          (m.review_target ? m.review_target!==prompt.id : !m.original) ||
+          (m.review_target ? m.review_target!==prompt.id && !(i===0 && quotesForm) : !m.original) ||
           possiblePurchase(m.body) || isAfterSalesMessage(m.body) || isCancellationRequest(m.body))))) return false
 
   const previous=prompt.body!.trim()
@@ -524,7 +528,7 @@ function questionnaireFollowup(events:Event[], boundary:number, source:Event) {
     // can be listed for review. Never unmask or release a restricted turn.
     if (!prior.blocked && (!answer.blocked || answer.masked_pay_candidate) &&
         isRiderPayPair(prior.body!.trim(),answer.body!.replace(/[\r\n]+/g,' ').trim(),previous)) return true
-    if (prior.blocked || answer.blocked) return false
+    if (quotesForm || prior.blocked || answer.blocked) return false
     const receipt=events[boundary+1]
     return /^will get back to you[.!]*$/i.test(previous) && receipt?.direction==='out' &&
       receipt.receipt_ok && receipt.provider_confirmed && /^noted[.!]*$/i.test(receipt.body?.trim()??'') &&
@@ -532,11 +536,71 @@ function questionnaireFollowup(events:Event[], boundary:number, source:Event) {
       /^(?:thanks? you+|thanks+)[.!]*$/i.test(prior.body!.trim()) &&
       /^(?:please )?let me know if i can start as soon as possible[.!]*$/i.test(answer.body!.trim())
   }
-  if (burst.length!==3 || burst.some(m=>m.blocked) || answer.kind!=='text' || original.kind!=='text' ||
+  if (quotesForm || burst.length!==3 || burst.some(m=>m.blocked) || answer.kind!=='text' || original.kind!=='text' ||
       prior.kind!=='revoke' || prior.review_target!==original.id || !prior.reviewable ||
       !/^Thanks for sending your rider application\. (?:I can’t confirm evening shifts yet\. )?Do you have a valid driving licence\?$/i.test(previous)) return false
   const years=/^yes (?:over(?:dose)? )?(\d{1,2}) years?[.!]*$/i.exec(original.body!.trim())
   return !!years && years[1]===/^yes (\d{1,2}) years? plus[.!]*$/i.exec(answer.body!.trim())?.[1]
+}
+
+// This is a list hint only. Do not copy any applicant details into an
+// application. An amended form must still be a form on both sides of the edit.
+function jobFormShape(value:string) {
+  if (!value || value.length>800 || /[?@#]|https?:|\b(?:confirm|attend|book|reschedule|interview|send|deliver to|price|money|payment|product|cmd|delivery date|commande|tracking|delivery fee|complaint|disappoint\w*|problem|item|wallet|glue|fan|rs)\b/i.test(value) ||
+      protectedInput(value)) return false
+  const lines=value.trim().split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
+  return lines.length>=6 && lines.length<=16 &&
+    lines.some(s=>/^(?:\+?230[\s-]?)?5(?:[ -]?\d){7}$/.test(s)) &&
+    /\blicen[cs]e\b/i.test(value) && /\b(?:full|part)[ -]?time\b/i.test(value) &&
+    /\b(?:own vehicle|delivery experience|experience (?:in )?delivery)\b/i.test(value)
+}
+
+function jobFormEdit(events:Event[],boundary:number,source:Event) {
+  const [change,prior]=events
+  if (change.kind!=='edit' || !change.review_target || !change.edit_text || !change.reviewable ||
+      change.source || change.other_ad || change.blocked || change.pending_delivery) return false
+  const receipt=boundary===1 && prior.body==='Thanks for sending your rider application details. Our recruitment team will review them. No need to send them again.'
+  if (!receipt && boundary!==2) return false
+  const original=events[receipt ? 2 : 1], form=events[receipt ? 3 : 2]
+  if (!original?.body || !form?.body || !form.provider_confirmed || !form.receipt_ok ||
+      form.direction!=='out' || !form.plain || !isStaffForm(form.body) || form.created_at<=source.created_at ||
+      original.id!==change.review_target || original.direction!=='in' || original.kind!=='text' ||
+      !original.reviewable || !original.original || original.other_ad || original.source || original.blocked ||
+      original.pending_delivery || original.created_at<=form.created_at || original.created_at>=change.created_at ||
+      (receipt && (!prior.receipt_ok || original.created_at>=prior.created_at || prior.created_at>=change.created_at))) return false
+  return jobFormShape(original.body) && jobFormShape(change.edit_text)
+}
+
+const firstRiderQuestion='Thanks for getting in touch about rider recruitment. Do you have your own vehicle? Which town or village do you live in?'
+
+// A withdrawal keeps the chat open for review. Neither of the two answers
+// may be used for sales, scheduling or updating an applicant from this hint.
+function jobWithdrawal(events:Event[], boundary:number, source:Event) {
+  if (boundary!==3) return false
+  const [withdrawal,second,first,prompt]=events
+  if (withdrawal.kind!=='revoke' || !withdrawal.reviewable ||
+      ![first.id,second.id].includes(withdrawal.review_target??'') ||
+      !prompt.receipt_ok || prompt.created_at<=source.created_at ||
+      !events.slice(boundary).some(m=>m.direction==='out' && m.receipt_ok && m.provider_confirmed &&
+        m.body===firstRiderQuestion && m.created_at>source.created_at) ||
+      events.slice(0,boundary).some((m,i)=>m.direction!=='in' || !m.id || m.source || m.other_ad ||
+        m.blocked || m.pending_delivery || m.created_at<=events[i+1].created_at) ||
+      [first,second].some(m=>m.kind!=='text' || !m.body || !m.original || !m.reviewable ||
+        protectedInput(m.body) || /\b(?:deliver\w*|ship\w*|send|item|price|payment|buy|my order|parcel|rs|wallet|glue|fan|cod|disappoint\w*)\b/i.test(m.body))) return false
+  const a=first.body!.trim(), b=second.body!.trim()
+  if (prompt.body===firstRiderQuestion && /^no vehicle[.!]?$/i.test(a)) {
+    // A street given after the location question is sensitive. A deletion
+    // must point at that answer, and never creates an address or a pin.
+    return withdrawal.review_target===second.id && /^[a-zÀ-ž '-]{3,72}$/i.test(b) &&
+      /\b(?:road|street|lane|rue|chemin)\b/i.test(b)
+  }
+  if (prompt.body==='Thanks for the details. Which town or village do you live in? Do you have a valid driving licence?') {
+    return /^(?:yes )?i have (?:my |a )?driving licen[cs]e[.!]?$/i.test(a) &&
+      /^i? ?lived? in [a-zÀ-ž '-]{3,50}$/i.test(b)
+  }
+  return prompt.body==='Thanks for the details. Do you have a valid driving licence? Are you looking for full-time or part-time work?' &&
+    /^(?:ofc[. ]+)?currently jobless[. ]+have a degree in [a-z ]{3,30}\. anything would be suitable for the moment[.!]?$/i.test(a) &&
+    /^no vehicle[.!]?$/i.test(b)
 }
 
 function applyReview(row:Summary, events:Event[]) {
@@ -567,7 +631,8 @@ function applyReview(row:Summary, events:Event[]) {
   // A restricted application answer must remain restricted. A match here
   // only puts the exchange in checks. The original ad, staff form and reply
   // remain mandatory even when the sender has no eligible turn to recover.
-  if (registered && boundary>0 && questionnaireFollowup(events,boundary,source)) return true
+  if (registered && boundary>0 && (questionnaireFollowup(events,boundary,source) ||
+      jobFormEdit(events,boundary,source) || jobWithdrawal(events,boundary,source))) return true
   if (!ad && !exact) return false
   if (!prompt || currentAd || !prompt.receipt_ok || (source && !ad)) return false
   const region=!!workRegionLanguage(previous)
