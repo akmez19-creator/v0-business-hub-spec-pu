@@ -6,6 +6,7 @@ import { isWorkApplicationQuestion } from './work-pattern'
 import { verifiedShiftExchange, verifiedShiftQuestionSql } from './shift-exchange'
 import { verifyNoticeOpening, captureSql, captureReferralSql } from './capture-notice'
 import { receivedApplication, answeredReceipt } from './received-application'
+import { heldEvidence } from './held-question'
 import { privateHistory } from './private-history'
 import { deferredRegionQuestions, verifiedRoutineQuestion } from './routine-question'
 import { verifiedRepeatGreeting } from './repeat-greeting'
@@ -518,6 +519,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
     const latest=history[0]
     for (const t of history) { delete t.displayEvent; delete t.hasUpload }
     if (!latest) continue
+    delete latest.heldEvidence
     delete latest.uploadIntake
     delete latest.overlap
     delete latest.noticeOpening
@@ -867,6 +869,10 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         if (quoted) turns[0].verifiedIntakeQuote=true
       }
       const latest=turns[0]
+      if (latest && !latest.status && m.available) {
+        const held=heldEvidence(turns,events.rows.slice(start,i+1))
+        if (held) latest.heldEvidence=held
+      }
       if (latest && latest.inbound_id===m.id && !latest.status && latest.reviewProof!=='failed') {
         if (verifiedWorkPair(turns,events.rows,i)) latest.workPair=true
         if (verifiedShiftExchange(turns,events.rows,i)) latest.shiftExchange=true

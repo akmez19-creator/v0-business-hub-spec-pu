@@ -7,6 +7,11 @@ const labels:Record<Check['state'], string>={
   waiting:'No later reply found',eligible:'Eligible for recheck',later_reply:'Later reply',newer:'Newer message',
   uncertain:'Check delivery',unverified:'Check original',protected:'Protected',closed:'Window or stage closed',paused:'Paused',
 }
+const checks:Record<Check['automatic'],string>={
+  eligible:'Eligible for recheck',blocked:'Automatic reply blocked',held:'Check attempted · no confirmed reply',
+  unknown:'Recheck status unavailable',unrecorded:'No recheck recorded',waiting:'Waiting for another check',
+  protected:'Checked and skipped',reserved:'Reserved · verify delivery',
+}
 const base='/dashboard/mega-ai?view=fixes'
 const panel='min-w-0 rounded-2xl border bg-card p-4 sm:p-5'
 const quiet='text-sm leading-relaxed text-muted-foreground'
@@ -15,10 +20,10 @@ const time=(at:string)=>new Intl.DateTimeFormat('en-GB',{timeZone:'Indian/Maurit
 const pageSize=20
 const filters=['All','Sales','Recruitment'] as const
 type Area=typeof filters[number]
-export function filterCases(rows:Check[],area:Area,state:string,plan:string,search:string) {
+export function filterCases(rows:Check[],area:Area,state:string,plan:string,search:string,automatic='') {
   const q=search.trim().toLowerCase().replace(/^#/,'')
-  return rows.filter(r=>(area==='All'||area===r.area) && (!state||state===r.state) && (!plan||r.plan===plan) &&
-    (!q||[r.id,r.business,r.channel,r.reason,r.detail,labels[r.state]].some(value=>value.toLowerCase().includes(q))))
+  return rows.filter(r=>(area==='All'||area===r.area) && (!state||state===r.state) && (!plan||r.plan===plan) && (!automatic||automatic===r.automatic) &&
+    (!q||[r.id,r.business,r.channel,r.reason,r.detail,labels[r.state],checks[r.automatic],r.checkReason??''].some(value=>value.toLowerCase().includes(q))))
 }
 
 type FixOption={id:string,title:string,area:'sales'|'rider',threads:number,scenarios:number}
@@ -26,27 +31,33 @@ export function CaseReview({report,fixes}:{report:CaseReport|null,fixes?:FixOpti
   const [area,setArea]=useState<Area>('All')
   const [state,setState]=useState('')
   const [plan,setPlan]=useState('')
+  const [automatic,setAutomatic]=useState('')
   const [search,setSearch]=useState('')
   const [page,setPage]=useState(0)
   const summary=useMemo(()=>{
     const rows=report?.rows??[]
     const byPlan=new Map(report?.plans.map(f=>[f.key,f]))
     const tally=new Map<string,number>()
-    for(const row of rows) if (area==='All'||row.area===area) tally.set(row.state,(tally.get(row.state)??0)+1)
-    return {byPlan,tally,filtered:filterCases(rows,area,state,plan,search)}
-  },[report,area,plan,state,search])
+    const progress=new Map<string,number>()
+    for(const row of rows) if (area==='All'||row.area===area) {
+      tally.set(row.state,(tally.get(row.state)??0)+1)
+      progress.set(row.automatic,(progress.get(row.automatic)??0)+1)
+    }
+    return {byPlan,tally,progress,filtered:filterCases(rows,area,state,plan,search,automatic)}
+  },[report,area,plan,state,search,automatic])
 
   if(!report) return <section role="alert" className={panel}>
     <h1 className="font-semibold">Case review unavailable</h1>
     <p className={quiet}>The full list could not be verified. No cases were cleared. Existing workers run independently.</p>
     <a className="mt-3 inline-block underline" href={base}>Try again</a>
   </section>
-  const {rows,plans,sales,applicants,threads,recovery}=report
-  const {filtered,tally,byPlan}=summary
+  const {rows,plans,sales,applicants,threads,recovery,background,capacity,reviewSent}=report
+  const {filtered,tally,progress,byPlan}=summary
   const count=(stage:Check['state'])=>rows.filter(x=>x.state===stage).length
+  const total=(status:Check['automatic'],team?:Area)=>rows.filter(r=>r.automatic===status&&(!team||team===r.area)).length
   const first=page*pageSize
   function reset(next:Area='All',group='') {
-    setArea(next);setPlan(group);setPage(0);setState('');setSearch('')
+    setArea(next);setPlan(group);setPage(0);setState('');setSearch('');setAutomatic('')
   }
   const shownPlans=plans.filter(p=>area==='All'||p.area===area)
   const focus=byPlan.get(plan)
@@ -64,7 +75,7 @@ export function CaseReview({report,fixes}:{report:CaseReport|null,fixes?:FixOpti
       <div className="grid grid-cols-2 gap-4 border-y border-white/15 py-4 md:grid-cols-4">
         {[[sales,'Sales holds',threads+' distinct chats'],[applicants,'Recruitment reviews',count('eligible')+' eligible for recheck'],
           [previous,'Later activity',count('later_reply')+' replies · '+count('newer')+' newer messages'],
-          [rows.length,report.channelChecks?'Cases checked':'Cases listed',plans.length+' next steps']].map(([n,label,tip])=>
+          [rows.length,'Cases listed',plans.length+' next steps']].map(([n,label,tip])=>
           <div key={label}><div className="text-2xl font-semibold tabular-nums">{n}</div><p className="text-sm">{label}</p><p className="mt-1 text-xs text-teal-100">{tip}</p></div>)}
       </div>
       {report.channelChecks
@@ -83,13 +94,32 @@ export function CaseReview({report,fixes}:{report:CaseReport|null,fixes?:FixOpti
         })}
       </div>
     </header>
-    <section className={panel+' flex flex-wrap items-center justify-between gap-3'}>
-      <div className="min-w-0 flex-1 basis-72">
-        <h2 className="font-semibold">Automatic follow-up</h2>
-        <p className={quiet}>Sales and Recruitment recheck eligible private messages before replying. Opening this list never sends a reply.</p>
-        <p className="mt-1 text-sm font-medium">{report.jobs?'Job clarification on linked WhatsApp holds · '+report.jobs.sent+' sent · '+report.jobs.other+' without a verified send':'Recruitment clarification totals unavailable'}</p>
-        <p className="mt-1 text-sm font-medium">{recovery?'Sales product clarifications on recent holds · '+recovery.sent+' sent · '+recovery.other+' pending or uncertain':'Sales clarification totals unavailable'}</p>
+    <section className={panel}>
+      <h2 className="font-semibold">Automatic checks</h2>
+      <p className={quiet}>Opening this list never sends a reply. Filter by automatic check below to see why a case stayed on hold.</p>
+      <div className="mt-3 grid gap-4 md:grid-cols-2">
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold">Sales · 24-hour period above</h3>
+          {reviewSent==null ? <p className={quiet}>Sales recheck totals unavailable</p> : <>
+            <p className="text-sm tabular-nums">{total('protected')} checked and skipped · {total('waiting')} waiting for another check · {total('reserved')} reserved</p>
+            <p className={quiet}>{total('unrecorded')} without a recorded recheck · {total('unknown','Sales')} unavailable</p>
+            <p className={quiet}>{reviewSent} sent after rechecking and no longer listed as holds</p>
+          </>}
+          <p className={quiet}>Sales checks eligible private messages in batches as capacity allows. Verify delivery before retrying a reserved reply.</p>
+        </div>
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold">Recruitment · {background?background.enabled?'On':'Off':'Status unavailable'}</h3>
+          <p className="text-sm tabular-nums">{total('eligible')} eligible · {total('blocked')} blocked · {total('held')} attempted without a confirmed reply · {total('unknown','Recruitment')} unavailable</p>
+          {background&&<p className={quiet}>{background.queued} queued separately for review · {Number.isFinite(Date.parse(background.lastScan))?'Last scan '+time(background.lastScan):'Last scan unavailable'}</p>}
+          {capacity&&<p className={quiet}>{capacity.used} of {capacity.limit} reply attempts used in the last hour</p>}
+          {report.commentReview&&<p className={quiet}>Job comments · Private replies {report.commentReview.privateSent} · Public notes {report.commentReview.notes} · To verify {report.commentReview.unconfirmed}</p>}
+        </div>
       </div>
+      <details className="mt-3 border-t pt-3 text-sm">
+        <summary className="cursor-pointer font-medium">Other clarifications linked to Sales records</summary>
+        <p className={'mt-2 '+quiet}>{report.jobs?'WhatsApp job enquiries · '+report.jobs.sent+' sent · '+report.jobs.other+' without a verified send':'Recruitment clarification totals unavailable'}</p>
+        <p className={quiet}>{recovery?'Product questions · '+recovery.sent+' sent · '+recovery.other+' pending or uncertain':'Sales clarification totals unavailable'}</p>
+      </details>
     </section>
     <section className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -144,7 +174,7 @@ export function CaseReview({report,fixes}:{report:CaseReport|null,fixes?:FixOpti
       <section className={panel} aria-label="Case details">
         <div className="flex flex-wrap items-center justify-between gap-1">
           <h2 className="font-semibold" aria-live="polite">{filtered.length} {filtered.length===1?'case':'cases'}{focus?' · '+focus.title:''}</h2>
-          {(search||plan||state) && <button className="min-h-9 text-sm underline" onClick={()=>reset(area)}>Clear filters</button>}
+          {(search||plan||state||automatic) && <button className="min-h-9 text-sm underline" onClick={()=>reset(area)}>Clear filters</button>}
         </div>
         {focus && <p className={'mt-1 '+quiet}>{focus.next}</p>}
         <div className="my-3 flex flex-wrap gap-2">
@@ -154,6 +184,11 @@ export function CaseReview({report,fixes}:{report:CaseReport|null,fixes?:FixOpti
             value={state} onChange={e=>{setState(e.target.value);setPage(0)}}>
             <option value="">All results</option>
             {Object.entries(labels).map(([key,label])=>tally.has(key)&&<option key={key} value={key}>{label} ({tally.get(key)})</option>)}
+          </select>
+          <select aria-label="Filter by automatic check" className="min-h-11 max-w-full rounded-xl border bg-background px-3 text-sm"
+            value={automatic} onChange={e=>{setAutomatic(e.target.value);setPage(0)}}>
+            <option value="">All automatic checks</option>
+            {Object.entries(checks).map(([key,label])=>progress.has(key)&&<option key={key} value={key}>{label} ({progress.get(key)})</option>)}
           </select>
         </div>
         {filtered.length>pageSize && <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
@@ -171,6 +206,9 @@ export function CaseReview({report,fixes}:{report:CaseReport|null,fixes?:FixOpti
           </div>
           <h3 className="mt-2 text-sm font-semibold first-letter:uppercase">{r.reason}</h3>
           <p className={quiet}>{r.detail}</p>
+          {r.automatic!=='eligible'&&<p className="mt-1 text-sm font-medium">
+            {checks[r.automatic]}{r.checkedAt&&' · '+time(r.checkedAt)}{r.checkReason&&' · '+r.checkReason}
+          </p>}
           {!focus&&r.detail!==byPlan.get(r.plan)?.next&&<p className="mt-1 text-sm leading-relaxed">{byPlan.get(r.plan)?.next}</p>}
           {r.area==='Sales' && <a className="mr-4 mt-2 inline-flex min-h-8 items-center gap-1 text-sm font-semibold text-teal-800 hover:underline dark:text-teal-200" href={'/dashboard/inbox?hold='+encodeURIComponent(r.id)} target="_blank" rel="noopener noreferrer">Lead Desk<ArrowUpRight size={15}/></a>}
           <a href={r.href} target="_blank" rel="noopener noreferrer" className="mt-2 inline-flex min-h-8 items-center gap-1 text-sm font-semibold text-teal-800 hover:underline dark:text-teal-200">{r.area==='Sales'?'Review decision':'View application'}<ArrowUpRight size={15}/></a>

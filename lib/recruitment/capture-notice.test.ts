@@ -24,6 +24,7 @@ beforeAll(async()=>{
     create table whatsapp_conversations(phone_number_id text,wa_id text,display_phone text);
     create table whatsapp_messages(phone_number_id text,wa_id text,id text,direction text,body text,created_at timestamptz,
       raw jsonb,ad_id text,ad_headline text,type text,status text,media_id text);`)
+  await pg.exec(readFileSync('scripts/sql/20261011_inbox_ai_agent.sql','utf8'))
   await pg.exec(readFileSync('scripts/sql/20261225_recruitment.sql','utf8'))
 },30000)
 beforeEach(async()=>{

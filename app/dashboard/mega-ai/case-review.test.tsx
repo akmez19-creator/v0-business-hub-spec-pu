@@ -1,7 +1,9 @@
 import { expect, it, vi, beforeEach } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { CaseReview, filterCases } from './case-review'
-import { classify, period, reviewEveryCase } from '@/lib/mega-ai/case-review'
+import { PGlite } from '@electric-sql/pglite'
+import type { Client } from 'pg'
+import { classify, period, reviewEveryCase, salesReviews, recoveries } from '@/lib/mega-ai/case-review'
 import type { SalesCase } from '@/lib/mega-ai/sales-cases'
 import type { Applicant, Desk } from '@/lib/recruitment/contract'
 import { linkedApplicant } from '@/components/recruitment/panel'
@@ -119,4 +121,54 @@ it('recognises a fresh overview time only and a single applicant from the authen
   expect(linkedApplicant(desk([person]),q+'&applicant='+person.id)).toBeUndefined()
   expect(linkedApplicant(desk([]),q)).toBeUndefined()
   expect(linkedApplicant({...desk([person]),role:'storekeeper'},q)).toBeUndefined()
+})
+
+it('keeps Recruitment checks distinct from eligibility, blocked applications and the separate queue',()=>{
+  const r=classify([],{
+    ...desk([{...person,id:'1',reviewedWithoutReply:true},{...person,id:'2',aiReview:'eligible'},
+      {...person,id:'3',aiReview:'protected'},{...person,id:'4',replyState:'queued'}]),
+    background:{lastScan:at,enabled:true,queued:1,checked:1},capacity:{used:7,limit:240,queued:3},
+  })
+  expect(r.applicants).toBe(3)
+  expect(filterCases(r.rows,'Recruitment','','','','held').map(row=>row.id)).toEqual(['1'])
+  const html=renderToStaticMarkup(<CaseReview report={{...r,at,until:at,recovery:null,jobs:null,channelChecks:true}}/>)
+  for (const text of ['1 eligible · 1 blocked · 1 attempted without a confirmed reply','Check attempted · no confirmed reply','1 queued separately for review',
+    '7 of 240 reply attempts','Reply to an earlier message','Filter by automatic check']) expect(html).toContain(text)
+  expect(html).not.toMatch(/Private Person|Private text|secret details|checked without a reply/i)
+})
+
+it('counts only audited sends and keeps missing, inconsistent and private marker data out of successful checks',async()=>{
+  const pg=new PGlite()
+  const db=pg as unknown as Client
+  const end=new Date('2020-01-03T00:00:00Z')
+  try {
+    await pg.exec(`create table inbox_ai_agent_actions(id bigint,decision text,channel text,created_at timestamptz,assist jsonb,audit_id bigint)`)
+    const markers=[
+      ['protected','order'],['waiting','capacity'],['reserved','interest'],['sent','product'],
+      ['sent','locality'],['protected','private data'],['sent','product'],['sent','attachment'],
+    ]
+    for (const [i,[status,reason]] of markers.entries()) {
+      await pg.query(`insert into inbox_ai_agent_actions values ($1,$2,'whatsapp',$3,$4,$5)`,
+        [i+1,[3,4,7].includes(i)?'sent':'held',i===7?'2020-01-04':'2020-01-02T23:00:00Z',
+          {heldReview:{status,reason,at:'2020-01-02T23:10:00Z',text:'secret details'}},i===4?null:123])
+    }
+    await pg.exec(`alter table inbox_ai_agent_actions add provider_message_id text;
+      insert into inbox_ai_agent_actions values
+        (100,'sent','comment','2020-01-02T23:00:00Z','{"jobComment":true,"publicNoteId":"note"}',1,'private'),
+        (101,'held','comment','2020-01-02T23:00:00Z','{"jobComment":true}',null,null),
+        (102,'held','comment','2020-01-02T23:00:00Z','{"jobComment":true}',2,'private-two');`)
+    const reviews=await salesReviews(db,end)
+    expect(reviews.comments).toEqual({privateSent:2,notes:1,unconfirmed:1})
+    expect(reviews.sent).toBe(1)
+    expect(await recoveries(db,end)).toEqual({sent:0,other:0})
+    const r=classify([1,2,3,6,7,9].map(id=>({...sample,id:String(id)})),desk([]),reviews)
+    expect(r.rows.find(row=>row.id==='3')?.plan).toBe('sales-uncertain')
+    expect([...r.rows].sort((a,b)=>a.id.localeCompare(b.id)).map(row=>row.automatic)).toEqual(['protected','waiting','reserved','unknown','unknown','unrecorded'])
+    expect(filterCases(r.rows,'Sales','','','capacity').map(row=>row.id)).toEqual(['2'])
+    const html=renderToStaticMarkup(<CaseReview report={{...r,at,until:at,recovery:null,jobs:null,channelChecks:true}}/>)
+    expect(html).toContain('1 checked and skipped · 1 waiting for another check · 1 reserved')
+    expect(html).toContain('1 sent after rechecking')
+    expect(html).toContain('Private replies 2 · Public notes 1 · To verify 1')
+    expect(html).not.toMatch(/private data|secret details|opaque-no-export/)
+  } finally {await pg.close()}
 })

@@ -33,6 +33,7 @@ beforeAll(async()=>{
     create table whatsapp_conversations(phone_number_id text,wa_id text,display_phone text);
     create table messenger_messages(page_id text,psid text,mid text,direction text,body text,created_at timestamptz,raw jsonb);`)
   await pg.query("insert into whatsapp_conversations values ($1,$2,'+230 5000 2222')",[owner,contact])
+  await pg.exec(readFileSync('scripts/sql/20261011_inbox_ai_agent.sql','utf8'))
   await pg.exec(readFileSync('scripts/sql/20261225_recruitment.sql','utf8'))
 },30000)
 const slot={id:'22222222-1111-4111-8111-111111111111',start:'2099-12-28T06:00:00Z',end:'2099-12-28T08:00:00Z',capacity:1,booked:0,paused:true,autoInvite:true}

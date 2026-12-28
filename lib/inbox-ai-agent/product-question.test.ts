@@ -7,6 +7,10 @@ import type { AssistResponse } from './client'
 import { MISSING_PRODUCT, productQuestion } from './product-question'
 import { liveProductRule, reserveLiveQuestion } from './live-product-question'
 import { possibleClarification, recoveryCandidates, recoverProductQuestion } from './product-recovery'
+import { reviewSalesHolds } from './held-review'
+const verify=vi.hoisted(()=>vi.fn(async():Promise<string|null>=>null))
+vi.mock('./sales-offers',()=>({verifySalesOffer:verify}))
+vi.mock('@/lib/facebook/rate-pause',()=>({metaRecentlyPaused:async()=>false}))
 import { readQueueHeads } from './queue-heads'
 
 const pg = new PGlite()
@@ -288,6 +292,136 @@ describe('one-off held product question with a real conditional SQL reservation'
     await pg.query('update inbox_ai_agent_actions set inbound_at=$1',[args.messages[0].createdAt])
     expect(await recover()).toBe('skip')
     expect(send).not.toHaveBeenCalled()
+  })
+
+  describe('scheduled Mega AI review',()=>{
+    beforeAll(async()=>{
+      await pg.exec(`
+        alter table messenger_ad_refs add column ad_id text;
+        alter table inbox_ad_clicks add column ad_id text;
+        create table recruitment.control(settings jsonb);
+        create table products(id text,name text,price numeric,is_active boolean,bundle_prices jsonb,has_variants boolean,is_b1g1 boolean,sold_out boolean);
+        create table page_post_ads(ad_id text,page_id text,product_id text,match_confidence text,post_id text);`)
+    })
+    beforeEach(async()=>{
+      await pg.exec(`truncate recruitment.control,products,page_post_ads;
+        update messenger_conversations set ad_id=null, product_id=null,product=null,done_at=null;
+        update whatsapp_conversations set first_ad_id=null,latest_ad_id=null`)
+    })
+    afterAll(async()=>{
+      await pg.exec('update messenger_conversations set ad_id=null, product_id=null,product=null,done_at=null')
+    })
+    async function review(wa=false,text='How much?') {
+      const {args,recover}=await held(wa,text)
+      const mark=vi.fn(async()=>{})
+      const read=vi.fn<Parameters<typeof reviewSalesHolds>[0]['read']>(async()=>({messages:args.messages,readVersion:null}))
+      const run=(limit=6)=>reviewSalesHolds({
+        identity,http,deadline:Date.now()+200_000,limit,today:args.today,queued:new Map(),paused:new Set(),
+        presence:new Map(),released:new Set(),businesses:[business.code],
+        configs:{[business.code]:{channels:{messenger:true,whatsapp:true},mode:'live'}} as unknown as Parameters<typeof reviewSalesHolds>[0]['configs'],
+        remaining:new Map([[business.code,5]]),read,mark,resolve:async k=>k===args.c.key?args.c.thread:null,
+      })
+      const state=async()=> (await pg.query(`select decision,reason,assist#>>'{heldReview,status}' as status,
+        assist#>>'{heldReview,reason}' as why,reply_text from inbox_ai_agent_actions where id=1`)).rows[0]
+      return {run,mark,read,state,args,recover}
+    }
+    it.each([true,false])('reviews outside list pagination and sends exactly once with an audit WA %s',async wa=>{
+      const {run,state,mark}=await review(wa)
+      await Promise.all([run(),run()])
+      await run()
+      expect(await state()).toMatchObject({decision:'sent',status:'sent',why:'product',reply_text:'Which product are you asking about?'})
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(mark).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0][1].body.audit).toMatchObject({origin:'ai',orderAction:'none',sentOrder:null})
+    })
+    it.each(['image','document','location'])('checks original media without reading an ID, file or pin · %s',async media=>{
+      const {run,state,args,read}=await review(true,'How much?')
+      await pg.query(`update whatsapp_messages set type=$1,media_id='media',
+        raw=(raw-'text')||jsonb_build_object('type',$1::text,$1::text,jsonb_build_object('id','media','caption',body))`,[media])
+      await pg.exec("update inbox_ai_agent_actions set reason='attachment_unread'")
+      read.mockResolvedValue({messages:[{...args.messages[0],attachments:[{type:'image',url:null}]}],readVersion:null})
+      await run()
+      if (media==='image') expect(await state()).toMatchObject({status:'sent',why:'attachment'})
+      else expect(send).not.toHaveBeenCalled()
+    })
+    it('does not re-arm a lost send, even if there is no audit',async()=>{
+      const {run,state,mark}=await review()
+      send.mockRejectedValueOnce(new Error('lost'))
+      expect((await run()).results[0]?.status).toBe('uncertain')
+      await run()
+      expect(await state()).toMatchObject({decision:'held',reason:'send_unavailable',status:'reserved'})
+      expect(mark).not.toHaveBeenCalled()
+      expect(send).toHaveBeenCalledTimes(1)
+    })
+    it('checks the whole batch fairly on successive runs without consuming send slots',async()=>{
+      const {run,state}=await review()
+      await pg.exec(`insert into inbox_ai_agent_actions(id,decision,channel,thread_key,business,created_at,decided_at,inbound_at,reason)
+        select x,'held',channel,thread_key||x::text,business,created_at,decided_at-interval '10 seconds',inbound_at,reason
+        from inbox_ai_agent_actions cross join generate_series(2,100) x`)
+      expect((await run(0)).checked).toBe(64)
+      expect((await run(0)).checked).toBe(36)
+      expect(await state()).toMatchObject({status:'waiting',why:'capacity'})
+      expect((await run()).checked).toBe(0)
+      expect(send).not.toHaveBeenCalled()
+      await pg.exec(`update inbox_ai_agent_actions set assist=jsonb_set(assist,'{heldReview,next}','"2000-01-01T00:00:00.000Z"') where id=1`)
+      expect((await run()).results[0].status).toBe('sent')
+    })
+    it('does not block existing opt-in product recovery after classifying an older quantity request',async()=>{
+      const {run,state,recover}=await review(false,'I want 2')
+      await run()
+      expect(await state()).toMatchObject({decision:'held',status:'protected'})
+      expect(await recover()).toBe('sent')
+    })
+    it.each([
+      "insert into inbox_thread_stars select thread_key from inbox_ai_agent_actions",
+      "insert into inbox_ai_agent_presence select thread_key,now() from inbox_ai_agent_actions",
+      "insert into recruitment.applicants select channel,business,split_part(thread_key,':',3) from inbox_ai_agent_actions",
+      "insert into inbox_reply_audits(thread_key) select thread_key from inbox_ai_agent_actions",
+      "insert into inbox_ai_agent_thread_controls select thread_key,true from inbox_ai_agent_actions",
+      "update inbox_ai_agent_config set mode='off'",
+      "update inbox_ai_agent_actions set retry_requested_at=now()",
+      "update inbox_ai_agent_actions set reason='send_unavailable'",
+      "update inbox_ai_agent_actions set reason='agent_has_it'",
+      "update inbox_ai_agent_actions set delivery_id='existing'",
+      "update inbox_ai_agent_actions set reason='no_draft',reason_detail='Out of credits'",
+      "update inbox_ai_agent_actions set flagged_at=now()",
+      "update inbox_ai_agent_actions set inbound_at=now()-interval '25 hours'",
+      "update inbox_ai_agent_actions set assist=assist||'{\"afterSales\":true}'",
+      "insert into messenger_messages select page_id,psid,'new','out','Answered' from messenger_messages",
+      "insert into messenger_messages select page_id,psid,'stop','in','Stop',null,null,created_at-interval '1 day' from messenger_messages",
+      "update messenger_messages set raw=raw||'{\"message_edit\":{}}'",
+      "update whatsapp_inbox_numbers set can_send=false",
+      "update whatsapp_messages set raw=raw||'{\"referral\":{\"source_id\":\"other\"}}'",
+      "insert into deliveries values('assigned','50000000',null)",
+    ])('blocks %s',async sql=>{
+      const {run,mark}=await review(/whatsapp|deliveries/.test(sql))
+      await pg.exec(sql)
+      await run()
+      expect(mark).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+    it('checks staff replies arriving between transcript read and reservation',async()=>{
+      const {run,read,args}=await review()
+      read.mockImplementationOnce(async()=>{
+        await pg.exec("insert into messenger_messages select page_id,psid,'human','out','Hello' from messenger_messages")
+        return {messages:args.messages,readVersion:null}
+      })
+      await run()
+      expect(send).not.toHaveBeenCalled()
+    })
+    it.each(['simple','variant','sold_out','job','bundle','duplicate link','price change'])('quotes only a unique current simple ad price for %s',async mode=>{
+      const {run,args,state}=await review()
+      Object.assign(args.c.thread,{adId:'999',product:'Blue lamp',productId:'111',adClickedAt:when})
+      await pg.query("insert into products values ('111','Blue lamp',485,true,null,$1,$2,$3)",[mode==='variant',mode==='bundle',mode==='sold_out'])
+      await pg.query("insert into page_post_ads values('999',$1,'111','exact')",[pageId])
+      await pg.exec("update messenger_conversations set ad_id='999',product_id='111',product='Blue lamp'")
+      if (mode==='job') await pg.exec(`insert into recruitment.control values('{"adIds":["999"]}')`)
+      if (mode==='duplicate link') await pg.query("insert into page_post_ads values('999',$1,'222','strong')",[pageId])
+      if (mode==='price change') verify.mockResolvedValueOnce('price changed')
+      await run()
+      if(mode==='simple') expect(await state()).toMatchObject({decision:'sent',why:'price',reply_text:'Blue lamp — Rs 485.'})
+      else expect(send).not.toHaveBeenCalled()
+    })
   })
 
   describe('live approvals for new messages and separate optional rechecks',()=>{

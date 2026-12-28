@@ -101,7 +101,7 @@ export async function recoverProductQuestion({c, messages, expectedId, http, ide
     }
     // Keep full PostgreSQL precision on decided_at. Bind the same exact row,
     // text and snapshot again in the conditional UPDATE below.
-    const saved = await db.query(`select a.id::text, a.decided_at::text, a.reply_text, a.assist
+    const saved = await db.query(`select a.id::text, a.decided_at::text, a.reply_text, a.assist-'heldReview' as assist
       from public.inbox_ai_agent_actions a
       where a.thread_key=$1 and a.inbound_message_id=$2 and a.decision='held'
         and a.reason='sales_offer_unverified' and a.reason_detail=$3 and a.customer_text=$4
@@ -141,7 +141,7 @@ export async function recoverProductQuestion({c, messages, expectedId, http, ide
           'claimId',$14::text,'claimedAt',clock_timestamp(),'originalReason',a.reason,
           'originalReasonDetail',a.reason_detail,'originalDecidedAt',a.decided_at))
           || case when $18::text is null then '{}'::jsonb else jsonb_build_object('liveWordingId',$18::text) end
-      where a.id=$6 and ${unclaimed} and a.decided_at=$11::timestamptz and a.reply_text=$12 and a.assist=$13::jsonb
+      where a.id=$6 and ${unclaimed} and a.decided_at=$11::timestamptz and a.reply_text=$12 and a.assist-'heldReview'=$13::jsonb
         and ($18::text is null or (a.decided_at < $19::timestamptz
           and a.inbound_at>clock_timestamp()-interval '23 hours 50 minutes'))
         and ${privateProductOpening(wa)}

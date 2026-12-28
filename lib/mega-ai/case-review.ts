@@ -13,6 +13,9 @@ type Suggestion={title:string,next:string}
 export type Check={
   area:'Sales'|'Recruitment',id:string,business:string,channel:string,at:string,
   reason:string,detail:string,state:State,plan:string,href:string
+  automatic:'eligible'|'blocked'|'held'|'unknown'|'unrecorded'|'waiting'|'protected'|'reserved'
+  checkedAt?:string
+  checkReason?:string
 }
 export type Plan=Suggestion & {key:string,area:Check['area'],total:number,threads:number}
 type Classified={row:Check,suggestion:Suggestion,thread:string}
@@ -65,7 +68,72 @@ const safeguards:Record<NonNullable<SalesCase['signal']>,Suggestion>={
   mixed:{title:'Separate the job and customer requests',next:'Check both parts together. Preserve the customer issue and avoid an automatic pitch or invitation.'},
   support:{title:'Check the delivery or product problem',next:'Check the customer’s existing order and previous replies before giving support.'},
 }
-function sale(c:SalesCase):Classified {
+const skipReasons={
+  other_turn:'The chat moved on to another message.',manual:'Staff control or a manual restriction applies.',
+  order:'An existing order needs attention.',recruitment:'Recruitment must handle this enquiry.',
+  unsafe:'No safe automatic reply could be verified.',history:'The conversation history needs verification.',
+  public:'Only private messages qualify.',closed:'The reply window has closed.',
+  prior_reply:'A prior reply prevents another send.',uncertain:'Check the previous send before any retry.',
+}
+const waitReasons={
+  capacity:'Waiting for available capacity.',busy:'The chat was busy at the last check.',
+  verification:'The last check could not verify the conversation.',
+}
+const clarification={
+  product:'Product question',locality:'Delivery area question',attachment:'Attachment question',
+  interest:'Interest question',topic:'Product or delivery work question',price:'Verified unit price',
+}
+type Review=Pick<Check,'automatic'|'checkedAt'|'checkReason'>
+type Reviews={byId:Map<string,Review>,sent:number,comments?:{privateSent:number,notes:number,unconfirmed:number}}
+
+// Keep only fixed explanations and normalized timestamps. A reservation
+// never confirms a send, even if the channel shows later activity.
+export async function salesReviews(db:Client,end?:Date):Promise<Reviews> {
+  const {rows}=await db.query<{id:string,decision:string,status:string,reason:string,at:string,confirmed:boolean}>(`
+    select id::text,decision,assist#>>'{heldReview,status}' as status,assist#>>'{heldReview,reason}' as reason,
+      assist#>>'{heldReview,at}' as at,decision='sent' and audit_id is not null as confirmed
+    from public.inbox_ai_agent_actions
+    cross join (select least(now(),coalesce($1::timestamptz,now())) as until) bounds
+    where channel in ('messenger','whatsapp') and created_at between until-interval '24 hours' and until
+      and assist ? 'heldReview'`,[end??null])
+  const byId=new Map<string,Review>()
+  let sent=0
+  for(const row of rows) {
+    const {id,status,reason,at}=row
+    const reasons:Record<string,string>|null=status==='protected'?skipReasons:status==='waiting'?waitReasons:
+      status==='reserved'||status==='sent'?clarification:null
+    if (!reasons || !Object.hasOwn(reasons,reason) || !Number.isFinite(Date.parse(at))) {
+      byId.set(id,{automatic:'unknown'})
+      continue
+    }
+    if (status==='sent' && row.decision==='sent' && row.confirmed) sent++
+    if (row.decision!=='held') continue
+    if (status==='sent') byId.set(id,{automatic:'unknown'})
+    else if (status==='protected'||status==='waiting'||status==='reserved') byId.set(id,{
+      automatic:status,checkedAt:new Date(at).toISOString(),checkReason:reasons[reason],
+    })
+  }
+  const {rows:[counts]}=await db.query<{private_sent:number,notes:number,unconfirmed:number}>(`
+    select count(*) filter(where provider_message_id is not null)::int as private_sent,
+      count(*) filter(where provider_message_id is not null and decision='sent' and audit_id is not null
+        and assist->>'publicNoteId' is not null)::int as notes,
+      count(*) filter(where provider_message_id is null)::int as unconfirmed
+    from public.inbox_ai_agent_actions
+    cross join (select least(now(),coalesce($1::timestamptz,now())) as until) bounds
+    where channel='comment' and assist->>'jobComment'='true'
+      and created_at between until-interval '24 hours' and until`,[end??null])
+  const comments=counts && Number.isInteger(counts.private_sent)
+    ? {privateSent:counts.private_sent,notes:counts.notes,unconfirmed:counts.unconfirmed}:undefined
+  return {byId,sent,comments}
+}
+
+function sale(c:SalesCase,reviews:Reviews|null):Classified {
+  const review:Review=reviews?.byId.get(c.id)??{automatic:reviews?'unrecorded':'unknown'}
+  // An in-flight reservation can predate the channel receipt. Never
+  // recommend a new question for that message while delivery is unclear.
+  if (review.automatic==='reserved' && c.state!=='later_reply' && c.state!=='newer') {
+    c={...c,state:'uncertain',detail:'A reply was reserved. Its send status still needs verification.'}
+  }
   const reason=HOLD_REASONS.find(r=>r===c.reason)??'other'
   const issue=reason==='sales_offer_unverified' && c.issue && Object.hasOwn(offers,c.issue)?c.issue:null
   const evidence=c.state!=='waiting'?stops[c.state]:null
@@ -79,6 +147,7 @@ function sale(c:SalesCase):Classified {
   const label=reason==='other'?'Other reason':HOLD_LABELS[reason]
   return {thread:c.thread,suggestion,row:{
     area:'Sales',id:c.id,business:c.business,channel:c.channel,at:c.at,state:c.state,
+    ...review,
     reason:signal?suggestion.title:issue?remedy.title:label,
     detail:signal?c.detail+' Original hold · '+label:c.detail,
     plan:signal?'wording-'+signal:'sales-'+(original?(issue??reason):c.state),
@@ -89,10 +158,11 @@ function recruitment(a:Applicant,desk:Desk):Classified {
   const why=status(a,desk.settings.mode)??'unavailable'
   const state:State=why==='eligible'?'eligible':why==='delivery'?'uncertain':
     why==='closed'?'closed':why==='paused'?'paused':why==='protected'||why==='mixed'?'protected':'unverified'
-  const [title,next]=why==='eligible'?['Recheck before replying','The Recruitment worker will check the original exchange again within its limits. Eligibility alone does not confirm a send.']:reasons[why]
+  const [title,next]=why==='eligible'?['Recheck before replying','Recruitment can check the original conversation again if capacity allows. Eligibility alone does not confirm a send.']:reasons[why]
   const reason=why==='eligible'?'Eligible for another check':title
   return {thread:a.id,suggestion:{title,next},row:{
     area:'Recruitment',id:a.id,business:a.business,channel:a.channel,at:a.lastAt,state,reason,
+    automatic:why==='eligible'?'eligible':a.reviewedWithoutReply?'held':why==='unavailable'?'unknown':'blocked',
     plan:'rider-'+why,detail:why==='eligible'?'The current application passes the first review.':
       (why==='scheduled'?'Keep the agreed visit and verify the follow-up question.':
        why==='delivery'?'A previous send failed or its outcome is unknown.':
@@ -102,9 +172,9 @@ function recruitment(a:Applicant,desk:Desk):Classified {
     href:'/dashboard/storekeeper/recruitment?applicant='+encodeURIComponent(a.id),
   }}
 }
-export function classify(sales:SalesCase[],desk:Desk) {
+export function classify(sales:SalesCase[],desk:Desk,reviews:Reviews|null=null) {
   const jobs=desk.applicants.filter(a=>a.channel!=='manual' && a.replyState==='review')
-  const items=[...sales.map(sale),...jobs.map(a=>recruitment(a,desk))]
+  const items=[...sales.map(c=>sale(c,reviews)),...jobs.map(a=>recruitment(a,desk))]
   const groups=new Map<string,Plan>(), distinct=new Map<string,Set<string>>()
   const seen=new Set<string>()
   const rows=items.map(({row,suggestion,thread})=>{
@@ -122,7 +192,11 @@ export function classify(sales:SalesCase[],desk:Desk) {
   })
   const priority:Record<State,number>={eligible:0,waiting:1,uncertain:2,unverified:3,protected:4,paused:5,closed:6,newer:7,later_reply:8}
   rows.sort((a,b)=>priority[a.state]-priority[b.state] || Date.parse(b.at)-Date.parse(a.at) || a.id.localeCompare(b.id))
+  const {background,capacity}=desk
   return {sales:sales.length,threads:new Set(sales.map(x=>x.thread)).size,applicants:jobs.length,
+    reviewSent:reviews?.sent??null,commentReview:reviews?.comments??null,
+    background:background?{enabled:background.enabled,lastScan:background.lastScan,queued:background.queued}:null,
+    capacity:capacity?{used:capacity.used,limit:capacity.limit}:null,
     rows,plans:[...groups.values()].sort((a,b)=>b.total-a.total||a.key.localeCompare(b.key))}
 }
 
@@ -133,19 +207,22 @@ export function period(value:unknown,now=Date.now()) {
   return at
 }
 
-export async function recoveries(db:Client) {
+// Follow the same 24-hour cohort as the Sales list, even when opened
+// from an earlier overview. Outcomes can change after the cohort ends.
+export async function recoveries(db:Client,end?:Date) {
   const {rows:[counts]}=await db.query<{sent:number,other:number}>(`
     select count(*) filter(where decision='sent')::int as sent,
       count(*) filter(where decision is distinct from 'sent')::int as other
     from public.inbox_ai_agent_actions
+    cross join (select least(now(),coalesce($1::timestamptz,now())) as until) bounds
     where channel in ('messenger','whatsapp') and assist->'productClarification'->>'originalReason'='sales_offer_unverified'
-      and created_at between now()-interval '24 hours' and now()`)
+      and created_at between until-interval '24 hours' and until`,[end??null])
   return counts
 }
 
 // Count only a recorded Recruitment send for the very same Sales turn.
 // A queue entry, a proposal and a channel delivery receipt are different.
-export async function jobChecks(db:Client) {
+export async function jobChecks(db:Client,end?:Date) {
   const {rows:[counts]}=await db.query<{sent:number,other:number}>(`
     with linked as (
       select (t.status='sent' and t.sent_at is not null and nullif(t.outbound_id,'') is not null
@@ -155,12 +232,13 @@ export async function jobChecks(db:Client) {
         and t.received=a.inbound_at and t.body=a.customer_text
       join recruitment.applicants p on p.id=t.applicant_id and p.business=a.business and p.channel=a.channel
         and p.contact=split_part(a.thread_key,':',3)
+      cross join (select least(now(),coalesce($2::timestamptz,now())) as until) bounds
       where a.channel='whatsapp' and a.decision='held' and a.reason='product_unmatched'
-        and a.created_at between now()-interval '24 hours' and now()
+        and a.created_at between until-interval '24 hours' and until
         and (t.reply=$1 or t.reply is null)
     )
     select count(*) filter(where confirmed)::int as sent, count(*) filter(where not confirmed)::int as other from linked
-  `,[clarifyRider])
+  `,[clarifyRider,end??null])
   return counts
 }
 
@@ -181,14 +259,18 @@ export async function reviewEveryCase(id:string,end?:Date) {
     }
     if (!end && sales.length!==(await salesSummary(db)).held) throw Error('Incomplete sales coverage')
     const desk=await readDesk(db,actor)
-    const report=classify(sales,desk)
+    let reviews:Reviews|null=null
+    await db.query('savepoint sales_reviews')
+    try { reviews=await salesReviews(db,end) }
+    catch { await db.query('rollback to savepoint sales_reviews') }
+    const report=classify(sales,desk,reviews)
     let recovery:null|Awaited<ReturnType<typeof recoveries>>=null
     await db.query('savepoint clarification_count')
-    try { recovery=await recoveries(db) }
+    try { recovery=await recoveries(db,end) }
     catch { await db.query('rollback to savepoint clarification_count') }
     let jobs:null|Awaited<ReturnType<typeof jobChecks>>=null
     await db.query('savepoint job_count')
-    try { jobs=await jobChecks(db) }
+    try { jobs=await jobChecks(db,end) }
     catch { await db.query('rollback to savepoint job_count') }
     return {...report,channelChecks,at,until:end?.toISOString()??at,recovery,jobs}
   },true)

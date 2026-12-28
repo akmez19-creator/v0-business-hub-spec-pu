@@ -1,0 +1,189 @@
+import 'server-only'
+import { randomUUID } from 'node:crypto'
+import type { Client } from 'pg'
+import { needsReplyWithin } from '@/components/inbox/inbox-behavior'
+import { metaRecentlyPaused } from '@/lib/facebook/rate-pause'
+import { latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
+import type { LeadMessage } from '@/lib/inbox/lead-actions'
+import { classifyReplyOrigin, type ReplyAudit } from '@/lib/inbox/reply-audit'
+import type { UnifiedThread } from '@/lib/inbox/unified'
+import { connectInboxDatabase } from '@/lib/messenger/pg'
+import { priceFor } from '@/lib/orders/quick-order'
+import { jobReply, salesView } from '@/lib/recruitment/sales-guard'
+import { isRecruitmentAdName } from '@/lib/recruitment/routing'
+import { businessOfThread, REPLY_WINDOW_MS, type BusinessCode, type AgentConfig } from './contract'
+import { sendReply, sendRequest, type AgentHttp } from './client'
+import { decide } from './gate'
+import { isProviderHold } from './provider-retry'
+import { directPriceRequest, heldClarification } from './held-clarification'
+import { confirmReview, linkedItem, nextHolds, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
+import type { Candidate } from './candidates'
+import { checkSalesAction, type SalesScope } from './sales-policy'
+import { verifySalesOffer } from './sales-offers'
+
+type Transcript={messages:LeadMessage[],readVersion:string|null}
+type ReviewOptions={
+  http:AgentHttp, identity:string, today:string, deadline:number, limit:number,
+  configs:Record<BusinessCode,AgentConfig>, businesses:BusinessCode[], remaining:Map<BusinessCode,number>,
+  queued:Map<string,Candidate>, presence:Map<string,string>, paused:Set<string>, released:Set<string>,
+  resolve:(key:string)=>Promise<UnifiedThread|null>,
+  read:(c:Candidate,deep:true)=>Promise<Transcript>,
+  mark:(c:Candidate,t:Transcript)=>Promise<void>
+}
+const wait=(reason:'busy'|'capacity'|'verification'):Finding=>({status:'waiting',reason})
+const protect=(reason:Extract<Finding,{status:'protected'}>['reason']):Finding=>({status:'protected',reason})
+const supported=new Set(['sales_offer_unverified','product_unmatched','reply_rejected','no_draft','attachment_unread','locality_unmatched'])
+
+function preliminary(t:HeldTurn,opt:ReviewOptions):Finding|null {
+  if (t.channel==='comment') return protect('public')
+  if (t.newer) return protect(t.newer==='prior_reply'?'prior_reply':t.newer==='other_turn'?'other_turn':'history')
+  if (t.reason==='window_closed' || !t.inbound_at || t.inbound_at.getTime()<=Date.now()-REPLY_WINDOW_MS+600_000) return protect('closed')
+  if (t.reason==='send_unavailable') return protect('uncertain')
+  if (t.reason==='agent_has_it' && t.reason_detail?.startsWith('Recruitment enquiry.')) return protect('recruitment')
+  if (t.guarded || opt.paused.has(t.thread_key) || ['paused_by_agent','agent_has_it'].includes(t.reason)) return protect('manual')
+  if (t.reason.includes('order') || t.reason==='confirmation_incomplete' || t.assist?.readyToOrder) return protect('order')
+  if (isProviderHold({decision:'held',reason:t.reason,reasonDetail:t.reason_detail})) return wait('verification')
+  if (!supported.has(t.reason) || !t.assist || t.assist.afterSales!==false || t.assist.readyToOrder!==false ||
+      t.assist.intent==='complaint' || t.assist.specGap || t.assist.liveWordingId || t.assist.addition ||
+      t.assist.code==='CONTEXT_INCOMPLETE' || t.assist.servedBy==='gemini') return protect('unsafe')
+  const order=t.assist.order as Record<string,unknown>|null
+  if (order && (order.salesType!=='sale' || order.notes || order.contact2 || order.region || order.sourceDeliveryId ||
+      (order.contact1 && (t.channel!=='whatsapp' || order.contact1!==t.thread_key.slice(-8))))) return protect('order')
+  if (opt.presence.has(t.thread_key) || opt.released.has(t.thread_key)) return wait('busy')
+  const cfg=opt.configs[t.business]
+  if (!cfg || cfg.mode!=='live' || cfg.killedAt || cfg.channels[t.channel]!==true) return protect('manual')
+  return null
+}
+
+// No model-generated sales prose, fulfilment claims or account changes.
+// Only quote a plain single item when the very same ad and current
+// catalogue amount survive the normal offer check and the final claim.
+function plainPrice(product:LinkedItem) {
+  if (product.is_b1g1 || product.has_variants || product.sold_out || Object.keys(product.bundle_prices??{}).length ||
+      !/^[a-z0-9][a-z0-9 '/().&+-]{1,65}$/i.test(product.name) ||
+      /\b(?:bundle|pack|set|free|b\d|rs|mur|offer|pcs|pair|x\s*\d)\w*\b/i.test(product.name)) return null
+  const amount=priceFor(product,1)
+  return Number.isSafeInteger(amount) && amount>0 && amount===Number(product.price)?amount:null
+}
+
+function cleanBurst(messages:LeadMessage[],t:HeldTurn) {
+  const last=messages.at(-1)
+  if (!last || last.id!==t.inbound_message_id || last.fromBusiness || !last.createdAt ||
+      Date.parse(last.createdAt)!==t.inbound_at?.getTime() || !t.customer_text ||
+      (last.text.trim() || (last.attachments.length?'('+last.attachments[0].type+')':''))!==t.customer_text ||
+      messages.length>6 || new Set(messages.map(m=>m.id)).size!==messages.length ||
+      messages.some((m,i)=>!m.id || /^local[:-]/i.test(m.id) || m.deleted || m.unavailable || m.edited || m.reaction ||
+        !Number.isFinite(Date.parse(m.createdAt??'')) || (i>0 && Date.parse(m.createdAt!)<=Date.parse(messages[i-1].createdAt!)) ||
+        Date.parse(last.createdAt!)-Date.parse(m.createdAt!)>REPLY_WINDOW_MS ||
+        m.attachments.length>1 || (m.attachments.length && (m!==last || !/^(image|audio)(?:\/|$)/i.test(m.attachments[0].type))))) return null
+  // The only permitted previous reply is our own verified quote to a
+  // simple opening question. Never continue a staff exchange automatically.
+  const index=messages.findIndex(m=>m.fromBusiness)
+  if (index!==-1 && (index!==1 || messages.slice(2).some(m=>m.fromBusiness) ||
+      !directPriceRequest([messages[0].text]))) return null
+  return {prior:messages[index]?.text??null,texts:messages.slice(index+1).map(m=>m.text),attachment:!!last.attachments.length}
+}
+
+type Result=Finding|'sent'|'uncertain'
+async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result> {
+  const key=t.thread_key
+  const thread=opt.queued.get(key)?.thread??await opt.resolve(key)
+  if (!thread || thread.channel==='comment' || thread.channel!==t.channel) return protect('history')
+  const business=businessOfThread(thread)
+  const owner=thread.channel==='messenger'?thread.pageId:thread.phoneNumberId
+  if (!business || business.code!==t.business || !owner || !thread.recipientId ||
+      !/^\d{5,30}$/.test(thread.recipientId) || key!==[thread.channel,owner,thread.recipientId].join(':') ||
+      Date.parse(thread.updatedAt??'')!==t.inbound_at?.getTime()) return protect('history')
+  if (thread.recruitment || thread.recruitmentContext || thread.recruitmentCustomerReview || thread.jobAdFollowup ||
+      thread.jobAdReview || [thread.product,thread.campaignName,thread.adName,...(thread.adHistory??[]).map(a=>a.adName)]
+        .some(s=>isRecruitmentAdName(s) || /\b(?:apply now|recruitment|job vacancy|delivery rider)\b/i.test(s??''))) return protect('recruitment')
+  if (thread.orderOnFile || thread.orderConfirmedLast) return protect('order')
+  if (!needsReplyWithin(thread,REPLY_WINDOW_MS) || thread.mark || thread.star || thread.call || thread.done ||
+      thread.closingAck || thread.adClickOnly || thread.additionalCopiesOnly || thread.additionalCopyCount) return protect('manual')
+  if (thread.outsideWindow) return protect('closed')
+  if (thread.channel==='whatsapp' && (thread.canSend!==true || !/^2305\d{7}$/.test(thread.recipientId))) return wait('verification')
+  const c={thread,key,business}
+  const transcript=await opt.read(c,true)
+  const messages=transcript.messages
+  const burst=cleanBurst(messages,t)
+  if (!burst || latestRunRequestsCancellation(messages)) return protect('history')
+  const view=salesView(messages)
+  if (view.held || view.messages.length!==messages.length || await jobReply({channel:t.channel,text:t.customer_text,
+      inboundId:t.inbound_message_id,outboundId:null,adId:thread.adId,adName:thread.adName,campaignName:thread.campaignName})) return protect('recruitment')
+
+  let item:LinkedItem|null=null
+  if (thread.adId) {
+    const elapsed=Date.parse(messages[0].createdAt!)-Date.parse(thread.adClickedAt??'')
+    if (!thread.product || !thread.productId || !Number.isFinite(elapsed) || elapsed < -60_000 || elapsed>600_000 ||
+        thread.adHistory?.some(a=>a.adId!==thread.adId || (a.productId && a.productId!==thread.productId))) return protect('history')
+    item=await linkedItem(db,thread.adId,business.pageId,thread.productId,thread.product)
+    if (!item) return wait('verification')
+  } else if (thread.adHistory?.length || thread.adName || thread.campaignName || thread.campaignId || thread.product ||
+      thread.productId || thread.adClickedAt) return protect('history')
+  const original=t.assist?.order as Record<string,unknown>|null
+  if ((original?.productId && original.productId!==item?.id) ||
+      (original?.productName && original.productName!==item?.name)) return protect('unsafe')
+
+  let response=heldClarification({...burst,reason:t.reason,product:item?.name??null})
+  let scope:SalesScope={kind:'support'}
+  if (!response && item && !burst.attachment && !burst.prior && directPriceRequest(burst.texts) &&
+      ['sales_offer_unverified','no_draft','reply_rejected'].includes(t.reason) &&
+      !(t.assist?.unmatched as {product?:string}|undefined)?.product && !t.assist?.notice && !t.assist?.error) {
+    const amount=plainPrice(item)
+    if (!amount) return protect('unsafe')
+    response={kind:'price',text:item.name+' — Rs '+amount.toLocaleString('en-US')+'.'}
+    scope={kind:'offer',productId:item.id,productName:item.name,amount,qty:1,requiredAdId:thread.adId,labels:[]}
+  }
+  if (!response) return protect('unsafe')
+  const {text,kind}=response
+  const gate=decide({channel:t.channel,business:t.business,thread,ordersEnabled:false,openOrders:0,previousOutbound:burst.prior,
+    today:opt.today,assist:{success:true,reply:text,readyToOrder:false,salesScope:scope}})
+  if (gate.kind!=='send' || gate.order || gate.reply!==text) return protect('unsafe')
+  if (await checkSalesAction(scope,null,false,offer=>verifySalesOffer(business.pageId,offer))) return wait('verification')
+  if (thread.channel==='messenger' && await metaRecentlyPaused()) return wait('busy')
+  const audit:ReplyAudit={customerName:null,customerText:t.customer_text,business:t.business,aiDraft:text,aiNotice:null,aiError:null,
+    ...classifyReplyOrigin({draftOrigin:'ai',aiDraft:text,sentText:text}),orderAction:'none',salesType:null,
+    aiOrder:null,sentOrder:null,touchedFields:[],amendments:null,hasAttachment:false}
+  const request=sendRequest(thread,text,audit)
+  if ('error' in request || Date.now()+75_000>=opt.deadline) return wait('verification')
+  const claim=randomUUID()
+  if (!await reserveReview(db,t,messages,opt.identity,claim,kind,item,thread.adId,business.pageId)) return wait('verification')
+  try {
+    const {ok,body}=await sendReply(opt.http,request)
+    if (!ok || body?.success!==true || body.error || body.warning || body.viaPrivateReply || body.usedHumanAgentTag ||
+        body.savedLocally===false || !await confirmReview(db,t,claim,text,body.messageId??body.id??null,opt.identity)) return 'uncertain'
+    await opt.mark(c,transcript).catch(()=>{})
+    return 'sent'
+  } catch { return 'uncertain' }
+}
+
+export async function reviewSalesHolds(opt:ReviewOptions) {
+  const db=await connectInboxDatabase()
+  const checks:{turn:HeldTurn,finding:Finding}[]=[]
+  const results:{business:BusinessCode,status:'sent'|'uncertain'}[]=[]
+  try {
+    const batch=await nextHolds(db,opt.businesses)
+    let reads=0
+    for (const turn of batch) {
+      let result:Result|null=preliminary(turn,opt)
+      if (!result) {
+        if (reads>=12 || results.length>=opt.limit || (opt.remaining.get(turn.business)??0)<=0 ||
+            Date.now()+75_000>=opt.deadline) result=wait('capacity')
+        else {
+          reads++
+          try { result=await checkTurn(db,turn,opt) }
+          catch {
+            result=wait('verification')
+            console.warn('[ai-agent] Held message verification unavailable.')
+          }
+        }
+      }
+      if (typeof result==='string') {
+        results.push({business:turn.business,status:result})
+        opt.remaining.set(turn.business,opt.remaining.get(turn.business)!-1)
+      } else checks.push({turn,finding:result})
+    }
+    await recordReviews(db,checks)
+    return {results,checked:checks.length+results.length}
+  } finally { await db.end().catch(()=>{}) }
+}

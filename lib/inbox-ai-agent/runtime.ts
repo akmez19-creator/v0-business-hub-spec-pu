@@ -35,6 +35,8 @@ import { productQuestion, QUESTION } from './product-question'
 import { liveProductRule, reserveLiveQuestion } from './live-product-question'
 import { candidatePhrase } from '@/lib/mega-ai/live-wording'
 import { possibleClarification, recoveryCandidates, recoverProductQuestion } from './product-recovery'
+import { reviewJobComments } from '@/lib/recruitment/comment-review'
+import { reviewSalesHolds } from './held-review'
 import { checkSalesAction } from './sales-policy'
 import { updateFollowups } from './followups'
 import { awaitProbe, holdKey, newProviderState, retryableHolds, scheduleProviderRecovery, servedByMainModel, takeProbe, type ProviderHold, type ProviderState } from './provider-retry'
@@ -56,6 +58,8 @@ export type PassOptions = {
   releasedLimit?: number
   /** Only the production cron may consider a previously held product question. */
   recoverProductQuestions?: boolean
+  /** Separately enabled by the authenticated production schedule. */
+  reviewHeld?: boolean
 }
 
 const THREAD_KEY = /^(messenger|whatsapp):(\d{5,30}):(\d{5,30})$/
@@ -196,7 +200,8 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
 
     const today = todayInMauritius()
     const queue = scheduleProviderRecovery(selection.draft, due, options.limit ?? 40, currentIds)
-    const spare = Math.min(3, (options.limit ?? 40) - queue.length)
+    let slots = Math.max(0, (options.limit ?? 40) - queue.length)
+    const spare = Math.min(3, slots)
     const provider = newProviderState()
     const worker = async () => {
       for (;;) {
@@ -239,6 +244,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
             c, messages: transcript.messages, expectedId: heads.get(c.key)!.id, http, identity: identity.userId, today,
           })
           if (result === 'skip') continue
+          slots--
           remaining.set(code, remaining.get(code)! - 1)
           if (result === 'sent') {
             summary.businesses[code]!.sent++
@@ -246,6 +252,32 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
           } else summary.businesses[code]!.held++
         } catch {
           console.warn('[ai-agent] Product clarification could not be verified.')
+        }
+      }
+    }
+
+    // Scheduled only. Do not trade fresh messages or releases for retries.
+    // Metadata checks can run when all reply slots have been used.
+    if (trigger==='cron' && options.reviewHeld && process.env.VERCEL_ENV==='production' &&
+        session.userId===identity.userId && !errors.length && !queue.length && Date.now()+15_000<started+budgetMs) {
+      const businesses=active.filter(b=>configs[b.code].mode==='live').map(b=>b.code)
+      if (businesses.length) {
+        try {
+          const {results,checked}=await reviewSalesHolds({
+            http,identity:identity.userId,today,deadline:started+budgetMs,limit:Math.min(6,slots),
+            configs,businesses,remaining,queued:new Map(queued.map(c=>[c.key,c])),presence,paused,
+            released:new Set(releasedByKey.keys()),resolve:threadFromKey,read:readTranscript,mark:markHandled,
+          })
+          slots-=results.length
+          for (const result of results) summary.businesses[result.business]![result.status==='sent'?'sent':'held']++
+          if (checked) console.info('[ai-agent] Sales hold review', {checked,replies:results.filter(r=>r.status==='sent').length})
+        } catch { console.warn('[ai-agent] Sales hold scan unavailable.') }
+        if (slots>0 && Date.now()+75_000<started+budgetMs) {
+          try {
+            const comments=await reviewJobComments({configs,identity:identity.userId,businesses,limit:Math.min(2,slots),
+              deadline:started+budgetMs-30_000,remaining})
+            for (const result of comments) summary.businesses[result.business]![result.status==='sent'?'sent':'held']++
+          } catch { console.warn('[ai-agent] Job comment review unavailable.') }
         }
       }
     }

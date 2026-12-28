@@ -8,7 +8,7 @@ import { LEGACY_STAFF_FORM } from './staff-form'
 import { withWorkRegionPrompt } from './work-regions'
 import { deliver } from './delivery'
 import { ingest, ownerOf } from './ingest'
-import { PRIVATE_HELD, PRIVATE_REVIEW, attachmentHold, CHECKED, pendingReplies } from './pending'
+import { HOURLY_REPLY_LIMIT, HELD_CHECKED, HELD_REVIEW, PRIVATE_HELD, PRIVATE_REVIEW, attachmentHold, CHECKED, pendingReplies } from './pending'
 import { backgroundQueue, readDesk, transaction } from './store'
 
 // Run the actual reader, channel verification, claim and settlement over
@@ -43,6 +43,7 @@ beforeAll(async()=>{
     create table whatsapp_conversations(phone_number_id text,wa_id text,display_phone text);
     create table messenger_messages(page_id text,psid text,mid text,direction text,body text,created_at timestamptz,raw jsonb,attachments jsonb);`)
   await pg.query("insert into whatsapp_conversations values ($1,$2,'+230 5000 2222')",[owner,contact])
+  await pg.exec(readFileSync('scripts/sql/20261011_inbox_ai_agent.sql','utf8'))
   await pg.exec(readFileSync('scripts/sql/20261225_recruitment.sql','utf8'))
 },30000)
 beforeEach(async()=>{
@@ -1549,4 +1550,169 @@ it.each([false,true])('requires all original weekend answers before proceeding, 
   else expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,'Thanks for confirming. Do you have your own vehicle?')
   expect(mocks.model).not.toHaveBeenCalled()
   await unchanged()
+})
+
+async function heldInboxFixture(){
+  await pg.exec(`alter table whatsapp_conversations add column if not exists last_message_at timestamptz,
+      add column if not exists last_inbound_at timestamptz;
+    create table if not exists whatsapp_inbox_numbers(phone_number_id text,can_read boolean,can_send boolean);
+    create table if not exists inbox_thread_stars(thread_key text);
+    create table if not exists inbox_call_outcomes(thread_key text);
+    create table if not exists inbox_autopilot_controls(channel text,owner_id text,customer_id text,paused boolean);
+    create table if not exists inbox_thread_marks(thread_key text);
+    create table if not exists inbox_reply_audits(thread_key text,created_at timestamptz);
+    create table if not exists deliveries(status text,contact_1 text,contact_2 text);
+    create or replace function normalize_mru_phone(text) returns text language sql as 'select $1';
+    truncate whatsapp_inbox_numbers,inbox_ai_agent_thread_controls,inbox_ai_agent_presence,inbox_autopilot_controls,
+      inbox_thread_marks,inbox_thread_stars,inbox_call_outcomes,inbox_reply_audits,inbox_ai_agent_actions,deliveries;
+    insert into whatsapp_inbox_numbers select phone_number_id,true,true from whatsapp_conversations;
+    update whatsapp_conversations set last_message_at=m.created_at,last_inbound_at=m.created_at
+      from whatsapp_messages m where m.id='latest'`)
+}
+const startQuestion='Let me know if i can start as soon as possible'
+const opinion={output:{language:'en',intent:'terms',labels:['question']}}
+async function followReceipt(body=startQuestion,recorded=false) {
+  const {record}=await questionAfterReceipt(body)
+  await heldInboxFixture()
+  await pg.exec(`insert into whatsapp_messages
+    select phone_number_id,wa_id,'polite','in','Thanks youu',created_at-interval '45 seconds',
+      raw||jsonb_build_object('id','polite','text',jsonb_build_object('body','Thanks youu'),
+        'timestamp',extract(epoch from created_at-interval '45 seconds')::bigint::text),null,'text',null,null
+    from whatsapp_messages where id='latest'`)
+  if (recorded) await record()
+  mocks.model.mockResolvedValue(opinion)
+}
+it.each([true,false])('second opinion checks the complete receipt exchange and only the latest question · recorded %s',async recorded=>{
+  await followReceipt(startQuestion,recorded)
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  expect(await current()).toMatchObject({status:null,reason:HELD_REVIEW})
+  expect(await transaction(pendingReplies)).toEqual([{id,inbound:'latest'}])
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.model).toHaveBeenCalledTimes(1)
+  expect(mocks.model.mock.calls[0][0].prompt).not.toMatch(/Alex|Toyota|51111111|Quatre|Thanks youu|Noted|application details/)
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('confirm when you can start'))
+  await run()
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  await unchanged()
+})
+it.each([['What are the working hours?','terms','working hours'],['How much do riders earn?','pay','Rs 75'],
+  ['Working hours?','terms','working hours'],['Pay per delivery?','pay','Rs 75']])(
+  'second opinion recovers a previously held tracked question once · %s',async(body,intent,expected)=>{
+    await setup(prompt,body,PRIVATE_HELD)
+    await heldInboxFixture()
+    await pg.exec(`update whatsapp_messages set raw='{"localSend":true,"_inbox":{"contentSource":"send"}}' where direction='out'`)
+    mocks.model.mockResolvedValue({output:{language:'en',intent,labels:['question']}})
+    expect(await sweep()).toEqual([{id,inbound:'latest'}])
+    await run()
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining(expected))
+    expect(await sweep()).toEqual([])
+    await unchanged()
+  })
+it.each(['Stop','I want my money back','Thanks and cancel my order','Yes','Can I start? I need a refund'])(
+  'second opinion leaves dangerous or ambiguous native questions untouched · %s',async body=>{
+    await followReceipt(body)
+    expect(await sweep()).toEqual([])
+    expect(await current()).toBeUndefined()
+    expect(mocks.model).not.toHaveBeenCalled()
+  })
+it.each([
+  "update whatsapp_messages set status='failed' where id='receipt'",
+  "update whatsapp_messages set type='revoke' where id='polite'",
+  "update whatsapp_inbox_numbers set can_send=false",
+  "update whatsapp_conversations set last_message_at=now()",
+  "insert into inbox_thread_stars select 'whatsapp:'||phone_number_id||':'||wa_id from whatsapp_conversations",
+  "insert into inbox_call_outcomes select 'whatsapp:'||phone_number_id||':'||wa_id from whatsapp_conversations",
+  "insert into inbox_ai_agent_thread_controls(thread_key,paused) select 'whatsapp:'||phone_number_id||':'||wa_id,true from whatsapp_conversations",
+  "insert into inbox_ai_agent_presence select 'whatsapp:'||phone_number_id||':'||wa_id,gen_random_uuid(),now() from whatsapp_conversations",
+  "insert into inbox_reply_audits select 'whatsapp:'||phone_number_id||':'||wa_id,now() from whatsapp_conversations",
+  "insert into inbox_ai_agent_actions(thread_key,created_at,inbound_message_id,decision,business,channel) select 'whatsapp:'||phone_number_id||':'||wa_id,now(),'latest','pending','MBM','whatsapp' from whatsapp_conversations",
+  "update whatsapp_messages set media_id='123' where id='latest'",
+  "update recruitment.applicants set owner_name='Agent'",
+  "update recruitment.control set settings=settings||'{\"intake\":\"closed\"}'",
+  "update recruitment.turns set restricted=true where inbound_id='details'",
+  "update recruitment.turns set status='unknown' where inbound_id='details'",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'later','out','Answered',now(),'{}',null,'text','read',null from whatsapp_messages where id='receipt'",
+  "update whatsapp_messages set body='Stop',raw=jsonb_set(raw,'{text,body}','\"Stop\"') where id='polite'",
+  '',
+])('second opinion consumes one attempt and checks for changes after the model · %#',async sql=>{
+  await followReceipt()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  mocks.model.mockImplementation(async()=>{
+    if (!sql) throw new Error('offline')
+    await pg.exec(sql)
+    return opinion
+  })
+  await run()
+  expect(await current()).toMatchObject({reason:HELD_CHECKED,claimed:null,status:null})
+  await run()
+  expect(await sweep()).toEqual([])
+  expect(mocks.model).toHaveBeenCalledTimes(1)
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it('second opinion is consumed before a concurrent worker can read the same question',async()=>{
+  await followReceipt()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  mocks.model.mockImplementationOnce(async()=>{
+    await run()
+    return opinion
+  })
+  await run()
+  expect(mocks.model).toHaveBeenCalledTimes(1)
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(await sweep()).toEqual([])
+  await unchanged()
+})
+
+it('second opinion never uses a mismatched verdict and exposes the completed check',async()=>{
+  await followReceipt()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  mocks.model.mockResolvedValueOnce({output:{...opinion.output,intent:'pay'}})
+  await run()
+  expect((await desk()).applicants[0]).toMatchObject({reviewedWithoutReply:true,replyState:'review'})
+  expect(await sweep()).toEqual([])
+  expect(mocks.send).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it.each(['Leave me alone','Dont text me','Do not message me','Remove me'])(
+  'second opinion protects an opt-out even in a form field · %s',async refusal=>{
+    await followReceipt()
+    const body=application.replace('Alex Example',refusal)
+    await pg.query("update whatsapp_messages set body=$1,raw=jsonb_set(raw,'{text,body}',to_jsonb($1::text)) where id='details'",[body])
+    await pg.query("update recruitment.turns set body=$1 where inbound_id='details'",[body])
+    expect(await sweep()).toEqual([])
+    expect(await current()).toBeUndefined()
+    expect(mocks.model).not.toHaveBeenCalled()
+  })
+
+it('shares the hourly private allowance with job comments across both businesses and counts uncertain attempts',async()=>{
+  await setup()
+  await queue()
+  await pg.query(`insert into inbox_ai_agent_actions(business,channel,thread_key,inbound_message_id,decision,assist)
+    select 'DBM','comment','comment:other:'||n,'public-'||n,case when n%2=0 then 'pending' else 'failed' end,
+      '{"jobComment":true}'::jsonb from generate_series(1,$1::int) n`,[HOURLY_REPLY_LIMIT-1])
+  try {
+    expect((await desk()).capacity?.used).toBe(HOURLY_REPLY_LIMIT)
+    await run()
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(await current()).toMatchObject({claimed:null,status:null})
+    await pg.exec("update inbox_ai_agent_actions set assist='{}' where inbound_message_id='public-1'")
+    await run()
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+  } finally {await pg.exec('truncate inbox_ai_agent_actions')}
+})
+
+it('aborts a live reservation when the shared hourly ledger cannot be read',async()=>{
+  await setup()
+  await queue()
+  await pg.exec('alter table inbox_ai_agent_actions rename to unavailable')
+  try {
+    await expect(run()).rejects.toThrow()
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(await current()).toMatchObject({claimed:null,status:null})
+  } finally {await pg.exec('alter table unavailable rename to inbox_ai_agent_actions')}
 })
