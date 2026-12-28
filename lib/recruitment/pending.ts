@@ -21,7 +21,10 @@ export const PRIVATE_REVIEW='Queued for a verified private recruitment answer.'
 export const PRIVATE_HELD='No reply sent. The private conversation changed or needs verification.'
 export const CHANNEL_REVIEW='Queued for a check of the original recruitment conversation.'
 export const CHANNEL_HELD='No reply sent. The original conversation needs verification.'
-export const reviewing = (reason?:string|null) => reason===PRIVATE_REVIEW || reason===CHANNEL_REVIEW || reason===RECHECK || reason===RECHECK_QUOTE || reason===FOLLOWUP
+// A single final opinion on a verified, still unanswered work question.
+export const HELD_REVIEW='Queued for a second check of the private application.'
+export const HELD_CHECKED='Private review attempted. Check the conversation before replying.'
+export const reviewing = (reason?:string|null) => reason===HELD_REVIEW || reason===PRIVATE_REVIEW || reason===CHANNEL_REVIEW || reason===RECHECK || reason===RECHECK_QUOTE || reason===FOLLOWUP
 export const CHECKED = 'AI checked this message and could not verify a safe reply.'
 export const maxWait = 23 * 60 * 60_000 + 50 * 60_000
 
@@ -52,7 +55,7 @@ export async function pendingReplies(db:Client) {
     join recruitment.turns t on t.applicant_id=a.id
     cross join recruitment.control c
     where c.singleton and c.settings->>'mode'='automatic' and a.owner_id is null
-    and (t.reason in ($1,$10) or (t.reason in ($5,$6,$7,$8,$9) and t.reply is null and
+    and (t.reason in ($1,$10) or (t.reason in ($5,$6,$7,$8,$9,$11) and t.reply is null and
       ((a.stage='new' and a.slot_id is null) or (t.reason in ($7,$9) and a.stage='scheduled' and a.slot_id is not null))
       and (select count(*) from recruitment.turns p where p.applicant_id=a.id and p.claimed>now()-interval '1 hour')<$3
       and c.settings->>'intake'='open' and c.settings->>'collect'='true'))
@@ -63,7 +66,7 @@ export async function pendingReplies(db:Client) {
       and not (t.reason=$9 and ${workPairCandidateSql}))
     and (select count(*) from recruitment.turns where claimed>now()-interval '1 hour')<$2
     order by limited, t.received, t.inbound_id
-    limit $4`,[WAITING,HOURLY_REPLY_LIMIT,PERSONAL_BASE,queueBatch+Math.floor(HOURLY_REPLY_LIMIT/PERSONAL_BASE),RECHECK,RECHECK_QUOTE,FOLLOWUP,CHANNEL_REVIEW,PRIVATE_REVIEW,LIVE_OPENING])
+    limit $4`,[WAITING,HOURLY_REPLY_LIMIT,PERSONAL_BASE,queueBatch+Math.floor(HOURLY_REPLY_LIMIT/PERSONAL_BASE),RECHECK,RECHECK_QUOTE,FOLLOWUP,CHANNEL_REVIEW,PRIVATE_REVIEW,LIVE_OPENING,HELD_REVIEW])
   return pendingBatch(rows.rows, Math.floor(Date.now()/60000))
 }
 

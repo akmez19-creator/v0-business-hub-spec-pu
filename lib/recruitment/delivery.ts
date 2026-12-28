@@ -7,7 +7,8 @@ import { confirmCorrection, correctionScope, isWorkCorrection } from './work-cor
 import { clarifyRider } from './rider-intent'
 import { boundRule } from '@/lib/mega-ai/live-wording'
 import { confirmOpening, liveCandidate } from './live-opening'
-import { LIVE_OPENING, LIVE_HELD } from './pending'
+import { heldCandidate, heldInbox } from './held-question'
+import { HELD_REVIEW, HELD_CHECKED, LIVE_OPENING, LIVE_HELD } from './pending'
 import { verifiedOpening } from './verified-opening'
 import { isDirectRiderPayQuestion } from './role-questions'
 import { captureSql } from './capture-notice'
@@ -42,6 +43,7 @@ type Automatic = {
   inbound:string
   interpretation?:{source:string,reading:Reading|null}
   review?:{source:string,result:SecondReview}
+  held?:{source:string,result:SecondReview}
   background?:{source:string,result:BackgroundVerdict}
   followup?:{source:string,result:FollowupVerdict}
   channel?:{source:string,result:ChannelVerdict}
@@ -189,6 +191,11 @@ async function readingWork(db:Client,id:string,inbound:string) {
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   if (t?.storedReason===LIVE_OPENING || t?.storedReason===LIVE_HELD || t?.reason===PRIVATE_REVIEW ||
       await hasOpeningBinding(db,a,t)) return null
+  if (t?.reason===HELD_REVIEW) {
+    const held=t.inbound_id===inbound && heldCandidate(a,turns,c,'read')
+    return held && await correctionScope(db,false,()=>heldInbox(db,a,t,ownerOf(a)))
+      ? {messages:null,check:null,background:null,held} : null
+  }
   if (t?.reason===CHANNEL_REVIEW) {
     if (t.inbound_id!==inbound) return null
     const diary=await slots(db)
@@ -247,6 +254,25 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const a=await byId(db,id)
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   const automatic='inbound' in request
+  // A second opinion has one scope and no route to consent, an invitation
+  // or a different planner. All channel evidence is rebuilt under lock.
+  if (automatic && (request.held || t?.reason===HELD_REVIEW || t?.reason===HELD_CHECKED)) {
+    if (!request.held || t?.inbound_id!==request.inbound || request.interpretation || request.review ||
+        request.background || request.channel || request.followup) return null
+    const held=heldCandidate(a,turns,c,'claim')
+    if (!held || held.source!==request.held.source ||
+        !await correctionScope(db,false,()=>heldInbox(db,a,t,ownerOf(a),!preview))) return null
+    const text=reviewedReply(held.input,request.held.result,
+      {vehicle:null,licence:null,home:null,availability:null},c.settings,[])
+    if (!text || text.length>1500 || turns.some(x=>x.reply?.includes(text))) return null
+    const peers=await db.query(a.channel==='whatsapp'
+      ? `select id,direction,body from public.whatsapp_messages where phone_number_id=$1 and wa_id=$2 and created_at>=$3 limit 2`
+      : `select mid as id,direction,body from public.messenger_messages where page_id=$1 and psid=$2 and created_at>=$3 limit 2`,
+      [ownerOf(a),a.contact,t.received])
+    if (peers.rows.length!==1 || peers.rows[0].direction!=='in' || peers.rows[0].id!==t.inbound_id ||
+        peers.rows[0].body!==t.body) return null
+    return {actor:null,applicant:a,inbound:t.inbound_id,text,booking:null,personalLimit:PERSONAL_BASE}
+  }
   // A rule can authorize only a first-turn clarification. Recheck the
   // immutable binding, live rule and original under the same claim lock.
   if (automatic && (t?.storedReason===LIVE_OPENING || t?.storedReason===LIVE_HELD)) {
@@ -426,17 +452,23 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
   const next=await proposal(db,id,request,false)
   if (!next) {
     if ('inbound' in request) await db.query(`update recruitment.turns t set reply=null,
-      reason=case when reason=$13 then $14 when reason=$11 then $12 when reason=$9 then $10 when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
-      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9,$11,$13) and status is null and claimed is null and not resolved
+      reason=case when reason=$15 then $16 when reason=$13 then $14 when reason=$11 then $12 when reason=$9 then $10 when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
+      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9,$11,$13,$15) and status is null and claimed is null and not resolved
         and (reason<>$11 or not exists(select from recruitment.turns n where n.applicant_id=t.applicant_id
           and n.inbound_id<>t.inbound_id and n.received>=t.received and not ${workPairCandidateSql}))`,
-      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD,PRIVATE_REVIEW,PRIVATE_HELD,LIVE_OPENING,LIVE_HELD])
+      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD,PRIVATE_REVIEW,PRIVATE_HELD,LIVE_OPENING,LIVE_HELD,HELD_REVIEW,HELD_CHECKED])
     return null
   }
   const {actor,applicant:a,inbound,text,booking,personalLimit}=next
   if ('inbound' in request) {
-    const counts=(await db.query(`select count(*)::int as hourly,count(*) filter(where applicant_id=$1)::int as personal
-      from recruitment.turns where claimed>now()-interval '1 hour'`,[id])).rows[0]
+    // Both public job comments and private replies hold recruitment.control
+    // while reserving. Count all outcomes, including pending or failed ones.
+    // Live sends require a readable ledger. A query failure aborts the claim.
+    const comments=process.env.VERCEL_ENV==='production'
+      ? `(select count(*) from public.inbox_ai_agent_actions where channel='comment'
+        and assist->>'jobComment'='true' and created_at>clock_timestamp()-interval '1 hour')` : '0'
+    const counts=(await db.query(`select (count(*)+${comments})::int as hourly,count(*) filter(where applicant_id=$1)::int as personal
+      from recruitment.turns where claimed>clock_timestamp()-interval '1 hour'`,[id])).rows[0]
     // Five regular replies. A window opened after intake can still get one
     // invitation and its explicit acceptance, both within the shared cap.
     if (counts.hourly>=HOURLY_REPLY_LIMIT || counts.personal>=personalLimit) {
@@ -498,21 +530,40 @@ export async function deliver(id:string,request:Manual|Automatic) {
   if ('inbound' in request) {
     const {inbound}=request
     const work=await transaction(db=>readingWork(db,id,inbound),true)
-    const channel=work?.channel
-    const checked=channel && await channelCheck(channel.turns,channel.settings,channel.diary)
-    const followup=work?.followup
-    const decision=followup && await followupCheck(followup.turns,followup.settings,followup.diary)
-    const background=work?.background
-    const verdict=background && await backgroundCheck(background.turns,background.settings,background.diary)
-    const messages=!verdict && work?.messages
-    const interpretation=messages ? {source:JSON.stringify(messages),reading:await understandRecruitment(messages)} : undefined
-    request=checked ? {inbound,channel:{source:channel.source,result:checked}}
-      : decision ? {inbound,followup:{source:followup.source,result:decision}}
-      : verdict ? {inbound,background:{source:background.source,result:verdict}} : {inbound,interpretation}
-    const check=work?.check
-    if (!verdict && check && (!interpretation?.reading || unresolved(plan(check.a,check.turns,check.settings,check.diary,interpretation.reading)))) {
-      const result=await secondReview(check.input)
-      if (result) request.review={source:check.source,result}
+    if (work?.held) {
+      // Consume the marker before calling the model. Concurrent scans,
+      // abstention, timeout and a crash all leave a non-retryable hold.
+      const won=await transaction(async db=>{
+        await control(db,true)
+        const row=await db.query(`update recruitment.turns t set reason=$4 where applicant_id=$1
+          and inbound_id=$2 and reason=$3 and status is null and claimed is null and reply is null
+          and not restricted and not resolved and sent_at is null and outbound_id is null
+          and not exists(select from recruitment.turns n where n.applicant_id=t.applicant_id
+            and n.inbound_id<>t.inbound_id and n.received>=t.received) returning inbound_id`,
+          [id,inbound,HELD_REVIEW,HELD_CHECKED])
+        return row.rows.length===1
+      })
+      if (!won) return
+      const result=await secondReview(work.held.input)
+      if (!result) return
+      request={inbound,held:{source:work.held.source,result}}
+    } else {
+      const channel=work?.channel
+      const checked=channel && await channelCheck(channel.turns,channel.settings,channel.diary)
+      const followup=work?.followup
+      const decision=followup && await followupCheck(followup.turns,followup.settings,followup.diary)
+      const background=work?.background
+      const verdict=background && await backgroundCheck(background.turns,background.settings,background.diary)
+      const messages=!verdict && work?.messages
+      const interpretation=messages ? {source:JSON.stringify(messages),reading:await understandRecruitment(messages)} : undefined
+      request=checked ? {inbound,channel:{source:channel.source,result:checked}}
+        : decision ? {inbound,followup:{source:followup.source,result:decision}}
+        : verdict ? {inbound,background:{source:background.source,result:verdict}} : {inbound,interpretation}
+      const check=work?.check
+      if (!verdict && check && (!interpretation?.reading || unresolved(plan(check.a,check.turns,check.settings,check.diary,interpretation.reading)))) {
+        const result=await secondReview(check.input)
+        if (result) request.review={source:check.source,result}
+      }
     }
   }
   const claim=await transaction(db=>reserve(db,id,request))

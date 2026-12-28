@@ -25,6 +25,7 @@ export function bookable(slot: Slot, now = Date.now()) {
 export type Applicant = {
   verificationNote?: string
   sourceCheck?: 'edit'|'removed'|'media'|'quoted'|'earlier'|'unavailable'|'reaction'|'activity'|'response'|'receipt'|'mixed'|'text'|'unverified'
+  reviewedWithoutReply?:true
   aiReview?: 'eligible' | 'delivery' | 'channel' | 'paused' | 'closed' | 'protected' | 'unclear'
   replyState?: 'queued' | 'sending' | 'answered' | 'finished' | 'review' | 'other'
   id: string

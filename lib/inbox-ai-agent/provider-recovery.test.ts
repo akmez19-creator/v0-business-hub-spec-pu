@@ -6,7 +6,7 @@ import { runAiAgentPass } from './runtime'
 import { holdKey } from './provider-retry'
 
 const io = vi.hoisted(() => ({
-  record: vi.fn(), amend: vi.fn(), draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
+  comments:vi.fn(), record: vi.fn(), amend: vi.fn(), draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
   liveRule: vi.fn(), reserve: vi.fn(), verifyFirst: vi.fn(), heads: vi.fn(), fresh: vi.fn(), released: vi.fn(), manual: vi.fn(),
   deep: vi.fn(), whatsapp: vi.fn(), contacts: vi.fn(), read: vi.fn(), markRead: vi.fn(), release: vi.fn(),
   forbidden: vi.fn(() => { throw new Error('No network, fresh orders or unrelated business operations in recovery checks') }),
@@ -16,6 +16,7 @@ vi.mock('server-only', () => ({}))
 vi.mock('@/lib/recruitment/lookup', () => ({ recruitmentSignal: async () => false }))
 vi.mock('@/lib/messenger/pg', () => ({ connectInboxDatabase: async () => ({query:io.verifyFirst,end:async()=>{}}) }))
 vi.mock('./live-product-question',()=>({liveProductRule:io.liveRule,reserveLiveQuestion:io.reserve}))
+vi.mock('@/lib/recruitment/comment-review',()=>({reviewJobComments:io.comments}))
 vi.mock('./queue-heads', () => ({ readQueueHeads: io.heads }))
 vi.mock('./identity', () => ({ ensureAiAgentUser: async () => ({ userId: 'agent', email: 'agent@example.invalid' }) }))
 vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ userId: 'agent', cookieHeader: '' }) }))
@@ -515,6 +516,26 @@ it('only considers a decided held question with opt-in, spare capacity and a pro
   expect(io.send).not.toHaveBeenCalled()
   expect(io.fresh).not.toHaveBeenCalled()
   expect(io.settle).not.toHaveBeenCalled()
+})
+
+it('runs the independent hold scan only on the opted-in production schedule',async()=>{
+  turns=[]
+  io.comments.mockResolvedValue([])
+  io.verifyFirst.mockResolvedValue({rows:[]})
+  const options={reviewHeld:true}
+  vi.stubEnv('VERCEL_ENV','preview')
+  await runAiAgentPass('cron',options)
+  vi.stubEnv('VERCEL_ENV','production')
+  await runAiAgentPass('manual',options)
+  await runAiAgentPass('webhook',options)
+  await runAiAgentPass('cron')
+  expect(io.verifyFirst).not.toHaveBeenCalled()
+  expect(io.comments).not.toHaveBeenCalled()
+  await runAiAgentPass('cron',options)
+  expect(io.verifyFirst).toHaveBeenCalledTimes(1)
+  expect(io.comments).toHaveBeenCalledTimes(1)
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.draft).not.toHaveBeenCalled()
 })
 
 it('leaves provider recovery in charge of a due provider hold even with production cron opt-in',async()=>{

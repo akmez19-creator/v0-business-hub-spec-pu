@@ -7,7 +7,8 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
-import { workPairCandidateSql, LIVE_OPENING, PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
+import { heldCandidate } from './held-question'
+import { HELD_REVIEW, HELD_CHECKED, workPairCandidateSql, LIVE_OPENING, PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
 import { verifiedClosing } from './verified-closings'
 import { licenceContinuation } from './licence-continuation'
 import { privateAnswer, isTentativeVisit, isLaterInterviewRequest } from './private-answer'
@@ -38,6 +39,7 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  heldEvidence?:import('./held-question').HeldEvidence
   hasUpload?:boolean
   displayEvent?:{kind?:'edit'|'removed'|'reaction'|'file',text:string,available?:boolean}
   contactAfterOffer?:boolean
@@ -262,12 +264,21 @@ function wantsLaterTime(turns:Turn[],diary:Slot[],settings:Settings) {
   return i>0 && i<=2 && !!prompt && !turns[i].team &&
     isLaterInterviewRequest(turns.slice(0,i).reverse().map(x=>x.body),prompt,diary,settings.location)
 }
+// The dashboard and the sweep share the same rolling allowance as
+// reserve(). Legacy read-only installations may have no Sales ledger.
+async function hourlyUsage(db:Client):Promise<number> {
+  const live=process.env.VERCEL_ENV==='production'
+  const linked=live && (await db.query("select to_regclass('public.inbox_ai_agent_actions') is not null as linked")).rows[0]?.linked
+  const extra=linked?`(select count(*) from public.inbox_ai_agent_actions where channel='comment'
+    and assist->>'jobComment'='true' and created_at>now()-interval '1 hour')`:'0'
+  return (await db.query(`select (count(*)+${extra})::int as used from recruitment.turns
+    where claimed>now()-interval '1 hour'`)).rows[0].used
+}
 export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
   const evidence=new Map<string,ReplyEvidence>()
   const c=await control(db), diary=await slots(db), turns=await recentTurns(db,undefined,evidence)
   const rows = (await db.query<RecordRow>('select * from recruitment.applicants order by updated_at desc,id')).rows
-  const {used}=(await db.query(`select count(*)::int as used from recruitment.turns
-    where claimed>now()-interval '1 hour'`)).rows[0]
+  const used=await hourlyUsage(db)
   const capacity={used,limit:HOURLY_REPLY_LIMIT,queued:0}
   const background={lastScan:c.last_scan.toISOString(),enabled:c.settings.mode==='automatic' &&
     c.settings.intake==='open' && c.settings.collect,queued:0,checked:0}
@@ -327,8 +338,10 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       reason='Later interview time requested. Check the calendar for a suitable open window.'
     if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.uploadIntake || last.overlap || last.noticeOpening || last.shiftExchange || last.staffReceipts || last.receivedApplication)) reason='Ready for a follow-up check.'
     if (replyState==='queued' && reviewing(reason)) background.queued++
-    if (replyState==='review' && aiReview!=='eligible' && (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD)) background.checked++
-    return {replyState,aiReview,...(replyState==='review' && last?.sourceCheck ? {sourceCheck:last.sourceCheck} : {}),id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
+    const reviewedWithoutReply=replyState==='review' && aiReview!=='eligible' &&
+      (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD || last.reason===HELD_CHECKED)
+    if (reviewedWithoutReply) background.checked++
+    return {replyState,aiReview,...(reviewedWithoutReply?{reviewedWithoutReply:true as const}:{}),...(replyState==='review' && last?.sourceCheck ? {sourceCheck:last.sourceCheck} : {}),id:a.id,name:a.name,business:a.business,channel:a.channel,stage:a.stage,slotId:a.slot_id,
       ...(actor.role==='admin' && replyState==='review' && last?.verificationNote &&
         (aiReview==='unclear' || aiReview==='channel' || aiReview==='closed') ? {verificationNote:last.verificationNote}:{}),
       workRegions:a.slot_id && a.channel!=='manual' ? workRegions(history) : undefined,
@@ -359,7 +372,7 @@ export async function continueAI(db:Client,actor:Actor,cmd:Extract<Command,{type
 
 // The button and worker share the same lock. The earlier no-send marker
 // can enter the new pass once, only for an independently supported action.
-async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
+async function queueVerified(db:Client,c:Control,ids:string[],limit:number,background=false) {
   if (!ids.length || !limit) return []
   const histories=await recentTurns(db,ids)
   const diary=await slots(db)
@@ -377,28 +390,46 @@ async function queueVerified(db:Client,c:Control,ids:string[],limit:number) {
     if (later && !direct) return []
     const regular=!followup && !direct && reviewStatus(a,turns,c)==='eligible'
     const channel_review=!followup && !direct && !regular && !!channelAction(a,turns,c,diary)
-    if (!followup && !direct && !regular && !channel_review) return []
+    const held=background && !followup && !direct && !regular && !channel_review && heldCandidate(a,turns,c,'queue')
+    if (!followup && !direct && !regular && !channel_review && !held) return []
     const t=turns[0]
     const peer=direct && t.workPair ? turns[1].inbound_id : null
-    return [{id:a.id,inbound:t.inbound_id,body:t.body,peer,quoted:!!t.verifiedIntakeQuote,reason:t.storedReason,followup,direct,channel_review}]
+    return [{id:a.id,inbound:t.inbound_id,body:t.body,held:!!held,missing:held && held.proof.inbound!==t.inbound_id ? held.proof : null,peer,quoted:!!t.verifiedIntakeQuote,reason:t.storedReason,followup,direct,channel_review}]
   }).slice(0,limit)
   if (!targets.length) return []
-  const updated=await db.query<{id:string,inbound:string}>(`update recruitment.turns t set reason=case when x.direct then $8 when x.channel_review then $7 when x.followup then $5 when x.quoted then $3 else $2 end
-    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text,peer text,quoted boolean,reason text,followup boolean,channel_review boolean,direct boolean), recruitment.applicants a
+  // A staff receipt is outside Recruitment. The ordinary scanner can
+  // therefore miss the next question. Record just that verified inbound
+  // against its existing application, never a new contact or older form.
+  const recovered:{id:string,inbound:string}[]=[]
+  for (const target of targets) {
+    const q=target.missing
+    if (!q) continue
+    const result=await db.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reason)
+      select a.channel,$2,a.id,$3,$4,$5 from recruitment.applicants a
+      where a.id=$1 and a.channel='whatsapp' and a.stage='new' and a.slot_id is null
+      and a.owner_id is null and a.owner_name is null and a.details=''
+      and not exists(select from recruitment.turns n where n.applicant_id=a.id and n.received>=$3)
+      on conflict do nothing returning applicant_id as id,inbound_id as inbound`,[target.id,q.inbound,q.received,q.body,HELD_REVIEW])
+    recovered.push(...result.rows)
+  }
+  const existing=targets.filter(x=>!x.missing)
+  if (!existing.length) return recovered
+  const updated=await db.query<{id:string,inbound:string}>(`update recruitment.turns t set reason=case when x.held then $11 when x.direct then $8 when x.channel_review then $7 when x.followup then $5 when x.quoted then $3 else $2 end
+    from jsonb_to_recordset($1::jsonb) x(id uuid,inbound text,body text,held boolean,peer text,quoted boolean,reason text,followup boolean,channel_review boolean,direct boolean), recruitment.applicants a
     where t.applicant_id=x.id and t.inbound_id=x.inbound and t.body=x.body
       and a.id=x.id and a.channel=t.channel and a.channel in ('whatsapp','messenger')
       and a.owner_id is null and a.owner_name is null and a.details=''
       and ((a.stage='new' and a.slot_id is null) or ((x.followup or x.direct) and a.stage='scheduled' and a.slot_id is not null))
       and t.reason is not distinct from x.reason and (t.reason is null or ((x.quoted or x.channel_review) and t.reason=$4)
-        or ((x.followup or x.channel_review) and t.reason=$6) or (x.direct and t.reason in ($4,$6,$9,$10)))
+        or ((x.followup or x.channel_review) and t.reason=$6) or (x.direct and t.reason in ($4,$6,$9,$10)) or (x.held and t.reason in ($6,$9,$10,$12)))
       and t.reply is null and t.status is null and t.claimed is null
       and t.sent_at is null and t.outbound_id is null and not t.resolved and not t.restricted
       and t.received>now()-interval '23 hours 50 minutes' and t.received<now()
       and not exists(select from recruitment.turns n where n.applicant_id=a.id
         and n.inbound_id<>t.inbound_id and n.received>=t.received
         and not (x.direct and x.peer is not null and n.inbound_id=x.peer and n.received=t.received))
-    returning t.applicant_id as id,t.inbound_id as inbound`,[JSON.stringify(targets),RECHECK,RECHECK_QUOTE,attachmentHold,FOLLOWUP,CHECKED,CHANNEL_REVIEW,PRIVATE_REVIEW,FOLLOWUP_HELD,CHANNEL_HELD])
-  return updated.rows
+    returning t.applicant_id as id,t.inbound_id as inbound`,[JSON.stringify(existing),RECHECK,RECHECK_QUOTE,attachmentHold,FOLLOWUP,CHECKED,CHANNEL_REVIEW,PRIVATE_REVIEW,FOLLOWUP_HELD,CHANNEL_HELD,HELD_REVIEW,PRIVATE_HELD])
+  return [...updated.rows,...recovered]
 }
 
 // One bounded sweep per minute. Give the live path two minutes to collect
@@ -407,30 +438,31 @@ export async function backgroundQueue(db:Client,active:string[]) {
   if (process.env.VERCEL_ENV!=='production') return []
   const c=await control(db,true)
   if (c.settings.mode!=='automatic' || c.settings.intake!=='open' || !c.settings.collect) return []
-  const {used}=(await db.query(`select count(*)::int as used from recruitment.turns
-    where claimed>now()-interval '1 hour'`)).rows[0]
+  const used=await hourlyUsage(db)
   const limit=Math.min(12,HOURLY_REPLY_LIMIT-used)
   if (limit<=0) return []
-  const candidates=await db.query<{id:string}>(`select a.id from recruitment.applicants a
+  const width=120
+  const candidates=await db.query<{id:string}>(`with candidates as (
+    select a.id, row_number() over(order by t.received,a.id)-1 as seq, count(*) over() as total
+    from recruitment.applicants a
     join recruitment.turns t on a.id=t.applicant_id and a.channel=t.channel
     where ((a.stage='new' and a.slot_id is null) or (a.stage='scheduled' and a.slot_id is not null))
       and a.channel in ('messenger','whatsapp') and a.contact is not null
       and a.owner_id is null and a.owner_name is null and a.details=''
       and not (a.id=any($1::uuid[])) and t.received>$2 and t.received<now()-interval '2 minutes'
       and t.received>now()-interval '23 hours 50 minutes'
-      and (t.reason is null or t.reason in ($3,$5,$6,$7)) and t.status is null
+      and (t.reason is null or t.reason in ($3,$5,$6,$7,$8)) and t.status is null
       and t.sent_at is null and t.outbound_id is null and t.claimed is null and t.reply is null
       and not t.restricted and not t.resolved
       and not exists(select from recruitment.turns n where n.applicant_id=a.id and
         ((n.inbound_id<>t.inbound_id and n.received>=t.received and not ${workPairCandidateSql})
         or (not n.resolved and (n.restricted or n.status in ('unknown','failed','sending')))))
       and (select count(*) from recruitment.turns p where p.applicant_id=a.id and p.claimed>now()-interval '1 hour')<$4
-    order by t.received,a.id`,[active,c.mode_since,attachmentHold,PERSONAL_BASE,CHECKED,FOLLOWUP_HELD,CHANNEL_HELD])
-  const rows=candidates.rows
-  const width=120
-  const offset=rows.length>width ? (Math.floor(Date.now()/60000)*width)%rows.length : 0
-  const ids=rows.slice(offset).concat(rows.slice(0,offset)).slice(0,width).map(r=>r.id)
-  const entries=await queueVerified(db,c,ids,limit)
+    ) select id from candidates order by
+      case when total<=$9 then seq else (seq+total-($10::bigint % total)) % total end limit $9`,
+    [active,c.mode_since,attachmentHold,PERSONAL_BASE,CHECKED,FOLLOWUP_HELD,CHANNEL_HELD,PRIVATE_HELD,width,
+      Math.floor(Date.now()/60000)*width])
+  const entries=await queueVerified(db,c,candidates.rows.map(r=>r.id),limit,true)
   if (entries.length) await audit(db,null,`Background AI · ${entries.length} queued for review`)
   return entries
 }
