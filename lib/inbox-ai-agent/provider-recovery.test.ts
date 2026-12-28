@@ -17,7 +17,7 @@ vi.mock('@/lib/recruitment/lookup', () => ({ recruitmentSignal: async () => fals
 vi.mock('@/lib/messenger/pg', () => ({ connectInboxDatabase: async () => ({query:io.verifyFirst,end:async()=>{}}) }))
 vi.mock('./queue-heads', () => ({ readQueueHeads: io.heads }))
 vi.mock('./identity', () => ({ ensureAiAgentUser: async () => ({ userId: 'agent', email: 'agent@example.invalid' }) }))
-vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ cookieHeader: '' }) }))
+vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ userId: 'agent', cookieHeader: '' }) }))
 vi.mock('@/lib/facebook/rate-pause', () => ({ metaRecentlyPaused: async () => false }))
 vi.mock('@/lib/messenger/cache', () => ({
   listCachedMessages: io.read,
@@ -476,5 +476,40 @@ it('rechecks the sole message and current switches before asking a product quest
   })
   await pass()
   expect(io.release).toHaveBeenCalledTimes(2)
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('only considers a decided held question with opt-in, spare capacity and a production cron trigger',async()=>{
+  const item=quantityOpening()
+  item.hold.inboundMessageId=item.messages[0].id
+  io.verifyFirst.mockResolvedValue({rows:[]})
+  const options={recoverProductQuestions:true}
+  vi.stubEnv('VERCEL_ENV','preview')
+  await runAiAgentPass('cron',options)
+  vi.stubEnv('VERCEL_ENV','production')
+  await runAiAgentPass('webhook',options)
+  await runAiAgentPass('manual',options)
+  await runAiAgentPass('cron')
+  await runAiAgentPass('cron',{...options,limit:0})
+  expect(io.verifyFirst).not.toHaveBeenCalled()
+  await runAiAgentPass('cron',options)
+  expect(io.verifyFirst).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("a.reason='sales_offer_unverified'"),
+    expect.arrayContaining([item.hold.threadKey,item.messages[0].id,item.messages[0].text]))
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.fresh).not.toHaveBeenCalled()
+  expect(io.settle).not.toHaveBeenCalled()
+})
+
+it('leaves provider recovery in charge of a due provider hold even with production cron opt-in',async()=>{
+  const item=quantityOpening()
+  item.hold.inboundMessageId=item.messages[0].id
+  item.hold.decidedAt=ago(14)
+  item.hold.inboundAt=ago(15)
+  item.provider=true
+  vi.stubEnv('VERCEL_ENV','production')
+  await runAiAgentPass('cron',{recoverProductQuestions:true})
+  expect(io.claim).toHaveBeenCalledTimes(1)
+  expect(io.verifyFirst).not.toHaveBeenCalled()
   expect(io.send).not.toHaveBeenCalled()
 })

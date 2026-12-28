@@ -17,7 +17,7 @@ const scopes=AI_AGENT_BUSINESSES.flatMap(({code,pageId,phoneNumberId})=>[
 // accidentally converting "I want two <product>" into "I want two".
 const vocabulary=`
   hello hi hey there good morning afternoon evening thank thanks you please pls plz kindly yes no not never dont don t
-  i we me my your our am im m ll d have has do does is it are was need would like want take get may can could will
+  i we me my your our wish am im m ll d have has do does is it are was need would like want take get may can could will
   buy order orders ordered purchase place send sell selling receive received deliver delivery deliveries delivered for with
   one two three four five six seven eight nine ten another of these those them this that some any a an the in on at
   and or but also now still only as to be being become becoming how what where which when much many there available

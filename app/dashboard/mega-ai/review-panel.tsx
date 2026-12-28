@@ -6,7 +6,7 @@ import type { Proposal, Replay } from '@/lib/mega-ai/replay'
 import type { Reviews, Approval } from '@/lib/mega-ai/review'
 import type { ModelAccess } from '@/lib/mega-ai/access'
 
-const path='/dashboard/mega-ai?view=fixes'
+const path='/dashboard/mega-ai?view=fixes&tab=wording'
 const button='inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-teal-800 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-900 disabled:opacity-50'
 const card='min-w-0 rounded-2xl border bg-card p-4 sm:p-5'
 const small='text-sm leading-relaxed text-muted-foreground'
@@ -86,24 +86,25 @@ export function ReviewPanel({report,access}:{report:Replay|null,access:ModelAcce
   }
 
   return <main className="space-y-4 pb-10">
+    <a className="inline-flex min-h-10 items-center text-sm font-semibold underline" href="/dashboard/mega-ai?view=fixes">← All holds and follow-ups</a>
     <Access access={access}/>
     <header className="rounded-2xl bg-gradient-to-br from-[#102e30] to-[#154d48] p-5 text-white sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Proposed fixes</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Wording changes</h1>
           <p className="mt-1 text-sm text-teal-100">7 days ending {stamp} · Mauritius · Private messages</p>
         </div>
         <a className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/30 px-3 text-sm hover:bg-white/10" href={path}><RefreshCw size={16}/>Refresh comparison</a>
       </div>
       <div className="mt-5 grid grid-cols-3 gap-3 border-t border-white/20 pt-4">
-        {[[report.sales,'Sales messages'],[report.rider,'Recruitment messages'],[eligible,'Ready for AI review']].map(([n,title])=>
+        {[[report.sales,'Sales messages'],[report.rider,'Recruitment messages'],[eligible,'Wording changes ready']].map(([n,title])=>
           <div key={title}><div className="text-2xl font-semibold tabular-nums">{n.toLocaleString('en-GB')}</div><p className="text-xs text-teal-100 sm:text-sm">{title}</p></div>)}
       </div>
     </header>
     <section className={card+' flex flex-wrap items-center justify-between gap-4'}>
       <div className="min-w-0 flex-1 basis-72">
         <h2 className="font-semibold">{eligible?'Review repeated wording with GPT-6.3 Astra':'No wording changes qualify for approval yet'}</h2>
-        <p className={small}>{eligible?'Only fixed examples and counts go to OpenAI. This optional check may use paid credits.':'A phrase must recur in at least two separate held conversations and pass the comparison. You can still inspect the tests.'}</p>
+        <p className={small}>{eligible?'Only approved vocabulary and counts go to OpenAI. This optional check may use paid credits.':'Each wording change needs the same phrase in at least two separate held conversations. Other issues appear in the full case review.'}</p>
       </div>
       {!!eligible && <button type="button" className={button} disabled={busy||!!reviews.length} onClick={()=>submit('review')}>
         {busy && !reviews.length?<LoaderCircle size={16} className="animate-spin"/>:<FlaskConical size={16}/>}

@@ -1,6 +1,7 @@
 import { headers } from 'next/headers'
 import { canReviewMessenger } from '@/lib/messenger/review-access'
 import { createClient } from '@/lib/supabase/server'
+import { caseThread } from '@/lib/mega-ai/case'
 import { canManageAi } from '@/lib/mega-ai/management'
 import { loadDeliveryConversation } from '@/lib/inbox/delivery-conversation'
 import { InboxWorkspace } from '@/components/inbox/inbox-workspace'
@@ -15,13 +16,15 @@ export const metadata = {
   description: 'Every Messenger, comment and WhatsApp lead. The AI answers, the team confirms what it holds and calls who went silent.',
 }
 
-export default async function InboxPage({ searchParams }: { searchParams: Promise<{ delivery?: string | string[] }> }) {
+export default async function InboxPage({ searchParams }: { searchParams: Promise<{ delivery?: string | string[]; hold?: string | string[] }> }) {
   const supabase = await createClient()
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   const { data: profile, error: profileError } = user ? await supabase.from('profiles').select('name, email, role, approved').eq('id', user.id).maybeSingle() : { data: null, error: null }
   const showAiManagement = !authError && !profileError && await canManageAi(user, profile)
   const viewer = user ? { id: user.id, name: profile?.name || profile?.email || user.email || 'Someone', canReviewMessenger: canReviewMessenger(profile, user.email) } : null
-  const { delivery } = await searchParams
+  const { delivery, hold } = await searchParams
+  const holdThread = !delivery && showAiManagement && user && typeof hold==='string'
+    ? await caseThread(user.id,hold).catch(()=>null) : null
   const deliveryConversation = typeof delivery === 'string'
     ? await loadDeliveryConversation(delivery, profile && user ? { ...profile, email: user.email } : null)
     : null
@@ -50,7 +53,8 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
         </div>
       </header>
       {showAiManagement && <AiPulseStrip />}
-      <InboxWorkspace showAiManagement={showAiManagement} origin={origin} viewer={viewer} deliveryConversation={deliveryConversation} />
+      {showAiManagement && hold && !holdThread && <p role="alert" className="px-4 text-sm">Couldn’t verify that hold. No conversation was selected from the link.</p>}
+      <InboxWorkspace holdThread={holdThread} showAiManagement={showAiManagement} origin={origin} viewer={viewer} deliveryConversation={deliveryConversation} />
     </main>
   )
 }

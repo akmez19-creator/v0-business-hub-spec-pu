@@ -9,6 +9,8 @@ import { CaseView } from '@/components/dashboard/mega-case'
 import { runReplay } from '@/lib/mega-ai/review'
 import { checkModelAccess } from '@/lib/mega-ai/access'
 import { ReviewPanel } from './review-panel'
+import { period, reviewEveryCase } from '@/lib/mega-ai/case-review'
+import { CaseReview } from './case-review'
 
 export const dynamic='force-dynamic'
 export const runtime='nodejs'
@@ -56,6 +58,14 @@ async function viewContent(userId:string,params:Params) {
   if (params.view==='agent') return AgentView({params})
   if (params.view==='audit') return AuditView({params})
   if (params.view==='case') return CaseView({action:typeof params.action==='string'?params.action:''})
+  if (params.view==='fixes' && params.tab!=='wording' && params.check!=='access') {
+    const report=await reviewEveryCase(userId,period(params.until)).catch(error=>{
+      const code=(error as {code?:string})?.code
+      console.error('[mega-ai] Case review unavailable',typeof code==='string' && /^[0-9A-Z]{5}$/.test(code)?code:'unknown')
+      return null
+    })
+    return <CaseReview report={report} key={report?.at}/>
+  }
   if (params.view==='fixes') {
     const [report,access]=await Promise.all([
       runReplay(userId).catch(()=>null),

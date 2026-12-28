@@ -619,3 +619,47 @@ it('leaves unverified, mixed and older enquiries alone and skips unavailable int
     expect(answer(history)).toBeUndefined()
   } finally {vi.unstubAllEnvs()}
 })
+
+const weekendPeriod='Would you prefer 8 am to noon or the afternoon for those deliveries?'
+const weekendChoice=()=>sent(320,'Part time after 6 pm and weekends free',weekendTimes)
+it('continues after a verified day and period selected together or in two steps, never as consent to a visit',()=>{
+  for (const day of ['Sunday afternoon','Both mornings','Saturday and Sunday afternoons']) {
+    const history=[...followup(day,weekendContinue,'Sure!'),weekendChoice()]
+    expect(answer(history)).toBe('Thanks for confirming. Do you have your own vehicle?')
+    expect(answer(history.slice(0,2))).toBeUndefined()
+    expect(answer(history,booked)).toBeUndefined()
+  }
+  const history=[...followup('Saturday',weekendPeriod,'Morning'),weekendChoice()]
+  expect(answer(history)).toBe(weekendContinue)
+  const complete=[...followup('Morning',weekendContinue,'Yes'),sent(320,'Saturday',weekendPeriod),sent(410,'Part time after 6 pm and weekends free',weekendTimes)]
+  expect(answer(complete)).toBe('Thanks for confirming. Do you have your own vehicle?')
+  complete[2].body='Maybe'
+  expect(answer(complete)).toBeUndefined()
+  for (const text of ['Yes','Morning?','morning cancel my order','Tomorrow','I cannot','Monday morning']) {
+    history[0].body=text
+    expect(answer(history)).toBeUndefined()
+  }
+})
+it('requires the exact verified shift question and proof before continuing a routine availability answer',()=>{
+  const hours='I don’t have confirmed working hours for full-time or part-time riders yet. Which days and times would suit you?'
+  const history=followup('What are the working hours?',hours,'Sat & Sun mornings')
+  expect(answer(history)).toBe('Thanks for sharing your availability. Do you have your own vehicle?')
+  const askTimes=answer(followup('What are the working hours?',hours,'Saturday'))!
+  expect(askTimes).toContain('08:00')
+  const separate=[...followup('Saturday',askTimes,'Afternoon'),sent(340,'What are the working hours?',hours)]
+  expect(answer(separate)).toBe(answer(history))
+  expect(answer([{...separate[0],body:'Sunday morning'},...separate.slice(1)])).toBeUndefined()
+  const askDay=answer(followup('What are the working hours?',hours,'Afternoon'))!
+  expect(askDay).toContain('Which days')
+  expect(answer([...followup('Afternoon',askDay,'Sat & Sun'),sent(340,'What are the working hours?',hours)])).toBe(answer(history))
+  separate[2].reply='What date works for you?'
+  expect(answer(separate)).toBeUndefined()
+  for (const text of ['Yes','Sunday?','Sunday morning, order','Sunday morning and I cannot','book me Sunday afternoon']) {
+    expect(answer(followup('What are the working hours?',hours,text))).toBeUndefined()
+  }
+  expect(answer(history,booked)).toBeUndefined()
+  expect(answer(history,applicant,diary,{...control,settings:{...settings,faq:false}})).toBeUndefined()
+  expect(answer([...history,sent(400,'Can I come to interview?',offer)])).toBeUndefined()
+  expect(answer([{...history[0],reviewProof:undefined},history[1]])).toBeUndefined()
+  expect(answer([history[0],{...history[1],acknowledged:true}])).toBeUndefined()
+})

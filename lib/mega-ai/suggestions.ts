@@ -17,6 +17,36 @@ export const suggestions: readonly Suggestion[]=[
   {id:'local-courier',area:'rider',title:'Clarify courier applications in French and Mauritian Kreol',
     phrases:['mo le travay kom livreur','mo anvi fer travay livreur','mo anvi vinn coursier','mo le vinn coursier','je voudrais être coursier','je souhaite être coursier','je veux devenir coursier']},
 ]
+// Build the permitted vocabulary from fixed components, independently of
+// the messages. The report can propose only a full, observed combination.
+// No arbitrary substring or product, name, location or number is copied.
+function combine(...parts:string[][]) {
+  return parts.reduce((rows,choices)=>rows.flatMap(row=>choices.map(word=>[row,word].filter(Boolean).join(' '))),[''])
+}
+const sales=combine(['','hi','hello','please'],
+  ['can i buy','could i buy','may i buy','can i purchase','could i purchase','may i purchase',
+   'i would like to buy','i would like to purchase','i wish to buy','i wish to order',
+   'i need','i would like','can i get','can i have','i will take','i will buy','can i order'],
+  ['one','two','three','1','2','3'],['','please','pls','plz','thanks'])
+const work=combine(['','hi','hello'],
+  ['i want to apply for','how can i apply for','can i apply for','i am interested in','i am looking for','i would like to apply for'],
+  ['','part time','full time'],['a rider job','a delivery driver job','delivery work','a courier job','a driver position','a rider position','courier work'],
+  ['','please'])
+const ruled= new Set(suggestions.flatMap(s=>s.phrases))
+const discovery:Suggestion[]=[
+  {area:'sales',id:'quantity-request',title:'Ask for the item on other quantity requests',phrases:sales.filter(p=>!ruled.has(p))},
+  {area:'rider',id:'job-application',title:'Clarify other explicit job enquiries',phrases:work.filter(p=>!ruled.has(p))},
+]
+const indexes=discovery.map(rule=>({rule,allowed:new Set(rule.phrases)}))
+
+export function discover(values:Iterable<string>):Suggestion[] {
+  const observed=new Set(values)
+  return indexes.flatMap(({rule})=>{
+    const phrases=rule.phrases.filter(p=>observed.has(p))
+    return phrases.length?[{...rule,phrases}]:[]
+  })
+}
 export function allowedPhrase(area:Area,value:string) {
-  return suggestions.some(rule=>rule.area===area && rule.phrases.includes(value))
+  return suggestions.some(rule=>rule.area===area && rule.phrases.includes(value)) ||
+    indexes.some(({rule,allowed})=>rule.area===area && allowed.has(value))
 }

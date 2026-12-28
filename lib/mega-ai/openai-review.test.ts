@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assessFixes, MEGA_MODEL, ReviewError, type ReviewFailure } from './openai-review'
 
 vi.mock('server-only',()=>({}))
-vi.mock('./suggestions',()=>({suggestions:[
+vi.mock('./suggestions',()=>({discover:()=>[],suggestions:[
   {id:'ask',area:'sales',title:'Ask which product',phrases:['i want one','can i get two'],internalNote:'hidden field'},
   {id:'intent',area:'rider',title:'Recognise a rider enquiry',phrases:['can i apply as a rider']},
   {id:'unused',area:'rider',title:'Not selected',phrases:['do not include']},

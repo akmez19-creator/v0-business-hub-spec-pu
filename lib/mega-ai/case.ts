@@ -74,3 +74,19 @@ export async function loadCase(action:string) {
     },true)
   } catch {return null}
 }
+
+// Resolve a dashboard action only on the authorised server. Phone numbers
+// and provider IDs are never embedded in the case list or browser URL.
+export async function caseThread(adminId:string,action:string) {
+  if (!/^[1-9]\d{0,15}$/.test(action) || !Number.isSafeInteger(Number(action))) return null
+  return transaction(async db=>{
+    if ((await actorFor(db,adminId)).role!=='admin') return null
+    const {rows}=await db.query<{thread_key:string}>(`
+      select a.thread_key from public.inbox_ai_agent_actions a
+      join jsonb_to_recordset($2::jsonb) as s(business text,channel text,owner text) using(business,channel)
+      where a.id=$1 and a.decision in ('held','failed','sent','watched')
+        and a.thread_key=a.channel||':'||s.owner||':'||split_part(a.thread_key,':',3)
+        and split_part(a.thread_key,':',3) ~ '^[0-9]{5,30}$'`,[action,JSON.stringify(scopes)])
+    return rows.length===1?rows[0].thread_key:null
+  },true)
+}

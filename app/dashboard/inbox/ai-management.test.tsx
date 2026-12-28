@@ -8,6 +8,8 @@ import InboxPage from './page'
 const { auth, profile, phone, inbox, pulse, dashboard } = vi.hoisted(() => ({
   auth: vi.fn(), profile: vi.fn(), phone: vi.fn(), inbox: vi.fn(), pulse: vi.fn(), dashboard: vi.fn(),
 }))
+const hold=vi.hoisted(()=>vi.fn())
+vi.mock('@/lib/mega-ai/case',()=>({caseThread:hold}))
 vi.mock('next/headers', () => ({ headers: async () => new Headers() }))
 vi.mock('@/lib/admin-account-panel/server', () => ({ phoneContext: phone }))
 vi.mock('@/lib/supabase/server', () => ({
@@ -32,6 +34,17 @@ beforeEach(() => {
   pulse.mockReturnValue('Private AI overview')
   inbox.mockReturnValue('Customer conversations')
   dashboard.mockReturnValue('Workspace')
+})
+
+it('resolves the hold link on the server only for an admin in their own session',async()=>{
+  const visit=async()=>renderToStaticMarkup(await InboxPage({searchParams:Promise.resolve({hold:'19'})}))
+  hold.mockResolvedValue('scoped-key')
+  profile.mockResolvedValueOnce({data:{role:'manager',approved:true}})
+  await visit()
+  expect(hold).not.toHaveBeenCalled()
+  await visit()
+  expect(hold).toHaveBeenCalledExactlyOnceWith('test','19')
+  expect(inbox.mock.calls.at(-1)?.[0].holdThread).toBe('scoped-key')
 })
 
 it('shows both controls and the overview only for an approved administrator in their own session', async () => {

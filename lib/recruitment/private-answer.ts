@@ -1,6 +1,6 @@
 import { enquiryAnswer } from './fresh-enquiry'
 import { overlapAnswer } from './overlapping-enquiry'
-import { workEnquiryReply } from './work-pattern'
+import { completesWorkPreference, workApplicationPrompt, workEnquiryReply, workPreferenceReply } from './work-pattern'
 import { intakeFollowup } from './intake-followup'
 import { deferredRegionQuestions, needsRoutineProof, routineQuestionReply } from './routine-question'
 import { availabilityReply } from './availability-reply'
@@ -147,6 +147,10 @@ const specificHours=/^(?:full|part)[ -]?time (?:my free time|i am available) fro
 const eveningHours=/^(?:ok(?:ay)? so )?part[ -]?time after (?:18(?:[ :]?00)?(?: pm)?|6 ?pm)\s+and (?:weekends? free|free (?:on )?weekends?)[.!]?$/i
 const weekendQuestion='Thanks for letting us know you’re free after 6 pm and on weekends. I can’t promise evening shifts. For part-time deliveries, which days suit you, Saturday, Sunday or both? Would you prefer 8 am to noon or the afternoon?'
 const bothWeekendMornings=/^(?:(?:saturday(?: and)? sunday(?: both)?|both(?: days)?) mornings?(?: at)? 0?8(?::00)? ?am)[.!]?$/i
+const weekendDay=/^(?:saturday|sunday|both|saturday and sunday)[.! ]*$/i
+const weekendComplete=/^(?:saturday|sunday|both|saturday and sunday) (?:mornings?|afternoons?)[.! ]*$/i
+const weekendPeriod='Would you prefer 8 am to noon or the afternoon for those deliveries?'
+const weekendPeriodAnswer=/^(?:mornings?|afternoons?|0?8(?::00)? ?(?:am)? ?(?:to|-) ?(?:noon|12(?::00)?(?: ?pm)?))[.!]?$/i
 const weekendPreference='Thanks, I’ve noted your preferred days and times for part-time deliveries. These are preferences. Would you like to continue your rider application?'
 const partTimeQuestion='Part-time availability can be for specific days or times, including weekends. Which days suit you? Would you prefer 8 am to noon or the afternoon?'
 const fullAndPartQuestion='I don’t have confirmed working hours for full-time riders. '+partTimeQuestion
@@ -154,6 +158,40 @@ const hoursQuestion='I don’t have confirmed working hours for full-time or par
 const workQuestion='Thanks for getting in touch about rider recruitment. Do you have a valid driving licence? Are you looking for full-time or part-time work?'
 const contactAnswer='You can reach our recruitment team right here in this chat. I don’t have a verified phone number to share. I’ve noted your request for the team.'
 const continueAfterHours='Thanks for sharing your availability. The working hours haven’t been confirmed, so I can’t guarantee those shifts. Would you like to continue your rider application?'
+
+// Only original private work questions can resume intake. Don't read a
+// day or time as a request for an interview or as a promise of a shift.
+const availabilityPrompts=new Set([
+  workApplicationPrompt,partTimeQuestion,fullAndPartQuestion,hoursQuestion,
+  'You can indicate a preference for part-time work, including weekends. I don’t have confirmed shifts to promise. Which days suit you, and would you prefer 8 am to noon or the afternoon?',
+  'Thanks for confirming you’d like to continue. Which days and hours would you be available for deliveries?',
+])
+function verifiedPreferences(history:Turn[],count:number) {
+  const [t]=history
+  return count<=2 && t.privateProof==='text' && (t.reviewProof==='direct' || t.reviewProof==='registered') &&
+    history[count]?.status==='sent' && !history.some((x,i)=>x.team || x.reason || x.acknowledged ||
+      x.hasUpload || x.storedReason===attachmentHold || /\b(?:interview|appointment|entretien|booked)\b/i.test(x.reply??'') ||
+      (i>=count && x.status && (!x.claimed || !x.sent_at || x.received>=x.claimed || x.claimed>x.sent_at || x.sent_at>=history[i-1].received ||
+        +history[i-1].received-+x.sent_at>=86400000)))
+}
+function choseWeekendDay(day:Turn,question:Turn|undefined) {
+  return day.reply===weekendPeriod && weekendDay.test(day.body.trim()) &&
+    question?.status==='sent' && question.reply===weekendQuestion && eveningHours.test(question.body.trim())
+}
+function preferenceAnswer(text:string,history:Turn[],count:number) {
+  if (!verifiedPreferences(history,count)) return null
+  const prior=history[count], previous=prior.reply!, earlier=history[count+1]
+  if (count===1 && choseWeekendDay(prior,earlier) && weekendPeriodAnswer.test(text.trim())) return weekendPreference
+  // For an answer in two steps, prove that the original question and
+  // first answer produced exactly the follow-up that was really sent.
+  const combined=availabilityPrompts.has(previous)
+  if (!combined && !(earlier?.status==='sent' && availabilityPrompts.has(earlier.reply!) &&
+      completesWorkPreference(prior.body,previous,text))) return null
+  const facts=applicantFacts(history.slice(count))
+  if (facts.vehicle==='none' || facts.licence==='invalid' || facts.availability==='full') return null
+  const next=intakeQuestions(facts,'en').find(q=>!history.some(x=>x.reply?.includes(q)))
+  return workPreferenceReply(text,combined?workApplicationPrompt:previous,next)
+}
 
 function intakeReply(text:string,previous:string,history:Turn[],settings:Settings,diary:Slot[]) {
   const s=words(text), t=history[0]
@@ -203,8 +241,14 @@ function intakeReply(text:string,previous:string,history:Turn[],settings:Setting
     if (previous===continueAfterHours) {
       if (!(specificHours.test(source.body.trim()) || eveningHours.test(source.body.trim())) || !/^(?:sure|yes)[.!]*$/i.test(text.trim())) return null
     } else if (previous===weekendPreference) {
-      if (history[2]?.reply!==weekendQuestion || history[2].status!=='sent' || !bothWeekendMornings.test(source.body.trim()) ||
-          !/^(?:sure|yes)[.!]*$/i.test(text.trim())) return null
+      const earlier=history[2], preference=source.body.trim()
+      const together=earlier?.status==='sent' && earlier.reply===weekendQuestion
+      if (!/^(?:sure|yes)[.!]*$/i.test(text.trim())) return null
+      if (!(together && bothWeekendMornings.test(preference))) {
+        const complete=together && eveningHours.test(earlier.body.trim()) && weekendComplete.test(preference)
+        const split=earlier?.status==='sent' && choseWeekendDay(earlier,history[3]) && weekendPeriodAnswer.test(preference)
+        if (!settings.faq || !verifiedPreferences(history,1) || (!complete && !split)) return null
+      }
     } else if (!confirmsRoseHill(source.body,previous,text) || applicantFacts(history).home!=='Rose Hill') return null
     return nextQuestion({})
   }
@@ -405,7 +449,7 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
     return result(reply)
   }
   if (!booked && settings.faq && t.privateProof==='text') {
-    const availability=availabilityReply(history,count) ?? intakeFollowup(history,count)
+    const availability=availabilityReply(history,count) ?? intakeFollowup(history,count) ?? preferenceAnswer(text,history,count)
     if (availability) return result(availability)
   }
   // A relative day can cross midnight while the reply is waiting.
@@ -500,8 +544,8 @@ export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],wo
         return result('Thanks, I’ve noted your preference for Saturday and Sunday mornings from 8 am. We can’t guarantee specific shifts. The interview time is separate.\n\n'+invitation(slot,settings.location,'en'))
       return result(weekendPreference)
     }
-    if (previous===weekendQuestion && /^(?:saturday|sunday|both|saturday and sunday)(?: (?:mornings?|afternoons?))?[.! ]*$/i.test(text.trim()))
-      return result(/morning|afternoon/i.test(text) ? weekendPreference : 'Would you prefer 8 am to noon or the afternoon for those deliveries?')
+    if (previous===weekendQuestion && weekendComplete.test(text.trim())) return result(weekendPreference)
+    if (previous===weekendQuestion && weekendDay.test(text.trim())) return result(weekendPeriod)
     if (previous===workQuestion && /^i['’]m looking for part timer[.!]?$/i.test(text.trim()))
       return result('Thanks for explaining that you prefer part-time work. Do you have a valid driving licence?')
     if (previous.startsWith('You can reach our recruitment team right here in this chat.') &&

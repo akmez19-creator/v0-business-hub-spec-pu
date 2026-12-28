@@ -107,6 +107,11 @@ export function MegaConsole({snapshot:s}:{snapshot:Snapshot}) {
         <div className="flex items-start justify-between gap-1 text-sm font-medium">{name}<ArrowUpRight size={15} className="shrink-0 text-muted-foreground group-hover:text-teal-600"/></div>
         <div className="mt-2 text-3xl font-semibold tabular-nums">{n.toLocaleString('en-GB')}</div><div className="mt-1 text-xs text-muted-foreground">{caption}</div>
       </a>)}</div>
+    <a href={links.fixes+'&until='+encodeURIComponent(s.at)} className={panel+' flex flex-wrap items-center justify-between gap-3 hover:border-teal-600'}>
+      <div><h2 className="font-semibold">Review every hold and application</h2>
+        <p className="mt-1 text-sm text-muted-foreground">Check {a.held} Sales decisions against later messages and {j.review} flagged applications against the current Recruitment rules.</p>
+      </div><span className={link}>See proposed fixes <ArrowUpRight size={16}/></span>
+    </a>
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
       <div className="space-y-4 lg:col-start-2 lg:row-start-1">
         <Ask s={s}/>
@@ -121,7 +126,7 @@ export function MegaConsole({snapshot:s}:{snapshot:Snapshot}) {
             <a className={link} download="mega-ai-review.txt" href={'data:text/plain;charset=utf-8,'+encodeURIComponent(info)}><Download size={16}/> Download</a>
           </div>
           <p className="mt-2 text-sm text-muted-foreground">A summary of recurring issues and tests for the next fix. No private messages or automatic code changes.</p>
-          <a href={links.fixes} className={link+' mt-3'}>Test proposed fixes <ArrowUpRight size={15}/></a>
+          <a href={links.fixes} className={link+' mt-3'}>Review cases and wording <ArrowUpRight size={15}/></a>
           <details className="mt-3 text-sm"><summary className="cursor-pointer font-medium">Read the brief</summary><p className="mt-3 whitespace-pre-line leading-relaxed">{info}</p></details>
         </section>
       </div>
