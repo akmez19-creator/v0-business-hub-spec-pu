@@ -132,6 +132,7 @@ it.each(['Are you hiring or selling??','Bnjr.. 4 driver private Car. Livraison a
 
 const applyPost = { ...row, id: 'comment', product: 'APPLY NOW', needsReply: true, hidden: false }
 const hiringReplies = [
+  'Part time available ??', 'Is part-time work possible?', 'Bnjr.. 4 driver private Car. Livraison antier LILE MAURICE.. Can I it\'s my jod..',
   'Hi.please inbox.Have my own car.thanks', 'Part time', 'Full-time only',
   'Hi, please inbox me. I have my own motorcycle.', 'Interested for delivery have own car',
   'I am interested in a delivery driver job and I have my own car',
@@ -247,4 +248,12 @@ it('respects hidden and answered checks and reopens them only for a later public
   expect(threads.map(jobReviewWaiting)).toEqual([false,false,true])
   expect(threads.some(r => leadWaiting24h(r,now))).toBe(false)
   expect(queueThreads({ messenger:{}, whatsapp:{}, comments:{comments}, marks:{}, stars:{} },now)).toEqual([])
+})
+
+it('keeps a mixed hiring and selling question with customers even on an Apply Now post', async () => {
+  const post={...applyPost,message:'Are you hiring or selling??'}
+  const mixed={...post,message:'Are you hiring or selling the fan?'}
+  const followup={...post,replies:[{id:'r',fromPage:false,from:null,message:'Where is my delivery?',createdTime:post.createdTime}]}
+  const rows=await withJobComments([post,mixed,followup])
+  expect(rows).toEqual([post,mixed,followup])
 })

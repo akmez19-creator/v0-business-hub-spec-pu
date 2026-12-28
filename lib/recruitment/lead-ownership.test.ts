@@ -1139,6 +1139,19 @@ for (const channel of ['messenger','whatsapp'] as const) {
       expect((await check()).recruitment).toBe(true)
     })
 
+  it.each(['I am interested. I have my own car. Thanks.', 'Am interested I have my own car',
+    'Hi....you are looking for delivery....', 'Part time delivery service'])(
+    'shows a first work enquiry without an ad in checks only · '+channel+' · %s',async text=>{
+      const {read}=await storedOpening(channel,text)
+      const thread=await read()
+      expect(thread.jobAdReview).toBe(true)
+      expect(thread.recruitment).toBeUndefined()
+      expect(thread.recruitmentAnswered).not.toBe(true)
+      expect(leadWaiting24h(thread)).toBe(false)
+      expect(newestConversations([thread],'job-review')).toEqual([thread])
+      expect((await pg.query('select inbound_id from recruitment.turns')).rows).toEqual([])
+    })
+
   it.each(['Part time','Hi.please inbox.Have my own car.thanks','Full-time','I have my own motorcycle','Apply now'])(
     'keeps a verified older ad opening visible in checks until Recruitment captures it · '+channel+' · %s',async text=>{
       const {read,register}=await storedOpening(channel,text,'registered')
@@ -1156,6 +1169,9 @@ for (const channel of ['messenger','whatsapp'] as const) {
 
   it.each([
     ['Part time',undefined],['Hi.please inbox.Have my own car.thanks','product'],
+    ['Hi.please inbox.Have my own car.thanks',undefined],['I am interested',undefined],
+    ['I am interested in the fan. I have my own car',undefined],['Valid driving licence',undefined],
+    ['Am interested I have my own car','product'],['For delivery driver',undefined],
     ['Interested for delivery of the fan. I have my own car','registered'],
     ['Interested for delivery have own car. Cancel my order','registered'],
     ['Part-time and 2 wallets please','registered'],['Delivery to my workplace?','registered'],
@@ -1285,5 +1301,48 @@ it('a new registered greeting after an old product offer needs a check even on a
   const row={...whatsapp(body,2),...afterAd,latestAdAt:when(2),lastOutboundText:previous}
   expect(await result(row)).toEqual({...row,jobAdReview:true})
   await pg.exec("update whatsapp_messages set raw=raw-'text' where id='2'")
+  expect(await result(row)).toEqual(row)
+})
+
+it('checks a labelled application file after the exact questionnaire without inferring its contents',async()=>{
+  await jobReplies(LEGACY_STAFF_FORM,[])
+  const filename='Delivery Driver Applicant Profile - sample.pdf'
+  const file=await reviewMessage(filename,'document',{document:{filename}},3)
+  const row={...file,...afterAd,lastOutboundText:LEGACY_STAFF_FORM}
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{document,caption}','\"I want two\"') where id='3'")
+  expect(await result(row)).toEqual(row)
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw-'document','{document}','{\"filename\":\"order.pdf\"}') where id='3'")
+  expect(await result(row)).toEqual(row)
+})
+it.each([
+  ['Thanks for sending your rider application. I can’t confirm evening shifts yet. Do you have experience?','Yes 10 years plus'],
+  ['Which days and hours would work for you?','Rs 75 per colis delivered? Or Rs 75 for all colis received to deliver per day'],
+  [LEGACY_STAFF_FORM, 'Let me know if i can start as soon as possible'],
+])('uses the hiring exchange to review a job answer without marking it resolved · %#',async(previous,body)=>{
+  const row=await jobReplies(previous,[body])
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  await pg.exec("update whatsapp_messages set body='Your order has been confirmed!' where id='2'")
+  const customer={...row,lastOutboundText:'Your order has been confirmed!'}
+  expect(await result(customer)).toEqual(customer)
+})
+
+it.each(['edit','revoke'])('shows a verified %s of an earlier application answer, never an order or a missing target',async kind=>{
+  await adReviewFixture()
+  const previous='Thanks for getting in touch about rider recruitment. Do you have your own vehicle?'
+  await reviewMessage('Full time','text',{},2)
+  await claim(2,'Full time')
+  await wa(3,previous,'out','text','read')
+  const payload={original_message_id:'2',...(kind==='edit'?{message:{type:'text',text:{body:'Part time'}}}:{})}
+  const row={...await reviewMessage('',kind,{[kind]:payload},4),...afterAd,lastOutboundText:previous}
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  if(kind==='edit') {
+    await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{edit,message,text,body}','\"I need a refund\"') where id='4'")
+    expect(await result(row)).toEqual(row)
+    await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{edit,message,text,body}','\"Part time\"') where id='4'")
+  }
+  await pg.exec("update whatsapp_messages set body='Where is my order?' where id='2'")
+  expect(await result(row)).toEqual(row)
+  await pg.exec("delete from whatsapp_messages where id='2'")
   expect(await result(row)).toEqual(row)
 })

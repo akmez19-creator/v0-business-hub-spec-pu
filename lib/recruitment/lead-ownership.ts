@@ -119,7 +119,8 @@ function ownershipQuery(channel: Channel) {
   return `
     select p.idx, m.id, m.direction, m.body, m.created_at, m.kind, m.plain, m.original, m.provider_confirmed,
       m.ad_id as source, t.status in ('sending','unknown','failed') as pending_delivery, m.reviewable, m.review_target,
-      ${channel==='whatsapp' ? 'm.receipt_ok, m.edit_text, m.receipt_opening, m.application_file, (a.owner_id is not null or a.owner_name is not null) as taken_over,' : ''}
+      ${channel==='whatsapp' ? 'm.receipt_ok, m.edit_text, m.receipt_opening, m.application_file,' : ''}
+      (a.owner_id is not null or a.owner_name is not null) as taken_over,
         (t.inbound_id is not null and (t.restricted or t.resolved or t.applicant_id is distinct from a.id
           or t.received<>date_trunc('milliseconds',m.created_at)
           or t.body<>coalesce(nullif(left(m.body,4000),''),'[Attachment]'))) as blocked,
@@ -422,6 +423,13 @@ function capturedJobHint(row:Summary, events:Event[]) {
   return { jobAdReview:true as const }
 }
 
+// A first-time contact can ask about delivery work without an ad. Reuse
+// the full-message checks, but exclude isolated vehicle and licence details.
+function independentHiringClue(text:string) {
+  return jobInterestClue(text) &&
+    /\b(?:interested|looking for delivery|(?:full|part)[ -]?time delivery service)\b/i.test(text)
+}
+
 // A preview can warrant looking up its original event after the two-minute
 // intake window. It cannot prove ownership, consent or that anyone replied.
 // A vehicle or schedule by itself requires a registered ad in the same burst.
@@ -429,7 +437,7 @@ function openingCue(text:string): 'direct' | 'context' | null {
   if (!text || text.length > 200) return null
   if (explicitRiderEnquiry(text)) return 'direct'
   if (clearApplication(text) && classifyRecruitment({text,recentJob:false})==='job' && !protectedInput(text)) return 'direct'
-  if (recruitmentGreetingLanguage(text)) return 'context'
+  if (recruitmentGreetingLanguage(text) || independentHiringClue(text)) return 'context'
   if (!/^[a-z .,!?\r\n-]+$/i.test(text)) return null
   const words=text.toLowerCase().replace(/[ .,!?\r\n-]+/g,' ').trim()
     .replace(/^(?:hi|hello|hey|good morning|good afternoon|good evening) /,'')
@@ -462,6 +470,11 @@ function privateOpeningHint(row:Summary, events:Event[]) {
   }
   if (direct) return {jobAdFollowup:true as const}
   if (registered) return {jobAdReview:true as const}
+  if (boundary<0 && !row.lastOutboundText && !row.latestAdId && !row.productId && !row.product?.trim() &&
+      !events[0].taken_over && burst.some(m=>independentHiringClue(m.body!)) &&
+      burst.every(m=>!m.source && (recruitmentGreetingLanguage(m.body!) || independentHiringClue(m.body!)))) {
+    return {jobAdReview:true as const}
+  }
 }
 
 // The original referral and the messages after the most recent reply are
@@ -514,10 +527,15 @@ function applyReview(row:Summary, events:Event[]) {
   const receipt=INTAKE_RECEIPTS.some(line=>previous===line || previous.startsWith(line+'\n'))
   const form=isStaffForm(previous)
   const staff=staffReceipt.test(previous)
-  const intake=isIntakePrompt(previous) || clearStaffReply(previous) || previous===legacyReceipt
+  const intake=isIntakePrompt(previous) || clearStaffReply(previous) || previous===legacyReceipt ||
+    previous.startsWith('Thanks for sending your rider application.') ||
+    previous.startsWith('Thanks for getting in touch about rider recruitment.')
   const pay=burst.length===2 && isRiderPayPair(burst[1].body??'',(first.body??'').replace(/[\r\n]+/g,' '),previous)
-  if (!(exact || ad && (form || staff || intake || region || receipt || pay))) return false
-  if (/\b(?:order|product|purchase|refund|commande|prix|delivery date)\b/i.test(previous)) return false
+  const payQuestion=/hours would work for you|rider application|full-time or part-time work/i.test(previous)
+  if (!(exact || ad && (form || staff || intake || region || receipt || pay || payQuestion))) return false
+  // The exact legacy questionnaire describes pay per delivered customer
+  // order. This exception never applies to a free-form message or an order.
+  if (!form && /\b(?:order|product|purchase|refund|commande|prix|delivery date)\b/i.test(previous)) return false
   const seen=new Map<string,Event>()
   for (let i=boundary-1;i>=0;--i) {
     const m=events[i]
@@ -525,23 +543,36 @@ function applyReview(row:Summary, events:Event[]) {
         +m.created_at<=+events[i+1].created_at) return false
     seen.set(m.id,m)
     // Keep a labelled application file visible without reading its contents.
-    if (m.kind==='document' && form && m.application_event && m.application_file) continue
+    if (m.kind==='document' && form && ad && m.application_file) continue
     if (!m.reviewable) return false
     if (m.kind==='reaction') {
       if (m.review_target!==prompt.id) return false
       continue
     }
     if (m.kind==='revoke' || m.kind==='edit') {
-      const target=seen.get(m.review_target??'')
+      let target=seen.get(m.review_target??'')
+      // An applicant can correct or withdraw an earlier answer after the
+      // next interview question. The original still needs to be visible,
+      // belong to this application and match a job-only answer. Never
+      // treat a deletion, an edit, or an attachment as a completed reply.
+      if (!target && ad && m.review_target && (intake || form || region || receipt) &&
+          prompt.created_at>source!.created_at) {
+        const prior=events.find(e=>e.id===m.review_target)
+        if (prior?.direction==='in' && prior.application_event && prior.original && prior.reviewable &&
+            prior.body && !prior.blocked && !prior.other_ad && prior.created_at>=source!.created_at &&
+            prior.created_at<prompt.created_at && !possiblePurchase(prior.body) &&
+            !isAfterSalesMessage(prior.body) && !isCancellationRequest(prior.body) &&
+            (staffFormFacts(prior.body) || (jobAnswer(prior.body) && !protectedInput(prior.body)))) target=prior
+      }
       if (!target?.plain || target.created_at>=m.created_at) return false
       if (m.kind==='revoke') continue
     } else if (!m.plain || (m.review_target ? m.review_target!==prompt.id : !m.original)) return false
     const text=(m.kind==='edit'?m.edit_text:m.body)?.trim()
     if (!text || possiblePurchase(text) || isCancellationRequest(text) || isAfterSalesMessage(text)) return false
     if (receipt && vehicleLater.test(text)) continue
-    if (pay) continue
+    if (pay || (payQuestion && isDirectRiderPayQuestion(text.replace(/[\r\n]+/g,' ')))) continue
     if (region && areaPreference(text)) continue
-    if (form && staffFormFacts(text)) continue
+    if ((form || previous===legacyReceipt) && staffFormFacts(text)) continue
     if (/^(?:ahh? ok|ok,? thank u|ok(?:ay)? i will let you know|let me know if i can start as soon as possible|yes \d{1,2} years? plus)[!.]*$/i.test(text)) continue
     if (!jobAnswer(text) || protectedInput(text)) return false
   }

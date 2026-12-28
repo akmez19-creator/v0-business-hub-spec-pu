@@ -463,3 +463,26 @@ describe('Private recruitment display evidence on both channels',()=>{
     expect(labels).not.toContain(check.snippet)
   })
 })
+
+it('shows current customer holds separately from prior decisions and past job ad labels',()=>{
+  const client={...wa,recruitment:false,recruitmentAnswered:false,product:'APPLY NOW',lastSnippet:'I need to change my order'}
+  const waiting={...client,waId:'23050000001',product:'Fan',lastSnippet:'Where is my package?'}
+  const check={...client,waId:'23050000002',lastSnippet:'Part time',jobAdReview:true}
+  const current={reason:'product_unmatched',at:iso(0)}
+  const fallback={
+    '/api/inbox?pageId=all':{conversations:[]}, '/api/inbox/whatsapp':{contacts:[client,waiting,check]},
+    '/api/inbox/comments?pageId=all':{comments:[]}, '/api/inbox/marks':{marks:[]},
+    '/api/inbox/ai-agent/threads':{held:{
+      [fromWhatsApp(client).key]:current,
+      [fromWhatsApp(waiting).key]:{...current,at:iso(3)},
+      [fromWhatsApp(check).key]:current,
+    }},
+  }
+  const labels=renderToStaticMarkup(createElement(SWRConfig,{value:{fallback}},createElement(LeadsChannel)))
+    .replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')
+  expect(labels).toMatch(/1 held now · 2 customer threads waiting · 24h/)
+  expect(labels).toContain('Job ad · check customer request')
+  expect(labels).toContain('I need to change my order')
+  expect(labels).not.toContain('APPLY NOW')
+  expect(labels).toContain('Job ad checks 1')
+})

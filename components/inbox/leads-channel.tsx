@@ -1044,6 +1044,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const waiting24h = pageScoped.filter((r) => leadWaiting24h(r, now))
   const aiAnswering = aiLive ? waiting24h.filter(aiAnswers).length : 0
   const needsReply24h = waiting24h.length - aiAnswering
+  const currentHolds = aiView?.held && mData && wData && cData && marksData && !errors.length
+    ? waiting24h.filter(row => isWaitingOnUs(row) && aiAgent.heldFor(row.key, row.updatedAt)).length
+    : null
   const aiChipActive = aiLive && showAiAnswering && queueView === 'needs-reply-24h'
   const needsReplyActive = queueView === 'needs-reply-24h' && !aiChipActive
   const clientSilent24h = pageScoped.filter((r) => clientSilentWithin(r, NEEDS_REPLY_WINDOW_MS, now)).length
@@ -1209,6 +1212,11 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             ) : null}
           </div>
 
+          {!deliveryFocus && needsReplyActive && currentHolds !== null && (
+            <p className="text-xs text-muted-foreground tabular-nums" title="Counts each waiting customer thread once when its latest message is on hold. Includes loaded messages and comments for the selected Page in the last 24 hours.">
+              <strong className="text-foreground">{currentHolds} held now</strong> · {needsReply24h} customer threads waiting · 24h
+            </p>
+          )}
           {!deliveryFocus && (jobChecks.length > 0 || jobCheckView) && (
             <button type="button" onClick={() => switchQueue('job-review', Boolean(query.trim()))}
               aria-pressed={jobCheckView}
@@ -1455,6 +1463,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             <ul>
               {rows.map((r, index) => {
                 const Icon = CHANNEL_ICON[r.channel]
+                const jobSource = !r.productId && /^apply now$/i.test(r.product?.trim() ?? '')
+                const productLabel = jobSource ? (jobAdList(r) || !isClientThread(r) || !leadWaiting(r)
+                  ? 'Job ad' : 'Job ad · check customer request') : r.product
                 const active = r.key === selectedKey
                 const jobLabel = jobAdList(r) === 'finished' ? 'Recruitment · finished'
                   : jobAdList(r) === 'job-review' ? 'Check job ad' : jobAdList(r) === 'recruitment' ? 'Recruitment · waiting'
@@ -1490,7 +1501,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                           </span>
                           <span className="truncate text-xs text-muted-foreground">{r.snippet || 'No message preview'}</span>
                           <span className="flex min-w-0 items-center gap-2 text-[10px]">
-                            <span className="min-w-0 flex-1 truncate text-muted-foreground">{isClientThread(r) ? r.product || r.source : r.source}</span>
+                            <span className="min-w-0 flex-1 truncate text-muted-foreground">{isClientThread(r) ? productLabel || r.source : r.source}</span>
                             <span className="max-w-[65%] truncate font-medium text-primary">
                               {jobLabel ?? (presence.byThread.get(r.key)?.length ? `${firstName(presence.byThread.get(r.key)![0].name)} viewing` : aiLive && aiAnswers(r) ? 'AI answering' : isWaitingOnUs(r) ? 'Needs reply' : r.mark ? THREAD_MARK_LABELS[r.mark.kind] : r.done || r.closingAck ? 'Done' : r.answeredByPhone ? 'Replied on phone' : isAwaitingCustomer(r) ? 'Awaiting client' : 'Open')}
                             </span>
@@ -1588,7 +1599,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="truncate font-medium text-foreground">
-                                {r.product}
+                                {productLabel}
                               </span>
                             </>
                           ) : null}
