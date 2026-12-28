@@ -45,7 +45,7 @@ type CapabilitiesResponse = {
 
 const fetcher = readInbox
 
-export function InboxWorkspace({ origin, viewer, deliveryConversation, showAiManagement = false }: { showAiManagement?: boolean; origin: string; viewer: InboxViewer | null; deliveryConversation: DeliveryConversation | null }) {
+export function InboxWorkspace({ origin, viewer, deliveryConversation, holdThread, showAiManagement = false }: { holdThread?: string | null; showAiManagement?: boolean; origin: string; viewer: InboxViewer | null; deliveryConversation: DeliveryConversation | null }) {
   const [setupOpen, setSetupOpen] = useState(false)
   const [healthOpen, setHealthOpen] = useState(false)
   const [mobileFocused, setMobileFocused] = useState(true)
@@ -123,7 +123,7 @@ export function InboxWorkspace({ origin, viewer, deliveryConversation, showAiMan
         </div>
       ) : null}
 
-      <div className={setupOpen ? 'hidden' : 'flex min-h-0 flex-1 overflow-hidden'}><LeadsChannel active={!setupOpen} viewer={viewer} deliveryConversation={deliveryConversation} /></div>
+      <div className={setupOpen ? 'hidden' : 'flex min-h-0 flex-1 overflow-hidden'}><LeadsChannel holdThread={showAiManagement ? holdThread : null} active={!setupOpen} viewer={viewer} deliveryConversation={deliveryConversation} /></div>
       <div className={setupOpen ? 'flex min-h-0 flex-1 overflow-hidden' : 'hidden'}>
         {setupOpen ? <WhatsAppChannel origin={origin} initialWaId={null} /> : null}
       </div>

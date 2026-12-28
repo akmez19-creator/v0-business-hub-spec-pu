@@ -78,6 +78,17 @@ it.each([
   expect(report.candidates.find(c=>c.id===id)).toMatchObject({supported:true,regressions:0,phrases:[normalizeWording(example)]})
 })
 
+it('discovers new, independently recurring combinations without learning raw customer text',()=>{
+  const text='Hello may I purchase two please?'
+  expect(suggestions.flatMap(s=>s.phrases)).not.toContain(normalizeWording(text))
+  const rows=[sales('a',text),sales('b',text),sales('c',text+' at my home'),sales('d',text+' at my home')]
+  const found=check(...rows).candidates.find(c=>c.id==='quantity-request')
+  expect(found).toMatchObject({phrases:['hello may i purchase two please'],threads:2,supported:true})
+  expect(found?.patch).not.toContain('at my home')
+  expect(check(rows[0],rows[0]).candidates.every(c=>!c.supported)).toBe(true)
+  expect(check(...rows,sales('sent',text,false)).candidates.every(c=>!c.supported)).toBe(true)
+})
+
 it('excludes already approved and already routed applications from proposals',()=>{
   approved.sales=['can i buy one']
   const text='I would like to join your delivery team'

@@ -1,7 +1,7 @@
 import 'server-only'
 import { z } from 'zod'
 import { ReviewError, structuredResponse } from './openai-response'
-import { suggestions } from './suggestions'
+import { discover, suggestions } from './suggestions'
 
 export { MEGA_MODEL } from './model'
 export { ReviewError, type ReviewFailure } from './openai-response'
@@ -66,7 +66,8 @@ export async function assessFixes(input:Proposal[]):Promise<Decision[]> {
   if (!rows.length) return []
   if (new Set(rows.map(r=>r.id)).size!==rows.length) throw new ReviewError('invalid')
   const proposals=rows.map(r=>{
-    const matches=suggestions.filter(s=>s.id===r.id && s.area===r.area)
+    const known=suggestions.filter(s=>s.id===r.id && s.area===r.area)
+    const matches=known.length?known:discover(r.selected??[]).filter(s=>s.id===r.id && s.area===r.area)
     if (matches.length!==1 || r.threads>r.occurrences) throw new ReviewError('invalid')
     const {id,area,title,phrases}=matches[0]
     // Resolve each selection back to this rule. Never include a caller's

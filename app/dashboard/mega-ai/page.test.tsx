@@ -4,9 +4,10 @@ import MegaPage from './page'
 import { jobSummary } from '@/lib/mega-ai/report'
 
 const {user,profile,snapshot,phone}=vi.hoisted(()=>({user:vi.fn(),profile:vi.fn(),snapshot:vi.fn(),phone:vi.fn()}))
-const views=vi.hoisted(()=>({agent:vi.fn(),audit:vi.fn(),detail:vi.fn(),replay:vi.fn(),access:vi.fn()}))
+const views=vi.hoisted(()=>({agent:vi.fn(),audit:vi.fn(),detail:vi.fn(),cases:vi.fn(),replay:vi.fn(),access:vi.fn()}))
 vi.mock('@/components/dashboard/ai-workspace-views',()=>({AgentView:views.agent,AuditView:views.audit}))
 vi.mock('@/components/dashboard/mega-case',()=>({CaseView:views.detail}))
+vi.mock('@/lib/mega-ai/case-review',()=>({reviewEveryCase:views.cases,period:()=>undefined}))
 vi.mock('@/lib/mega-ai/review',()=>({runReplay:views.replay}))
 vi.mock('@/lib/mega-ai/access',()=>({checkModelAccess:views.access}))
 vi.mock('next/navigation',()=>({redirect:(url:string)=>{throw Error('redirect '+url)},useRouter:()=>({refresh:vi.fn()})}))
@@ -77,7 +78,11 @@ it('renders the correct view without side effects on unrelated views',async()=>{
 })
 
 it('does not check provider access on routine views, reports limited access honestly',async()=>{
-  const html=renderToStaticMarkup(await page('fixes'))
+  views.cases.mockResolvedValue(null)
+  expect(renderToStaticMarkup(await page('fixes'))).toContain('Case review unavailable')
+  expect(views.cases).toHaveBeenCalledWith('test',undefined)
+  expect(views.replay).not.toHaveBeenCalled()
+  const html=renderToStaticMarkup(await page('fixes',{tab:'wording'}))
   expect(html).toContain('No wording changes qualify')
   expect(html).not.toContain('Approve for release')
   expect(views.access).not.toHaveBeenCalled()
@@ -86,5 +91,5 @@ it('does not check provider access on routine views, reports limited access hone
   expect(views.access).toHaveBeenCalledTimes(1)
   expect(lookup).toContain('Credits and generation remain untested')
   views.replay.mockRejectedValueOnce(Error('offline'))
-  expect(renderToStaticMarkup(await page('fixes'))).toContain('No tests ran')
+  expect(renderToStaticMarkup(await page('fixes',{tab:'wording'}))).toContain('No tests ran')
 })

@@ -143,7 +143,8 @@ export function mergePageOptions(references: { id: string; name?: string | null 
   return [...pages.values()].map((page) => ({ ...page, name: page.name || 'Facebook Page ' + page.id }))
 }
 
-export function LeadsChannel({ active = true, viewer = null, deliveryConversation = null }: {
+export function LeadsChannel({ active = true, viewer = null, deliveryConversation = null, holdThread = null }: {
+  holdThread?: string | null
   active?: boolean
   viewer?: InboxViewer | null
   deliveryConversation?: DeliveryConversation | null
@@ -434,7 +435,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
     const phones = (params?.get('find') ?? '').split(',').map((p) => p.trim()).filter(Boolean)
     const name = params?.get('name')?.trim() ?? ''
     // /dashboard/inbox?thread=<stable key>: the AI Agent console's "Open conversation".
-    const threadKey = params?.get('thread')?.trim() ?? ''
+    const threadKey = holdThread ?? params?.get('thread')?.trim() ?? ''
     deepLink.current = phones.length || name || threadKey ? { phones, name, threadKey } : null
   }
   useEffect(() => {

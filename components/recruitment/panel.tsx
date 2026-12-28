@@ -40,6 +40,13 @@ export function interviewProposal(desk: Desk, search: string, now = Date.now()) 
   return windowTimes(only('interviewDay'), only('from'), only('until'), now)
 }
 
+// A case link can only select an applicant already returned to this admin.
+export function linkedApplicant(desk:Desk, search:string) {
+  const ids=new URLSearchParams(search).getAll('applicant')
+  if (desk.role!=='admin' || ids.length!==1 || !/^[0-9a-f-]{36}$/i.test(ids[0])) return
+  return desk.applicants.find(a=>a.id===ids[0] && a.channel!=='manual')
+}
+
 function collision(slots: Slot[], proposal: WindowProposal) {
   const start = Date.parse(proposal.start), end = Date.parse(proposal.end)
   return slots.find(slot => {
@@ -85,7 +92,11 @@ export function RecruitmentPanel() {
       if (!response.ok || !data.role) throw new Error(data.error || 'Recruitment is unavailable. Please refresh.')
       if (signal && !action) {
         const requested = interviewProposal(data, window.location.search)
-        if (requested) {
+        const linked = linkedApplicant(data,window.location.search)
+        if (linked) {
+          setTab(linked.replyState==='review'?'Follow-up':'Applicants')
+          select(linked.id)
+        } else if (requested) {
           setProposal(requested)
           setTab('Interviews')
         }

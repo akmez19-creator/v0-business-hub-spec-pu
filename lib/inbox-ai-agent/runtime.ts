@@ -31,6 +31,7 @@ import { readQueueHeads, type QueueHead } from './queue-heads'
 import { assistContextChanged, decide, type AddOnTarget } from './gate'
 import { verifySalesOffer } from './sales-offers'
 import { productQuestion } from './product-question'
+import { possibleClarification, recoverProductQuestion } from './product-recovery'
 import { checkSalesAction } from './sales-policy'
 import { updateFollowups } from './followups'
 import { awaitProbe, holdKey, newProviderState, retryableHolds, scheduleProviderRecovery, servedByMainModel, takeProbe, type ProviderHold, type ProviderState } from './provider-retry'
@@ -50,6 +51,8 @@ export type PassOptions = {
   concurrency?: number
   /** Released holds (console "Re-run held") taken into this pass as candidates, newest first. */
   releasedLimit?: number
+  /** Only the production cron may consider a previously held product question. */
+  recoverProductQuestions?: boolean
 }
 
 const THREAD_KEY = /^(messenger|whatsapp):(\d{5,30}):(\d{5,30})$/
@@ -190,6 +193,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
 
     const today = todayInMauritius()
     const queue = scheduleProviderRecovery(selection.draft, due, options.limit ?? 40, currentIds)
+    const spare = Math.min(3, (options.limit ?? 40) - queue.length)
     const provider = newProviderState()
     const worker = async () => {
       for (;;) {
@@ -207,6 +211,41 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
       }
     }
     await Promise.all(Array.from({ length: Math.max(1, Math.min(options.concurrency ?? 3, queue.length || 1)) }, worker))
+
+    // Spare capacity only. The native queue head must already have an
+    // action before this pass. A release or provider retry always owns it.
+    if (trigger === 'cron' && options.recoverProductQuestions && process.env.VERCEL_ENV === 'production' &&
+        session.userId === identity.userId && spare > 0 && !errors.length && !queue.length) {
+      const eligible = selectCandidates({
+        candidates: queued.filter(c => {
+          const h = heads.get(c.key)
+          return h?.incoming && h.decided && !previousReplies.has(c.key) && !releasedByKey.has(c.key) &&
+            !retries.has(holdKey(c.key, h.id)) && configs[c.business.code].mode === 'live' && possibleClarification(c)
+        }), configs, pausedKeys: paused, presence, decided: new Set(), inboundIdOf: () => null, limit: queued.length,
+      }).draft
+      // Rotate bounded checks so a protected conversation cannot strand the rest.
+      const offset = Math.floor(Date.now() / 60_000) % Math.max(1, eligible.length)
+      for (const c of [...eligible.slice(offset), ...eligible.slice(0, offset)].slice(0, spare)) {
+        if (Date.now() - started + 75_000 >= budgetMs) break
+        const code = c.business.code
+        if ((remaining.get(code) ?? 0) <= 0) continue
+        try {
+          if (c.thread.channel === 'messenger' && await metaRecentlyPaused()) continue
+          const transcript = await readTranscript(c)
+          const result = await recoverProductQuestion({
+            c, messages: transcript.messages, expectedId: heads.get(c.key)!.id, http, identity: identity.userId, today,
+          })
+          if (result === 'skip') continue
+          remaining.set(code, remaining.get(code)! - 1)
+          if (result === 'sent') {
+            summary.businesses[code]!.sent++
+            await markHandled(c, transcript).catch(() => {})
+          } else summary.businesses[code]!.held++
+        } catch {
+          console.warn('[ai-agent] Product clarification could not be verified.')
+        }
+      }
+    }
 
     summary.followupsChecked = await updateFollowups({ aiUserId: identity.userId, queue: allCandidates }).catch((error) => {
       console.error('[ai-agent] follow-ups failed', error instanceof Error ? error.message : error)

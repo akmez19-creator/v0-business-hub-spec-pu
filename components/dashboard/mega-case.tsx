@@ -16,7 +16,8 @@ export async function CaseView({action}:{action:string}) {
       <Link prefetch={false} className="inline-flex items-center gap-1 hover:underline" href="/dashboard/mega-ai?view=audit">AI vs Agents<ArrowUpRight className="size-4"/></Link>
       <Link prefetch={false} className="inline-flex items-center gap-1 hover:underline" href="/dashboard/mega-ai?view=fixes">Review fixes<ArrowUpRight className="size-4"/></Link>
     </nav>
-    {!item ? <p role="alert" className="rounded-2xl border bg-card p-6">This case is unavailable. Choose a private conversation with a verified customer message.</p> : <>
+    {/^[1-9]\d{0,15}$/.test(action) && <Link prefetch={false} className="inline-flex min-h-10 items-center gap-2 rounded-xl border bg-card px-4 text-sm font-medium" href={'/dashboard/inbox?hold='+action}>Open original in Lead Desk<ArrowUpRight size={15}/></Link>}
+    {!item ? <p role="alert" className="rounded-2xl border bg-card p-6">Text comparison unavailable. Use Lead Desk to check the original, including any attachments, edits or later replies.</p> : <>
       <header className="flex flex-wrap items-center gap-3">
         <GitCompareArrows className="size-6 text-emerald-600"/>
         <h2 className="text-xl font-semibold tracking-tight">Compare replies <span className="text-muted-foreground">#{action}</span></h2>

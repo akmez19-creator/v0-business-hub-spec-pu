@@ -1,10 +1,11 @@
 // Every original event here is synthetic. No network client or saved inbox.
 import { PGlite } from '@electric-sql/pglite'
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fromMessenger, fromWhatsApp } from '@/lib/inbox/unified'
-import { AI_AGENT_BUSINESSES } from './contract'
+import { AI_AGENT_BUSINESSES, AI_AGENT_EMAIL } from './contract'
 import type { AssistResponse } from './client'
-import { productQuestion } from './product-question'
+import { MISSING_PRODUCT, productQuestion } from './product-question'
+import { recoverProductQuestion } from './product-recovery'
 import { readQueueHeads } from './queue-heads'
 
 const pg = new PGlite()
@@ -15,6 +16,10 @@ const learned = vi.hoisted(()=>vi.fn())
 vi.mock('./staff-question', async original => ({
   ...await original<typeof import('./staff-question')>(), staffProductQuestion:learned,
 }))
+
+const send = vi.hoisted(() => vi.fn())
+vi.mock('./client', async original => ({ ...await original<typeof import('./client')>(), sendReply: send }))
+vi.mock('@/lib/recruitment/lookup', () => ({ recruitmentSignal: async () => false, freshJobClue: async () => false }))
 
 const business = AI_AGENT_BUSINESSES[0]
 const {pageId,phoneNumberId} = business
@@ -130,4 +135,148 @@ it('checks the native latest ID per channel, including same-time ties and an out
   const heads = await readQueueHeads([first.candidate,second.candidate])
   expect(heads.get(first.candidate.key)).toEqual({id:'original',incoming:true,decided:true})
   expect(heads.get(second.candidate.key)).toEqual({id:'z',incoming:false,decided:false})
+})
+
+describe('one-off held product question with a real conditional SQL reservation', () => {
+  const when = new Date(Math.floor(Date.now()/1000-900)*1000).toISOString()
+  const decision = new Date(+new Date(when)+30_000).toISOString()
+  const http = {baseUrl:'https://example.invalid', cookieHeader:''}
+  const identity = 'synthetic-agent'
+  beforeAll(async()=>{
+    await pg.exec(`
+      alter table messenger_messages add is_echo boolean default false, add app_id text;
+      alter table messenger_conversations add last_message_at timestamptz, add last_snippet text, add last_from_customer boolean default true,
+        add message_count int default 1, add ad_name text, add campaign_id text, add campaign_name text;
+      alter table whatsapp_messages add status text, add ad_headline text;
+      alter table whatsapp_conversations add last_message_at timestamptz, add last_snippet text, add last_inbound_at timestamptz,
+        add first_ad_headline text, add first_ad_source_url text, add first_ad_name text, add first_ad_at timestamptz, add latest_ad_name text, add latest_ad_at timestamptz;
+      alter table inbox_ai_agent_actions add created_at timestamptz, add inbound_at timestamptz, add decided_at timestamptz,
+        add channel text, add business text, add customer_text text, add reason text, add reason_detail text, add reply_text text,
+        add assist jsonb, add flagged_at timestamptz, add flagged_by text, add flag_note text, add followup jsonb, add delivery_id text,
+        add audit_id bigint, add provider_message_id text, add "order" jsonb, add retry_requested_at timestamptz, add retry_requested_by text;
+      alter table inbox_reply_audits add id bigint, add channel text, add business text, add user_id text, add created_at timestamptz default now(),
+        add origin text, add customer_text text, add sent_text text, add order_action text;
+      create table profiles(id text, approved boolean, role text, email text);
+      create table inbox_ai_agent_config(business text, mode text, channels jsonb, updated_at timestamptz, killed_at timestamptz);
+      create table inbox_ai_agent_presence(thread_key text, seen_at timestamptz);
+      create table inbox_call_outcomes(thread_key text);
+      create table inbox_autopilot_config(business_code text, enabled boolean);
+      create table whatsapp_inbox_numbers(phone_number_id text, can_read boolean, can_send boolean);
+      create table whatsapp_green_messages(phone_number_id text, wa_id text);
+      create table inbox_autopilot_green_jobs(phone_number_id text, wa_id text);
+      create table inbox_autopilot_green_sends(phone_number_id text, wa_id text);
+      ${['controls','jobs','handoff_events','staff_tasks','followups'].map(t=>
+        `create table inbox_autopilot_${t}(channel text,business_code text,owner_id text,customer_id text);`).join('')}
+    `)
+  })
+  beforeEach(async()=>{
+    await pg.exec('truncate profiles, inbox_ai_agent_config, inbox_ai_agent_presence, inbox_call_outcomes, inbox_autopilot_controls, whatsapp_inbox_numbers, whatsapp_green_messages')
+    await pg.query(`insert into profiles values($1,true,'marketing_agent',$2)`,[identity,AI_AGENT_EMAIL])
+    await pg.query(`insert into inbox_ai_agent_config values ($1,'live','{"messenger":true,"whatsapp":true}',now()-interval '1 day')`,[business.code])
+    await pg.query('insert into whatsapp_inbox_numbers values ($1,true,true)',[phoneNumberId])
+    send.mockReset().mockImplementation(async(_, {body})=>{
+      await pg.query(`insert into inbox_reply_audits(thread_key,id,channel,business,user_id,origin,customer_text,sent_text,order_action)
+        select thread_key,91,channel,business,$1,$2,$3,$4,$5 from inbox_ai_agent_actions`,
+        [identity,body.audit.origin,body.audit.customerText,body.text??body.message,body.audit.orderAction])
+      return {ok:true,body:{success:true}}
+    })
+  })
+  async function held(wa=false, text='I want 2') {
+    const {candidate:c, msg, assist, ask} = await sample(wa,text)
+    msg.createdAt=when
+    c.thread.updatedAt=when
+    const {sourceDeliveryId:_, ...order}=assist.order!
+    const saved={intent:assist.intent, readyToOrder:false, missing:['product','phone','locality'], afterSales:false,
+      notice:null, specGap:false, unmatched:{product:null, locality:null}, order, servedBy:'openai', error:null, code:null}
+    await pg.query(`update inbox_ai_agent_actions set decision='held', reason='sales_offer_unverified', reason_detail=$1,
+      reply_text=$2, assist=$3, inbound_at=$4, created_at=$4, decided_at=$5, business=$6, channel=$7, customer_text=$8`,
+      [MISSING_PRODUCT,assist.reply,saved,when,decision,business.code,c.thread.channel,text])
+    await pg.query(`update ${wa?'whatsapp':'messenger'}_messages set created_at=$1,raw=raw||$2::jsonb`,
+      [when,wa?{timestamp:String(Date.parse(when)/1000),_inbox:{contentSource:'webhook',receiptOnly:false,provisionalTimestamp:false}}:{timestamp:Date.parse(when)}])
+    await pg.query(`update ${wa?'whatsapp':'messenger'}_conversations set last_message_at=$1,last_snippet=$2 ${wa?',last_inbound_at=$1':''}`,[when,text])
+    const args={c,messages:[msg],expectedId:msg.id,http,identity,today:when.slice(0,10)}
+    return {ask, args, recover:()=>recoverProductQuestion(args)}
+  }
+  it.each([false,true])('sends once on concurrent prior-build recovery, retains history and links audit (WA %s)',async wa=>{
+    const {ask,recover}=await held(wa)
+    expect(await ask()).toBeNull()
+    expect((await Promise.all([recover(),recover()])).sort()).toEqual(['sent','skip'])
+    expect(await recover()).toBe('skip')
+    expect(send).toHaveBeenCalledExactlyOnceWith(http,expect.objectContaining({
+      path:wa?'/api/inbox/whatsapp':'/api/inbox/send',
+      body:expect.objectContaining({[wa?'message':'text']:answer,audit:expect.objectContaining({orderAction:'none',aiOrder:null,sentOrder:null})}),
+    }))
+    const row=(await pg.query<{decision:string,reply_text:string,audit_id:bigint,assist:{productClarification:{originalReason:string,originalDecidedAt:string}}}>('select * from inbox_ai_agent_actions')).rows[0]
+    expect(row.decision).toBe('sent')
+    expect(Number(row.audit_id)).toBe(91)
+    expect(row.reply_text).toBe(answer)
+    expect(row.assist.productClarification.originalReason).toBe('sales_offer_unverified')
+    expect(Date.parse(row.assist.productClarification.originalDecidedAt)).toBe(Date.parse(decision))
+  })
+  it.each(['timeout','warning','absent audit','rejected'])('never retries on %s',async condition=>{
+    const {recover}=await held()
+    if (condition==='timeout') send.mockRejectedValueOnce(new Error('timeout'))
+    else send.mockResolvedValueOnce({ok:true,body:{success:condition!=='rejected', warning:condition==='warning'?'uncertain':undefined}})
+    expect(await recover()).toBe('uncertain')
+    expect(await recover()).toBe('skip')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect((await pg.query('select reason from inbox_ai_agent_actions')).rows[0]).toEqual({reason:'send_unavailable'})
+  })
+  it.each([
+    "update inbox_ai_agent_actions set reason='standby_model'",
+    "update inbox_ai_agent_actions set reason_detail='Wrong product'",
+    "update inbox_ai_agent_actions set reply_text='Which product? It costs Rs 500.'",
+    "update inbox_ai_agent_actions set retry_requested_at=now()",
+    "update inbox_ai_agent_actions set flagged_at=now()",
+    "update inbox_ai_agent_actions set followup='{}'",
+    "update inbox_ai_agent_actions set decided_at=now()",
+    "update inbox_ai_agent_actions set provider_message_id='sent'",
+    "update inbox_ai_agent_actions set assist=assist||'{\"servedBy\":\"gemini\"}'",
+    "update inbox_ai_agent_actions set assist=assist||'{\"addition\":true}'",
+    "update inbox_ai_agent_actions set assist=assist||'{\"missing\":[]}'",
+    "update inbox_ai_agent_actions set delivery_id='existing'",
+    "update profiles set approved=false",
+    "update inbox_ai_agent_config set mode='watch'",
+    "update inbox_ai_agent_config set channels='{}'",
+    "update inbox_ai_agent_config set killed_at=now()",
+    "insert into inbox_ai_agent_presence select thread_key,now() from inbox_ai_agent_actions",
+    "insert into inbox_autopilot_controls select channel,business,split_part(thread_key,':',2),split_part(thread_key,':',3) from inbox_ai_agent_actions",
+    "insert into inbox_call_outcomes select thread_key from inbox_ai_agent_actions",
+    "insert into inbox_reply_audits(thread_key) select thread_key from inbox_ai_agent_actions",
+    "insert into inbox_ai_agent_thread_controls select thread_key,true from inbox_ai_agent_actions",
+    "insert into messenger_messages select page_id,psid,'reply','out','Answered' from messenger_messages",
+    "insert into messenger_messages select page_id,psid,'earlier','in','Stop',null,null,created_at-interval '1 year' from messenger_messages",
+    "update messenger_messages set attachments='[{}]'",
+    "update messenger_messages set raw=raw||'{\"referral\":{}}'",
+    "insert into recruitment.turns values('messenger','original')",
+    "update whatsapp_inbox_numbers set can_send=false",
+    "insert into whatsapp_green_messages select phone_number_id,wa_id from whatsapp_messages",
+    "update whatsapp_messages set raw=raw||'{\"context\":{}}'",
+    "insert into deliveries values('assigned','50000000',null)",
+  ])('leaves a protected turn untouched for %s',async sql=>{
+    const {recover}=await held(/whatsapp|deliveries/.test(sql))
+    await pg.exec(sql)
+    expect(await recover()).toBe('skip')
+    expect(send).not.toHaveBeenCalled()
+  })
+  it('requires staff proof on a secondary phrase and checks for a new answer before claiming',async()=>{
+    const {recover}=await held(false,'Can I get one?')
+    expect(await recover()).toBe('skip')
+    learned.mockImplementationOnce(async()=>{
+      await pg.exec("insert into messenger_messages select page_id,psid,'another','out','Answered' from messenger_messages")
+      return true
+    })
+    expect(await recover()).toBe('skip')
+    expect(send).not.toHaveBeenCalled()
+  })
+  it('requires the current native id and an unexpired turn',async()=>{
+    const {args,recover}=await held()
+    args.expectedId='changed'
+    expect(await recover()).toBe('skip')
+    args.expectedId='original'
+    args.c.thread.updatedAt=args.messages[0].createdAt=new Date(Date.now()-86400_000).toISOString()
+    await pg.query('update inbox_ai_agent_actions set inbound_at=$1',[args.messages[0].createdAt])
+    expect(await recover()).toBe('skip')
+    expect(send).not.toHaveBeenCalled()
+  })
 })

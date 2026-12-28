@@ -10,7 +10,9 @@ export const maxDuration = 300
 export async function GET(request: Request) {
   if (!cronAuthorized(request)) return NextResponse.json({ success: false, error: 'unauthorized' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })
   try {
-    const summary = await runAiAgentPass('cron')
+    const summary = await runAiAgentPass('cron', {
+      recoverProductQuestions: process.env.VERCEL_ENV === 'production' && process.env.AI_AGENT_PRODUCT_RECOVERY !== 'off',
+    })
     return NextResponse.json({ success: true, summary }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     console.error('[ai-agent] cron pass failed', error instanceof Error ? error.message : error)

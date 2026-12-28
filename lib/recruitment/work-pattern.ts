@@ -40,3 +40,11 @@ export function workPreferenceReply(text:string,previous:string,next:string|unde
   if (!match[2] && previous!==days) return previous===times ? null : times
   return 'Thanks for sharing your availability. '+(next ?? 'These are preferences only. No shift has been confirmed.')
 }
+
+// Only fill the missing half of an already verified exchange. A new
+// day and time together could contradict the earlier preference.
+export function completesWorkPreference(first:string,question:string,answer:string) {
+  const other=question===days ? times : question===times ? days : null
+  return !!other && workPreferenceReply(first,workApplicationPrompt,undefined)===question &&
+    workPreferenceReply(answer,workApplicationPrompt,undefined)===other
+}

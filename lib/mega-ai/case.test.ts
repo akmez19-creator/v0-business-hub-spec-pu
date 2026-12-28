@@ -4,7 +4,7 @@ import { createElement } from 'react'
 import { FeedItem } from '@/components/dashboard/ai-agent/feed-item'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AI_AGENT_BUSINESSES,AI_AGENT_EMAIL,type ActionRow } from '@/lib/inbox-ai-agent/contract'
-import { loadCase } from './case'
+import { caseThread, loadCase } from './case'
 import { CaseView } from '@/components/dashboard/mega-case'
 
 const m=vi.hoisted(()=>({user:vi.fn(),phone:vi.fn(),db:vi.fn(),path:vi.fn()}))
@@ -47,6 +47,14 @@ async function audit(text:string,minutes:number,staff=2) {
   await pg.query(`insert into inbox_reply_audits(thread_key,sent_text,user_id,created_at)
     select thread_key,$1,$2,decided_at+$3::int*interval '1 minute' from inbox_ai_agent_actions where id=11`,[text,staff,minutes])
 }
+
+it('resolves a hold to its private thread only for the authorised admin and configured page',async()=>{
+  expect(await caseThread('1','11')).toBe(thread)
+  expect(await caseThread('4','11')).toBeNull()
+  expect(await caseThread('1','11&other')).toBeNull()
+  await pg.exec("update inbox_ai_agent_actions set business='DBM'")
+  expect(await caseThread('1','11')).toBeNull()
+})
 
 it('returns only the selected private decision and its first likely staff response, in a read-only snapshot',async()=>{
   await audit('Too early',-1)

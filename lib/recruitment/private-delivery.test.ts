@@ -1498,3 +1498,55 @@ it('ingests a new generic follow-up only with the exact staff receipt and regist
       alter table whatsapp_messages drop column ad_headline;`)
   }
 })
+
+const partTimeHours='I don’t have confirmed working hours for full-time riders. Part-time availability can be for specific days or times, including weekends. Which days suit you? Would you prefer 8 am to noon or the afternoon?'
+it.each([true,false])('recovers verified availability after a real work question once, already checked = %s',async checked=>{
+  await setup(partTimeHours,'Sunday afternoon')
+  if (!checked) await pg.exec("update recruitment.turns set reason=null where inbound_id='latest'")
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,'Thanks for sharing your availability. Do you have your own vehicle?')
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+})
+it('rechecks the native work question at the final claim, even after the queue accepted the reply',async()=>{
+  await setup(partTimeHours,'Saturday morning')
+  await queue()
+  await pg.exec("update whatsapp_messages set body='Can you attend on Tuesday?' where id='prompt'")
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it.each([false,true])('requires all original weekend answers before proceeding, earlier message changed = %s',async changed=>{
+  await setup(partTimeHours,'Sure')
+  const now=Math.floor(Date.now()/1000)
+  const pairs=[
+    ['Part time after 6 pm and weekends free','Thanks for letting us know you’re free after 6 pm and on weekends. I can’t promise evening shifts. For part-time deliveries, which days suit you, Saturday, Sunday or both? Would you prefer 8 am to noon or the afternoon?'],
+    ['Saturday','Would you prefer 8 am to noon or the afternoon for those deliveries?'],
+    ['Morning','Thanks, I’ve noted your preferred days and times for part-time deliveries. These are preferences. Would you like to continue your rider application?'],
+  ]
+  for (const [i,[body,reply]] of pairs.entries()) {
+    const at=now-1120+60*i, mid='choice-'+i, sent='ask-'+i
+    const raw={type:'text',id:mid,from:contact,text:{body},timestamp:String(at),
+      _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+    await pg.query(`insert into whatsapp_messages values
+      ($1,$2,$3,'in',$4,to_timestamp($5),$6,null,'text',null,null),
+      ($1,$2,$7,'out',$8,to_timestamp($5+20),'{}',null,'text','delivered',null)`,
+      [owner,contact,mid,body,at,raw,sent,reply])
+    await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,status,reply,outbound_id,claimed,sent_at)
+      values ('whatsapp',$1,$2,to_timestamp($3),$4,'sent',$5,$6,to_timestamp($3+17),to_timestamp($3+21))`,
+      [mid,id,at,body,reply,sent])
+  }
+  await queue()
+  if (changed) await pg.exec("update whatsapp_messages set body='Not available' where id='choice-1'")
+  await run()
+  if (changed) expect(mocks.send).not.toHaveBeenCalled()
+  else expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,'Thanks for confirming. Do you have your own vehicle?')
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})

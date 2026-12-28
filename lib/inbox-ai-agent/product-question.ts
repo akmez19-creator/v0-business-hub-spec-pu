@@ -10,7 +10,7 @@ import { servedByMainModel } from './provider-retry'
 import { staffProductQuestion, staffQuestionCandidate } from './staff-question'
 
 export const QUESTION = 'Which product would you like? You can send the name or a photo.'
-const MISSING_PRODUCT = 'No exact active-ad product could be identified for this enquiry.'
+export const MISSING_PRODUCT = 'No exact active-ad product could be identified for this enquiry.'
 
 // Require a first, unquoted, original text. A bare snippet cannot tell us
 // about replies to photos, ad referrals, edits or imported messages. Check
@@ -47,6 +47,19 @@ const whatsapp = `
       and (public.normalize_mru_phone(contact_1)=public.normalize_mru_phone($2)
         or public.normalize_mru_phone(contact_2)=public.normalize_mru_phone($2)))`
 
+// Shared by the pending check and the atomic recovery claim. The optional
+// extra predicate is code-owned SQL and uses the same native row aliases.
+export function openingProof(wa: boolean, extraChecks = '') {
+  return `exists (${wa ? whatsapp : messenger} ${extraChecks})
+        and not exists (select 1 from public.inbox_ai_agent_actions where thread_key=$5 and id<>$6)
+        and not exists (select 1 from public.inbox_reply_audits where thread_key=$5)
+        and not exists (select 1 from public.inbox_ai_agent_thread_controls where thread_key=$5 and paused)
+        and not exists (select 1 from public.inbox_thread_stars where thread_key=$5)
+        and not exists (select 1 from public.inbox_thread_marks where thread_key=$5)
+        and not exists (select 1 from recruitment.turns where channel=$7 and inbound_id=$3)
+        and not exists (select 1 from recruitment.applicants where channel=$7 and business=$8 and contact=$2)`
+}
+
 async function originalOpening(c: Candidate, message: LeadMessage, actionId: number) {
   const {thread, key, business} = c
   const wa = thread.channel === 'whatsapp'
@@ -56,16 +69,9 @@ async function originalOpening(c: Candidate, message: LeadMessage, actionId: num
   const db = await connectInboxDatabase()
   try {
     const { rows } = await db.query(`
-      select exists (${wa ? whatsapp : messenger})
+      select ${openingProof(wa)}
         and exists (select 1 from public.inbox_ai_agent_actions
           where thread_key=$5 and inbound_message_id=$3 and id=$6 and decision='pending')
-        and not exists (select 1 from public.inbox_ai_agent_actions where thread_key=$5 and id<>$6)
-        and not exists (select 1 from public.inbox_reply_audits where thread_key=$5)
-        and not exists (select 1 from public.inbox_ai_agent_thread_controls where thread_key=$5 and paused)
-        and not exists (select 1 from public.inbox_thread_stars where thread_key=$5)
-        and not exists (select 1 from public.inbox_thread_marks where thread_key=$5)
-        and not exists (select 1 from recruitment.turns where channel=$7 and inbound_id=$3)
-        and not exists (select 1 from recruitment.applicants where channel=$7 and business=$8 and contact=$2)
         as verified`, [owner,thread.recipientId,message.id,message.text,key,actionId,thread.channel,business.code])
     return rows[0]?.verified === true
   } finally {
@@ -75,7 +81,7 @@ async function originalOpening(c: Candidate, message: LeadMessage, actionId: num
 
 // The model must already be asking for the missing product. Never turn an
 // unverified offer into a support answer or copy text from another chat.
-export async function productQuestion(c: Candidate, messages: LeadMessage[], assist: AssistResponse, actionId: number): Promise<string | null> {
+export async function eligibleProductQuestion(c: Candidate, messages: LeadMessage[], assist: AssistResponse): Promise<boolean> {
   const { thread } = c
   const { channel } = thread
   const message = messages[0]
@@ -83,28 +89,36 @@ export async function productQuestion(c: Candidate, messages: LeadMessage[], ass
   if (channel === 'comment' || thread.stage !== 'new' || thread.messageCount !== 1 || messages.length !== 1 ||
       !message?.id || message.fromBusiness || message.deleted || message.reaction || message.unavailable || message.edited ||
       message.attachments.length || message.text !== thread.snippet || !message.createdAt ||
-      !newRoutingTurn(new Date(message.createdAt)) || Date.parse(message.createdAt) !== Date.parse(thread.updatedAt ?? '') ||
+      Date.parse(message.createdAt) > Date.now() || Date.parse(message.createdAt) !== Date.parse(thread.updatedAt ?? '') ||
       Date.now() - Date.parse(message.createdAt) >= REPLY_WINDOW_MS || thread.outsideWindow ||
       thread.adId || thread.adClickedAt || thread.adName || thread.adHistory?.length || thread.adClickOnly ||
       thread.productId || thread.product || thread.campaignId || thread.campaignName || thread.additionalCopiesOnly ||
       thread.additionalCopyCount || thread.orderOnFile || thread.orderConfirmedLast || thread.answeredByPhone ||
       thread.recruitment || thread.recruitmentContext || thread.recruitmentCustomerReview || thread.jobAdFollowup || thread.jobAdReview ||
-      thread.done || thread.mark || thread.star || thread.closingAck) return null
+      thread.done || thread.mark || thread.star || thread.closingAck) return false
   if (!servedByMainModel(assist) || assist.salesScope?.kind !== 'review' || assist.salesScope.detail !== MISSING_PRODUCT ||
       assist.notice || assist.specGap || assist.deliveryPinCheck || assist.addressReview || assist.afterSales ||
       assist.unmatched?.product || assist.unmatched?.locality || assist.readyToOrder !== false || assist.addition ||
       !assist.missing?.includes('product') || !['other','ready_to_order','price_enquiry'].includes(assist.intent ?? '') ||
       !order || order.salesType !== 'sale' || order.productName || order.productId || order.amount !== 0 ||
-      order.contact2 || order.region || order.notes || order.sourceDeliveryId) return null
+      order.contact2 || order.region || order.notes || order.sourceDeliveryId) return false
   if (channel === 'whatsapp') {
     if (thread.canSend !== true || !/^2305\d{7}$/.test(thread.recipientId ?? '') ||
-        localContactDigits(order.contact1) !== thread.recipientId?.slice(-8)) return null
-  } else if (order.contact1) return null
+        localContactDigits(order.contact1) !== thread.recipientId?.slice(-8)) return false
+  } else if (order.contact1) return false
   const draft = assist.reply?.trim() ?? ''
-  if (!/^(?:(?:hi|hello)[!,]? )?(?:which|what) (?:product|item) (?:would you like(?: to (?:order|buy))?|do you (?:want|mean)|are you (?:asking about|interested in))(?: please)?\?$/i.test(draft)) return null
+  if (!/^(?:(?:hi|hello)[!,]? )?(?:which|what) (?:product|item) (?:would you like(?: to (?:order|buy))?|do you (?:want|mean)|are you (?:asking about|interested in))(?: please)?\?$/i.test(draft)) return false
   const text = message.text.trim()
-  if (!/^(?:(?:hello|hi)[, ]+)?i want(?: to (?:order|buy))? (?:[1-9]|one|two|three)(?: please| pls)?[.!?]?$/i.test(text)) {
-    if (!staffQuestionCandidate(text) || !await staffProductQuestion(c.business.code,channel,text)) return null
-  }
+  return quantityRequest(text) || (staffQuestionCandidate(text) && await staffProductQuestion(c.business.code,channel,text))
+}
+
+export function quantityRequest(text: string) {
+  return /^(?:(?:hello|hi)[, ]+)?i want(?: to (?:order|buy))? (?:[1-9]|one|two|three)(?: please| pls)?[.!?]?$/i.test(text)
+}
+
+export async function productQuestion(c: Candidate, messages: LeadMessage[], assist: AssistResponse, actionId: number): Promise<string | null> {
+  const message = messages[0]
+  if (!message?.createdAt || !newRoutingTurn(new Date(message.createdAt)) ||
+      !await eligibleProductQuestion(c, messages, assist)) return null
   return await originalOpening(c,message,actionId) ? QUESTION : null
 }

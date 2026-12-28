@@ -5,7 +5,7 @@ import { jobInterestClue } from '@/lib/recruitment/rider-intent'
 import { classifyRecruitment } from '@/lib/recruitment/routing'
 import { topicCandidate } from '@/lib/recruitment/topic-candidate'
 import type { readHistory } from './history'
-import { suggestions } from './suggestions'
+import { discover, suggestions } from './suggestions'
 import { approved, normalizeWording, type Wording, type Area } from './wording'
 import { buildPatch } from './patch'
 
@@ -31,17 +31,25 @@ function existingJob(text:string) {
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex')
 export function replay(sample:Sample,until:Date) {
   const rows=[...sample.sales,...sample.rider].map(row=>({...row,canonical:normalizeWording(row.text),before:result(row.text,approved)}))
-  const candidates=suggestions.flatMap(({id,area,title,phrases})=>{
+  const found=discover(rows.filter(r=>r.held).map(r=>r.canonical))
+  const candidates=[...suggestions,...found].flatMap(({id,area,title,phrases})=>{
     const other:Area=area==='sales'?'rider':'sales'
     // Never re-propose phrases already covered by the current handler.
     const possible=phrases.filter(text=>!existingJob(text) && !result(text,approved)[area] && !result(text,approved)[other])
     if (!possible.length) return []
     const evidence=rows.filter(r=>r.held && possible.includes(r.canonical) && (area!=='sales'||r.source==='sales'))
-    const observed=possible.filter(p=>evidence.some(r=>r.canonical===p))
-    const repeated=observed.filter(p=>new Set(evidence.filter(r=>r.canonical===p).map(r=>r.key)).size>=2)
+    const independent=new Map<string,Set<string>>()
+    for (const row of evidence) {
+      const chats=independent.get(row.canonical)??new Set<string>()
+      chats.add(row.key)
+      independent.set(row.canonical,chats)
+    }
+    const count=(p:string)=>independent.get(p)?.size??0
+    const observed=possible.filter(p=>count(p)>0).sort((a,b)=>count(b)-count(a))
+    const repeated=observed.filter(p=>count(p)>=2)
     // Only independently repeated wording can qualify. First sightings and
     // the built-in examples can be inspected, never approved as evidence.
-    const selected=repeated.length?repeated:observed.length?observed:[possible[0]]
+    const selected=(repeated.length?repeated:observed.length?observed:[possible[0]]).slice(0,12)
     const matching=evidence.filter(r=>selected.includes(r.canonical))
     const threads=new Set(matching.map(x=>x.key)).size
     const next:Wording={...approved,[area]:[...approved[area],...selected]}
