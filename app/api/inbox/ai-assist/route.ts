@@ -30,7 +30,7 @@ import { hasReadableCustomerWords, UNREADABLE_OPENER } from '@/lib/inbox/opener'
 import { asksForPhoneNumber, buildAssistSystemPrompt, confirmationDayLabel, containsConfirmationTemplate, enforceConfirmationReply, enforceExchangeReply, enforceTradeInReply, isOrderConfirmationMessage, mentionsOption, optionQuestion, productOptions, statesOrderAddition, type KnownPhoneSource, type PromptCatalogueProduct } from '@/lib/inbox/assist-prompt'
 import { isClosingAcknowledgement } from '@/lib/inbox/acknowledgement'
 import { acknowledgesColourList, fixedColourDecision, fixedColourReply, readColourExceptions, removeLocalityMentions } from '@/lib/inbox/product-colour-policy'
-import { confirmationHold, currentPurchaseConsent, describeHold, isAddOnInvitation, isOrderConfirmation, missingFactsQuestion, mobileAlsoLine, orderInvitation, prefersFrench, turnsOf, withoutConfirmation, type MissingFact } from '@/lib/inbox/confirmation-gate'
+import { confirmationHold, currentPurchaseConsent, deliveryTimeAnswer, describeHold, isAddOnInvitation, isOrderConfirmation, missingFactsQuestion, mobileAlsoLine, orderInvitation, prefersFrench, turnsOf, withoutConfirmation, type MissingFact } from '@/lib/inbox/confirmation-gate'
 import { dateStatedIn, regionStatedIn } from '@/lib/inbox/order-amendment'
 import { confirmedOnThread, currentEnquiry, decideProduct, enquiryOpenedByAdClick, enquiryTranscript, isAdClickGreeting, pitchedProducts, restateSetCount, setUnits, type DatedTurn } from '@/lib/inbox/thread-subject'
 import { matchName, matchProductName, normalise } from '@/lib/inbox/name-match'
@@ -451,6 +451,18 @@ export async function POST(request: Request) {
     const currentTranscript = enquiryTranscript(enquiry.turns) || transcript
     const onlyTurn = enquiry.turns.length === 1 && enquiry.turns[0].from === 'customer' ? enquiry.turns[0] : null
     const quoteAd = enquiry.freshAd || commentPostId ? linkedAdProduct : null
+    if (automated && whatsappContext && onlyTurn && !sharedProductName && enquiry.freshAd && body.adId) {
+      const { isWhatsAppAdPriceQuestion, verifiedWhatsAppAdPrice } = await import('@/lib/inbox-ai-agent/whatsapp-ad-price')
+      if (isWhatsAppAdPriceQuestion(onlyTurn.text)) {
+        const quote = !orders.open.length && adRowProduct && !adRowProduct.variants.length
+          ? await verifiedWhatsAppAdPrice({ context: whatsappContext, turn: onlyTurn, business: body.business,
+            pageId: body.pageId, adId: body.adId, clickedAt: adClicks.currentClickedAt, product: adRowProduct })
+          : null
+        if (!quote) throw unreadWhatsAppContext()
+        await assertWhatsAppDraftContextCurrent(whatsappContext)
+        return NextResponse.json(quote)
+      }
+    }
     const quoteProduct = automated && onlyTurn && !sharedProductName && (!attachmentRead || !attachmentRead.latestUnread && !attachmentRead.latestUnreadable)
       && (body.channel !== 'comment' || commentPostId) ? standalonePriceProduct(onlyTurn.text, catalogue, quoteAd) : null
     if (quoteProduct && onlyTurn) {
@@ -548,6 +560,19 @@ export async function POST(request: Request) {
     const messageHold = confirmationHold(customerNow, { hasOpenOrder: !enquiry.freshAd && (openOrders.length > 0 || alreadyOrdered || hasConfirmation) })
     const existingChange = liveOrders.length === 1 && !restartedEnquiry && !enquiry.freshAd && !consent.consent && !consent.priceQuestion
       && !messageHold && !specAsk && !afterSales && requestsExistingOrderChange(customerNow, previousReply)
+    // A fresh callback request can share a phone with someone else's
+    // delivery. Keep their order out of both the prompt and the draft.
+    const latest = rawTurns.at(-1)
+    if (body.channel === 'messenger' && onlyTurn && latest && !sharedProductName &&
+        !afterSales && !isAddition && !alreadyOrdered && !specAsk && (!messageHold || messageHold === 'question') &&
+        latest.text?.trim() === onlyTurn.text && /call +me/i.test(latest.text)) {
+      const { adCallback } = await import('@/lib/inbox/ad-callback')
+      const callback = adCallback({
+        message: latest, pageId: body.pageId, adId: body.adId, clickedAt: enquiry.freshAd ? adClicks.currentClickedAt : null,
+        earlier: adHistory, savedProduct: adRowProduct, adLabel: cachedAd?.product, catalogue,
+      })
+      if (callback) return NextResponse.json(callback)
+    }
     // Explicit consent is the RETURNING customer's rule (AK-1017155, 24 Nov). On a
     // fresh lead the owner's rule stands: product + phone + locality = the order.
     // Asmita (25 Nov): "Hi can I have 2 plz" -> quote -> "Riviere du rempart" ->
@@ -1150,7 +1175,8 @@ export async function POST(request: Request) {
       missing = []
       if (supportOnly) {
         reply = hold === 'delivery_status'
-          ? french ? 'Nous allons vérifier votre commande et revenir vers vous.' : 'We’ll check your existing order and get back to you.'
+          ? (liveOpenOrder && !enquiry.freshAd ? deliveryTimeAnswer(customerNow, french) : null)
+            ?? (french ? 'Nous allons vérifier votre commande et revenir vers vous.' : 'We’ll check your existing order and get back to you.')
           : french ? 'Merci, c’est noté.' : 'Thanks, noted.'
       } else if (clarifyOpenOrder && turnHold === 'no_intent') {
         reply = french ? 'Est-ce pour la commande déjà en cours ou pour une nouvelle commande ?' : 'Is this about your existing order, or would you like to place a new one?'

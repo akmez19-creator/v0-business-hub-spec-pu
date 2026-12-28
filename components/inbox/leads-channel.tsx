@@ -644,7 +644,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // In the job lists a display hint must never prefill a customer order.
   const jobSelection = Boolean(selected && shown && ((jobCheckView || recruitmentView) && jobAdList(selected)
     || (shown !== selected && (jobQueue(shown) || jobQueue(selected)))))
-  const allowOrder = Boolean(selected && isClientThread(selected) && !jobSelection)
+  const allowOrder = Boolean(selected && isClientThread(selected) && !jobSelection && !session.replyOnly)
   // A refresh can move the open chat to Recruitment. Release its mobile
   // overlay and presence immediately, keeping the staff member's draft.
   useEffect(() => {
@@ -938,6 +938,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const orderController = useRef<QuickOrderController | null>(null)
   /** "Delivery date, Locality" when this send also changes the open order. */
   const [orderUpdateLabels, setOrderUpdateLabels] = useState('')
+  const [quantityBlock, setQuantityBlock] = useState<string | null>(null)
   const send = async () => {
     const attachment = session.attachment
     if (!selected || sendsInFlight.current.has(selected.key) || (!draft.trim() && !attachment)) return
@@ -953,10 +954,14 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       // the Quick Order form; if the form is incomplete or the save fails, the
       // message stays in the box and the agent sees why. Sessions that already
       // created an order skip straight to sending.
+      if (session.replyOnly && (isOrderConfirmationMessage(text) || containsExchangeTemplate(text))) {
+        throw new Error('This draft is for a reply only. Check the customer and product before confirming an order.')
+      }
       if (jobSelection && (isOrderConfirmationMessage(text) || containsExchangeTemplate(text))) {
         throw new Error('Order confirmation blocked in the job list. Check the conversation in All before creating an order.')
       }
       const quickOrder = allowOrder ? orderController.current : null
+      if (quickOrder?.quantityBlock) throw new Error(quickOrder.quantityBlock)
       // Captured before anything is applied: applying empties the list.
       const promisedAmendments = quickOrder?.pendingAmendments.map((a) => ({ field: a.field, from: a.from, to: a.to })) ?? []
       let orderAction: ReplyOrderAction = 'none'
@@ -1006,7 +1011,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
         orderAction,
         salesType: session.order.salesType ?? null,
         aiOrder: auditedOrder(session.aiOrder),
-        sentOrder: auditedOrder(session.order),
+        sentOrder: session.replyOnly ? null : auditedOrder(session.order),
         touchedFields: Object.entries(session.orderTouched).filter(([, touched]) => touched).map(([field]) => field),
         amendments: promisedAmendments.length ? promisedAmendments : null,
         hasAttachment: Boolean(attachment),
@@ -1728,6 +1733,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 onRemoveAttachment={() => updateSession(selected.key, (state) => ({ ...state, attachment: null }))}
               sendCreatesOrder={allowOrder && !session.orderOperation.created && (isOrderConfirmationMessage(draft) || containsExchangeTemplate(draft)) && session.order.contact1.replace(/\D/g, '').length > 0}
               sendUpdatesOrder={allowOrder ? orderUpdateLabels || null : null}
+              quantityBlock={allowOrder ? quantityBlock : null}
               onDismissSendError={() => clearSendError(selected.key)} aiPending={assisting} aiError={assistError} aiNotice={assistNotice} aiSpecGap={assistSpecGap}
                 onMark={(kind) => { void setMark(selected.key, kind) }}
                 onStar={(note) => setStar(selected.key, note)}
@@ -1742,7 +1748,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
               <QuickOrderPanel thread={selected} draft={order} controller={orderController}
                 messageText={draft} customerMessages={messages}
                 readOnly={locked || aiLocked} readOnlyReason={aiLocked ? 'The AI Agent is answering this lead.' : locked ? `${firstName(presence.holder!.name)} has this lead open.` : null}
-                onAmendmentsChange={setOrderUpdateLabels}
+                onAmendmentsChange={setOrderUpdateLabels} onQuantityBlock={setQuantityBlock}
                 operation={session.orderOperation}
                 onOperationChange={updateOrderOperation}
                 onChange={(next, field) => updateSession(selected.key, (state) => editOrderField(state, next, field))}

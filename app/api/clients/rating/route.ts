@@ -1,3 +1,4 @@
+import { quantityDispatch } from '@/lib/inbox/quantity-dispatch'
 import { customerReplyUrl } from '@/lib/customer-brand'
 import { mayReuseLastAddress } from '@/lib/inbox/address-history'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
@@ -77,6 +78,13 @@ export async function GET(request: NextRequest) {
     }
     phone = numbers[0]
     matchedByName = true
+  }
+
+  // Only the Quick Order quantity editor needs a current rider-sheet check.
+  const quantityOrder = searchParams.get('quantityOrder')
+  if (quantityOrder) {
+    const state = await quantityDispatch(adminDb, phone, quantityOrder)
+    return NextResponse.json({ state }, { headers: { ...corsHeaders, 'Cache-Control': 'private, no-store' } })
   }
 
   // Orders still in flight, looked up from deliveries directly rather than from

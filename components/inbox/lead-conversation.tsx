@@ -189,6 +189,7 @@ export function LeadConversation({
   onGreenContextChange,
   sendCreatesOrder,
   sendUpdatesOrder,
+  quantityBlock,
   attachment,
   onAttach,
   onRemoveAttachment,
@@ -206,6 +207,7 @@ export function LeadConversation({
   sendCreatesOrder?: boolean
   /** What this send changes on an order that already exists, e.g. "Delivery date, Locality". */
   sendUpdatesOrder?: string | null
+  quantityBlock?: string | null
   messages: (LeadMessage & { status?: string | null; receiptOnly?: boolean; fromCopy?: boolean })[]
   loading: boolean
   rateLimited: boolean
@@ -300,8 +302,8 @@ export function LeadConversation({
   // one path means every send control is already covered by it.
   const replyUnavailable = readOnly && readOnlyReason
     ? readOnlyReason
-    : thread.channel === 'whatsapp'
-      ? whatsappReplyUnavailable({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId, canSend: thread.canSend }) : null
+    : quantityBlock || (thread.channel === 'whatsapp'
+      ? whatsappReplyUnavailable({ waId: thread.recipientId ?? '', phoneNumberId: thread.phoneNumberId, canSend: thread.canSend }) : null)
   const replyWindow = thread.channel === 'messenger' ? messengerReplyWindow(messages, Date.now()) : thread.outsideWindow ? 'closed' : 'open'
 
   return (
@@ -735,7 +737,7 @@ export function LeadConversation({
           </p>
           <Button onClick={onSend} disabled={(!draft.trim() && !attachment) || sending || Boolean(replyUnavailable)} size="sm">
             <Send className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            {sending ? (sendCreatesOrder ? 'Creating order...' : sendUpdatesOrder ? 'Updating order...' : 'Sending...')
+            {quantityBlock ? 'Check quantity' : sending ? (sendCreatesOrder ? 'Creating order...' : sendUpdatesOrder ? 'Updating order...' : 'Sending...')
               : sendCreatesOrder ? 'Create order & send'
               : sendUpdatesOrder ? 'Update order & send'
               : attachment ? (attachment.kind === 'image' ? 'Send photo' : 'Send video') : 'Send'}

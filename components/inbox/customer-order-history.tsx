@@ -74,13 +74,14 @@ function carriedOver(last: LastDelivery, draft: OrderDraft) {
   }
 }
 
-export function CustomerOrderHistory({ phone, waId, draft, localityNotInList, addingToId = null, sameAsOpen = false, exchangeOfId = null, onInsertReceipt }: {
+export function CustomerOrderHistory({ phone, waId, draft, localityNotInList, addingToId = null, differentCustomer = false, sameAsOpen = false, exchangeOfId = null, onInsertReceipt }: {
   phone: string
   waId: string | null
   draft: OrderDraft
   /** The last delivery's locality is not in today's active list, so it was left for the agent to pick. */
   localityNotInList: boolean
   /** The open order the item in the form will be added to (null = a new, separate order). */
+  differentCustomer?: boolean
   addingToId?: string | null
   /** The product in the form is already on an open order - the duplicate case. */
   sameAsOpen?: boolean
@@ -129,6 +130,11 @@ export function CustomerOrderHistory({ phone, waId, draft, localityNotInList, ad
               {draft.salesType === 'trade_in'
                 ? 'Trade-in — the order marked below comes back; what they paid for it is credited against the new item.'
                 : 'Exchange — replaces the order marked below. No charge, faulty unit collected.'}
+            </p>
+          ) : differentCustomer ? (
+            <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+              This number has an open order under a different name. Check the recipient and address before creating a separate order.
+              {sameAsOpen ? ' This item is already on the open order. Check for a duplicate first.' : ''}
             </p>
           ) : addingToId && !sameAsOpen ? (
             <p className="flex items-center gap-1.5 text-[11px] font-semibold text-primary">

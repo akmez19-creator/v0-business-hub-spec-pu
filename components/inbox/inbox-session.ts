@@ -10,6 +10,7 @@ export type AssistResult = {
   /** ATTACHMENT_UNREAD: the AI could not open the latest customer media; the agent may review and waive. */
   code?: string
   reply?: string
+  replyOnly?: boolean
   /** Set when a standby model produced the draft; shown beside the AI label. */
   notice?: string | null
   /** The customer asked for a specification nothing on file answers; the composer offers to put it on file. */
@@ -28,6 +29,8 @@ export type OrderOperation = {
 
 export type LeadSession = {
   draft: string
+  /** This specific clarification carries no instruction to create or amend an order. */
+  replyOnly?: boolean
   draftVersion: number
   draftTouched: boolean
   draftOrigin: 'manual' | 'ai' | 'order'
@@ -73,7 +76,7 @@ export function stopSalesAssist(state: LeadSession): LeadSession {
   if (!state.assistRequest && state.draftOrigin !== 'ai') return state
   return {
     ...state,
-    ...(state.draftOrigin === 'ai' ? { draft: '', draftOrigin: 'manual' as const } : {}),
+    ...(state.draftOrigin === 'ai' ? { draft: '', replyOnly: false, draftOrigin: 'manual' as const } : {}),
     assistRequest: 0, assisted: false, assisting: false, assistError: null,
     assistNotice: null, assistSpecGap: null, aiDraft: null, unmatched: null,
   }
@@ -164,6 +167,11 @@ export function applyAssistResult(state: LeadSession, request: number, draftVers
   if (state.draftVersion === draftVersion && (force || !state.draftTouched)) {
     next.draft = result.reply ?? ''
     next.draftOrigin = 'ai'
+    next.replyOnly = result.replyOnly === true
+    if (next.replyOnly) {
+      next.aiOrder = null
+      next.assistNotice = result.notice || 'Reply only. Confirm the item and recipient before recording a new order.'
+    }
   }
   // Remembered even when the agent's own typing kept the box: the send is
   // still measured against what the AI would have said.
@@ -172,7 +180,7 @@ export function applyAssistResult(state: LeadSession, request: number, draftVers
   // A plain follow-up without new address evidence cannot release an earlier review.
   if (result.addressReview) next.addressReview = result.addressReview
   else if (result.order?.region && state.addressReview?.status !== 'unresolved') next.addressReview = null
-  if (result.order) {
+  if (result.order && !result.replyOnly) {
     next.aiOrder = { ...result.order }
     next.order = { ...state.order }
     for (const key of Object.keys(result.order) as (keyof OrderDraft)[]) {
@@ -198,7 +206,7 @@ export function completeSend(state: LeadSession, sentText: string, draftVersion:
   // The attachment went out with this send whatever happened to the text since.
   if (state.draftVersion !== draftVersion || state.draft !== sentText) return { ...state, sending: false, attachment: null }
   // The AI draft was answered by this send; a second message typed right after it is the agent's own.
-  return { ...state, sending: false, draft: '', draftVersion: state.draftVersion + 1, draftTouched: true, draftOrigin: 'manual', attachment: null, aiDraft: null }
+  return { ...state, sending: false, draft: '', replyOnly: false, assistNotice: state.replyOnly ? null : state.assistNotice, draftVersion: state.draftVersion + 1, draftTouched: true, draftOrigin: 'manual', attachment: null, aiDraft: null }
 }
 
 /** Failed refreshes throw so SWR keeps its last successful cached value. */

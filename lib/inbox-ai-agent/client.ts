@@ -202,7 +202,7 @@ export type CustomerRecordResponse = {
   phone?: string
   openOrders?: {
     id: string; products: string | null; qty: number | null; amount: number; deliveryDate: string | null; createdAt: string
-    status: string; locality: string | null; notes: string | null; business: string | null; parentDeliveryId: string | null
+    status: string; customerName?: string | null; locality: string | null; notes: string | null; business: string | null; parentDeliveryId: string | null
   }[]
 }
 
