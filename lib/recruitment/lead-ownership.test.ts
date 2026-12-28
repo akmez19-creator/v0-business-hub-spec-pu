@@ -1346,3 +1346,73 @@ it.each(['edit','revoke'])('shows a verified %s of an earlier application answer
   await pg.exec("delete from whatsapp_messages where id='2'")
   expect(await result(row)).toEqual(row)
 })
+
+const hoursPrompt='I’m sorry you had to ask twice. Working hours and the number of days per week haven’t been confirmed yet. Which days and hours would work for you?'
+const yearsPrompt='Thanks for sending your rider application. I can’t confirm evening shifts yet. Do you have a valid driving licence?'
+const startingPrompt='Will get back to you'
+const jobSequences=[
+  {prompt:yearsPrompt, lines:['Yes overdose 10 years','[revoke]','Yes 10 years plus']},
+  {prompt:hoursPrompt, lines:['From 17h to 21h monday to friday?', 'Rs 75 per colis delivered?\nOr Rs 75 for all colis received to deliver per day']},
+  {prompt:startingPrompt, lines:['Thanks youu','Let me know if i can start as soon as possible']},
+]
+async function questionnaireExchange(prompt:string,lines:string[]) {
+  await adReviewFixture()
+  await wa(2,LEGACY_STAFF_FORM,'out','text','read')
+  await reviewMessage('Part time','text',{},3)
+  await wa(4,'Noted','out','text','read')
+  await wa(5,prompt,'out','text','read')
+  let row=whatsapp()
+  for (const [i,body] of lines.entries()) {
+    row=body==='[revoke]' ? await reviewMessage('','revoke',{revoke:{original_message_id:String(i+5)}},i+6)
+      : await reviewMessage(body,'text',{},i+6)
+  }
+  return {...row,...afterAd,lastOutboundText:prompt}
+}
+it.each(jobSequences)('keeps the full staff form follow-up visible in checks only · %#',async({prompt,lines})=>{
+  const row=await questionnaireExchange(prompt,lines)
+  const check=await result(row)
+  expect(check).toEqual({...row,jobAdReview:true})
+  const thread=fromWhatsApp(check)
+  expect(newestConversations([thread],'job-review',Date.parse(when(20)))).toEqual([thread])
+  expect(leadWaiting24h(thread,Date.parse(when(20)))).toBe(false)
+  expect(thread.recruitmentAnswered).not.toBe(true)
+  expect((await pg.query('select * from recruitment.turns')).rows).toHaveLength(0)
+  for (const change of [{orderOnFileAt:when(1)}, {latestAdId:'newer'}, {lastOutboundText:'Your order is confirmed'}]) {
+    const updated={...row,...change}
+    expect(await result(updated)).toEqual(updated)
+  }
+  await pg.exec("update recruitment.applicants set owner_name='Agent'")
+  try { expect(await result(row)).toEqual(row) }
+  finally { await pg.exec('update recruitment.applicants set owner_name=null') }
+})
+it.each(jobSequences)('keeps any intervening request for a refund with the customer team · %#',async({prompt,lines})=>{
+  const row=await questionnaireExchange(prompt,['Please refund my order',...lines])
+  expect(await result(row)).toEqual(row)
+})
+it.each([
+  ['Yes I ordered 10', '[revoke]', 'Yes 10 years plus'],
+  ['Yes overdose 10 years', '[revoke]', 'Yes 12 years plus'],
+  ['Yes overdose 10 years', '[revoke]', 'Yes 10 years plus. Cancel my order'],
+])('does not infer a correction from an unrelated deletion · %#',async(a,b,c)=>{
+  const row=await questionnaireExchange(yearsPrompt,[a,b,c])
+  expect(await result(row)).toEqual(row)
+})
+it('needs the matching deletion and the questionnaire from this exchange',async()=>{
+  const row=await questionnaireExchange(yearsPrompt,jobSequences[0].lines)
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{revoke,original_message_id}','\"3\"') where id='7'")
+  expect(await result(row)).toEqual(row)
+  await pg.exec("update whatsapp_messages set raw=jsonb_set(raw,'{revoke,original_message_id}','\"6\"') where id='7'; delete from whatsapp_messages where id='2'")
+  expect(await result(row)).toEqual(row)
+})
+
+it('checks a masked pay question against the original hours and pay pair while keeping the restriction',async()=>{
+  const {prompt,lines}=jobSequences[1]
+  const row=await questionnaireExchange(prompt,lines)
+  const id=lines.length+5
+  await claim(id,'[Recruitment and customer enquiry]',true)
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  expect((await pg.query("select restricted,resolved,status from recruitment.turns")).rows)
+    .toEqual([{restricted:true,resolved:false,status:null}])
+  await pg.exec("update recruitment.turns set body='different history'")
+  expect(await result(row)).toEqual(row)
+})
