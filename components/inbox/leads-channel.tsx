@@ -352,7 +352,12 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
     active && !deliveryFocus ? '/api/inbox/sorting' : null, fetcher, { ...backgroundPolling, shouldRetryOnError: false },
   )
   const originals = useMemo(() => new Map(all.map(row => [row.key, row])), [all])
-  const displayRows = useMemo(() => deliveryFocus ? all : all.map(row => displayTurn(row, sorting)), [deliveryFocus, all, sorting])
+  const aiAgent = useAiAgentSignals(active)
+  const holds = aiAgent.view?.held
+  const displayRows = useMemo(() => {
+    const now = Date.now()
+    return deliveryFocus ? all : all.map(row => displayTurn(row, sorting, now, holds))
+  }, [deliveryFocus, all, sorting, holds])
   const displayed = useMemo(() => new Map(displayRows.map(row => [row.key, row])), [displayRows])
 
   const recordCall = useCallback(async (key: string, outcome: CallOutcome | null) => {
@@ -547,7 +552,6 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // when the AI holds it, when someone takes it over, or when the AI has not
   // answered inside the grace period. The AI's verdicts also tell the queue
   // what it held and what it sent, so nobody answers twice.
-  const aiAgent = useAiAgentSignals(active)
   const aiView = aiAgent.view
   const aiLive = anyLive(aiView?.live)
   const aiAnswers = useCallback((row: (typeof all)[number]) => aiFirst({

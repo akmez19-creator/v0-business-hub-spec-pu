@@ -1,4 +1,5 @@
 import { isClientThread, isJobComment, type UnifiedThread } from '@/lib/inbox/unified'
+import type { ThreadSignals } from '@/lib/inbox-ai-agent/contract'
 import { explicitRiderEnquiry } from '@/lib/recruitment/rider-intent'
 import { isDirectRiderPayQuestion } from '@/lib/recruitment/role-questions'
 import { jobAdList, jobCommentWaiting, jobReviewWaiting, leadWaiting24h, manualCustomerReview, privateRecruitmentWaiting } from './inbox-behavior'
@@ -29,10 +30,33 @@ export function needsCustomerList(row: UnifiedThread) {
   return Boolean(row.orderOnFile || row.orderConfirmedLast || manualCustomerReview(row))
 }
 
-// These whole-message clues only direct an unresolved question into Job ad
-// checks. An ad or an edited/deleted message on its own is never enough.
+const recruitmentRedirect = 'Recruitment enquiry. Review it separately from sales and check any customer request with Lead Desk.'
+
+// A cached product can outlast the enquiry. Only a complete reply to a
+// hiring notice goes straight to the private list. Never infer an applicant
+// from an ad, a vehicle or a generic "agent has it" hold.
+function suggestedList(row: UnifiedThread, now: number, held?: ThreadSignals['held']) {
+  if (needsCustomerList(row) || row.call || row.star || !isClientThread(row) || jobAdList(row)) return row
+  if (row.channel !== 'comment') {
+    const signal = held?.[row.key]
+    const at = signal && Date.parse(signal.at)
+    const current = at !== undefined && row.updatedAt && at >= Date.parse(row.updatedAt) && at <= now ? signal : null
+    if (current?.reason && ['complaint_or_after_sales', 'open_order_change', 'confirmation_incomplete',
+      'order_create_failed', 'order_amend_failed', 'orders_off'].includes(current.reason)) return row
+    const text = row.snippet.trim().toLowerCase().replace(/\s+/g, ' ').replace(/^(?:hi|hello)[,! .]+/, '')
+    if (/^i contacted you to reply (?:to )?(?:the|your) notice (?:of|for) (?:a )?delivery (?:rider|driver)[.!]*$/.test(text))
+      return { ...row, jobAdFollowup: true }
+    if (/^(?:for delivery (?:driver|rider)|part[ -]time delivery service)[.!?]*$/.test(text))
+      return { ...row, jobAdReview: true }
+    if (current?.reason === 'agent_has_it' && current.detail === recruitmentRedirect &&
+        /^(?:(?:i )?have a car[.!]*|(?:also )?what would be (?:the )?conditions of the job and the commission per item[.?]*)$/.test(text))
+      return { ...row, jobAdReview: true }
+  }
+  return extraJobCheck(row) ? { ...row, jobAdReview: true } : row
+}
+
+// An ad or an edited/deleted message on its own is never enough.
 function extraJobCheck(row: UnifiedThread) {
-  if (needsCustomerList(row) || row.call || row.star || !isClientThread(row) || jobAdList(row)) return false
   const text = row.snippet.trim()
   if (row.channel !== 'comment' && explicitRiderEnquiry(text)) return true
   if (row.productId || !/^(?:(?:mbm|dbm)\s*-\s*)?apply\s+now(?:\s*-\s*\d+)?$/i.test(row.product?.trim() ?? '')) return false
@@ -52,10 +76,10 @@ function extraJobCheck(row: UnifiedThread) {
   return /^(?:hi[.,! ]+)?(?:is (?:part|full)[ -]time (?:available|avaible)|i[ ,’']?m interes+ted)[?!. ]*$/i.test(text)
 }
 
-export function displayTurn(row: UnifiedThread, data?: TeamSorts, now = Date.now()): UnifiedThread {
+export function displayTurn(row: UnifiedThread, data?: TeamSorts, now = Date.now(), held?: ThreadSignals['held']): UnifiedThread {
   if (!canSortTurn(row, now)) return row
   const picked = teamSort(row, data, now)
-  if (!picked) return extraJobCheck(row) ? { ...row, jobAdReview: true } : row
+  if (!picked) return suggestedList(row, now, held)
   if (picked.target === 'customer') {
     return { ...row, recruitment: false, recruitmentCustomerReview: false, jobAdReview: false, jobAdFollowup: false, jobAdComment: false }
   }

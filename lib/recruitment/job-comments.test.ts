@@ -257,3 +257,11 @@ it('keeps a mixed hiring and selling question with customers even on an Apply No
   const rows=await withJobComments([post,mixed,followup])
   expect(rows).toEqual([post,mixed,followup])
 })
+
+it.each(['Hi is part time avaible?', 'I,m interessted'])('requires a registered source for a complete short reply · %s', async message=>{
+  const post={...row,message}
+  const [verified,named,unlinked,mixed] = await withJobComments([post,
+    {...post,postId:'999',adName:'Delivery Rider'}, {...post,postId:'999'}, {...post,message:message+' Are you hiring or selling??'}])
+  expect(verified.jobAdComment).toBe(true)
+  expect([named,unlinked,mixed].every(c=>!c.jobAdComment && !c.jobAdReview)).toBe(true)
+})

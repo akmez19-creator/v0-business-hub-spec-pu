@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { SWRConfig } from 'swr'
+import { LeadsChannel } from './leads-channel'
 import { fromWhatsApp, fromMessenger, fromComment, type UnifiedThread } from '@/lib/inbox/unified'
 import { canSortTurn, displayTurn, jobQueue, teamSort, type TeamSorts } from './lead-sorting'
 import { jobCommentWaiting, jobReviewWaiting, leadWaiting24h, privateRecruitmentWaiting, visibleSelection } from './inbox-behavior'
@@ -73,5 +75,85 @@ describe('human Lead Desk sorting', () => {
     expect(displayTurn(r)).toMatchObject({jobAdReview:true,productId:'shoe'})
     expect(displayTurn({...r,orderOnFile:true}).jobAdReview).toBeFalsy()
     expect(displayTurn({...r,snippet:'Is the driver coming to deliver my order?'}).jobAdReview).toBeFalsy()
+  })
+})
+
+describe('private hiring messages on customer threads', () => {
+  const notice = 'I contacted you to reply the notice of delivery rider'
+  const service = 'Part time delivery service'
+  const commission = 'Also what would be conditions of the job and the commission per item?'
+  const redirect = {
+    reason: 'agent_has_it' as const,
+    detail: 'Recruitment enquiry. Review it separately from sales and check any customer request with Lead Desk.',
+    at: new Date(now - 500).toISOString(),
+  }
+
+  it.each([wa, messenger])('separates a reply to a rider notice from shorter $channel enquiries without changing attribution', raw => {
+    const row = Object.freeze({ ...raw, product: 'Air fryer', productId: 'air', snippet: notice })
+    const display = displayTurn(row)
+    expect(privateRecruitmentWaiting(display)).toBe(true)
+    expect(jobReviewWaiting(display)).toBe(false)
+    expect(leadWaiting24h(display)).toBe(false)
+    expect(display).toEqual({ ...row, jobAdFollowup: true })
+    expect(leadWaiting24h(row)).toBe(true)
+    expect(leadWaiting24h(displayTurn(row, team(row, 'customer')))).toBe(true)
+    for (const snippet of ['For delivery driver', service, 'Hi, part-time delivery service.']) {
+      const check = displayTurn({ ...raw, snippet, product: 'Storage', productId: 'box' })
+      expect(jobReviewWaiting(check)).toBe(true)
+      expect(privateRecruitmentWaiting(check)).toBe(false)
+      expect(leadWaiting24h(check)).toBe(false)
+      expect(check.productId).toBe('box')
+    }
+  })
+
+  it.each(['Have a car', commission])('requires a current recruitment redirect to check "%s"', snippet => {
+    const row = { ...wa, snippet, product: 'APPLY NOW', recruitmentContext: true }
+    const display = displayTurn(row, undefined, now, { [row.key]: redirect })
+    expect(jobReviewWaiting(display)).toBe(true)
+    expect(privateRecruitmentWaiting(display)).toBe(false)
+    expect(displayTurn(row)).toBe(row)
+    expect(displayTurn(row, undefined, now, { [messenger.key]: redirect })).toBe(row)
+    for (const held of [{ ...redirect, detail: 'An agent took this lead over while the AI was drafting.' },
+      { ...redirect, reason: 'no_draft' as const }, { ...redirect, at: 'invalid' },
+      { ...redirect, at: new Date(Date.parse(at) - 1).toISOString() }, { ...redirect, at: new Date(now + 1).toISOString() }]) {
+      expect(displayTurn(row, undefined, now, { [row.key]: held })).toBe(row)
+    }
+    const changed = { ...row, updatedAt: new Date(now - 1).toISOString() }
+    expect(displayTurn(changed, undefined, now, { [row.key]: redirect })).toBe(changed)
+    expect(leadWaiting24h(displayTurn(row, team(row, 'customer'), now, { [row.key]: redirect }))).toBe(true)
+  })
+
+  it('uses the redirect for the matching Page and keeps the same words elsewhere in customer replies', () => {
+    const thread = { ...base, id: 'one', pageId: '123456', customer: { id: '654321', name: 'Example' },
+      updatedTime: at, snippet: 'Have a car' }
+    const fallback = {
+      '/api/inbox?pageId=all': { conversations: [thread, { ...thread, id: 'two', pageId: '234567' }] },
+      '/api/inbox/ai-agent/threads': { held: { 'messenger:123456:654321': redirect } },
+    }
+    const labels = renderToStaticMarkup(createElement(SWRConfig, { value: { fallback } }, createElement(LeadsChannel)))
+      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+    expect(labels).toContain('Customer replies · 24h 1')
+    expect(labels).toContain('Job ad checks 1')
+    expect(labels).toContain('Have a car')
+  })
+
+  it('preserves customer work, mixed messages, offers from companies and public comments', () => {
+    for (const snippet of ['Have a car?', 'I offer part time delivery service', 'We provide delivery services for your company',
+      'Do you offer part time delivery service?', 'Delivery service', 'I have a complaint about the delivery rider',
+      'For delivery driver, please pass on the gate code', 'How much is the air fryer?', 'I do not want to apply for delivery rider',
+      ...[notice, 'For delivery driver', service, 'Have a car', commission].map(s => s + '\nPlease cancel my order.')]) {
+      const row = { ...messenger, snippet }
+      expect(displayTurn(row, undefined, now, { [row.key]: redirect })).toBe(row)
+    }
+    for (const snippet of [notice, 'For delivery driver', service, 'Have a car', commission]) {
+      for (const row of [{ ...comment, snippet }, { ...wa, snippet, orderOnFile: true }, { ...wa, snippet, orderConfirmedLast: true },
+        { ...wa, snippet, recruitment: true, recruitmentCustomerReview: true }, { ...wa, snippet, answeredByPhone: true },
+        { ...wa, snippet, updatedAt: new Date(now - 86_400_000).toISOString() }]) {
+        expect(displayTurn(row, undefined, now, { [row.key]: redirect })).toBe(row)
+      }
+      const row = { ...wa, snippet }
+      const complaint = { ...redirect, reason: 'complaint_or_after_sales' as const }
+      expect(displayTurn(row, undefined, now, { [row.key]: complaint })).toBe(row)
+    }
   })
 })

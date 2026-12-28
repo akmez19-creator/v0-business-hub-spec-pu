@@ -13,6 +13,7 @@ import { HELD_REVIEW, HELD_CHECKED, LIVE_OPENING, LIVE_HELD } from './pending'
 import { verifiedOpening } from './verified-opening'
 import { isDirectRiderPayQuestion } from './role-questions'
 import { captureSql } from './capture-notice'
+import { riderQuestion } from './rider-faq'
 import { privateAnswer } from './private-answer'
 import { currentEvidence, originalAnswer } from './received-application'
 import { confirmUpload } from './upload-intake'
@@ -190,7 +191,7 @@ async function readingWork(db:Client,id:string,inbound:string) {
   const a=await byId(db,id)
   if (a.stage!=='new'||a.owner_id||!a.contact||a.channel==='manual') return null
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
-  if (t?.storedReason===LIVE_OPENING || t?.storedReason===LIVE_HELD || t?.reason===PRIVATE_REVIEW ||
+  if (riderQuestion(turns) || t?.storedReason===LIVE_OPENING || t?.storedReason===LIVE_HELD || t?.reason===PRIVATE_REVIEW ||
       await hasOpeningBinding(db,a,t)) return null
   if (t?.reason===HELD_REVIEW) {
     const held=t.inbound_id===inbound && heldCandidate(a,turns,c,'read')
@@ -286,6 +287,9 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
       personalLimit:PERSONAL_BASE,liveOpening:true}
   }
   if (automatic && await hasOpeningBinding(db,a,t)) return null
+  // A standalone rider FAQ can only use the private queue. Neither a
+  // model nor the ordinary intake planner can reuse the question as consent.
+  if (automatic && riderQuestion(turns) && t.reason!==PRIVATE_REVIEW) return null
   if (automatic && t?.reason===PRIVATE_REVIEW) {
     if (t.inbound_id!==request.inbound || request.channel || request.background || request.interpretation ||
         request.followup || request.review) return null
@@ -297,6 +301,11 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
     }
     const windows=await slots(db)
     const action=privateAnswer(a,turns,c,windows,true)
+    if (riderQuestion(turns)) {
+      if (!action || !t.riderFaq || !await correctionScope(db,false,()=>heldInbox(db,a,t,ownerOf(a),!preview)) ||
+          !await sameExchange(db,a,turns,true,0,'plain',1)) return null
+      return {actor:null,applicant:a,inbound:t.inbound_id,text:action.draft,booking:null,personalLimit:PERSONAL_BASE}
+    }
     const proof=t.privateProof==='file' && t.body==='[Attachment]'?'attachment':'plain'
     if (!action) {
       const alternative=originalAnswer(a,turns,c,windows,true)

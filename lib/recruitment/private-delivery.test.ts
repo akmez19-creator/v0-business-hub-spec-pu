@@ -1,3 +1,5 @@
+import { workApplicationPrompt } from './work-pattern'
+import { riderFaqTopic } from './rider-faq'
 import { staffEnquiry } from './fresh-enquiry'
 import { applicationReceipt } from './application'
 import { readFileSync } from 'node:fs'
@@ -6,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { interviewConfirmation, invitation } from './invitations'
 import { LEGACY_STAFF_FORM } from './staff-form'
 import { withWorkRegionPrompt } from './work-regions'
-import { deliver } from './delivery'
+import { deliver, previewRecovery } from './delivery'
 import { ingest, ownerOf } from './ingest'
 import { HOURLY_REPLY_LIMIT, HELD_CHECKED, HELD_REVIEW, PRIVATE_HELD, PRIVATE_REVIEW, attachmentHold, CHECKED, pendingReplies } from './pending'
 import { backgroundQueue, readDesk, transaction } from './store'
@@ -1820,4 +1822,138 @@ it('does not retry a second opinion when the hourly limit fills after the model 
   expect(await sweep()).toEqual([])
   expect(mocks.model).toHaveBeenCalledTimes(1)
   expect(mocks.send).not.toHaveBeenCalled()
+})
+
+const partTimePay='How much is paid for part time?'
+const riderProducts='What type of product I need to deliver'
+const pickupPoint='Do. I have to pick all the orders at La Marie If in case I get the job?'
+const fullTimeChoice='Ok what about if choose full time'
+async function riderFaq(body=partTimePay) {
+  await setup(prompt,body)
+  await pg.exec(`update recruitment.control set settings=settings||'{"rate":75}'::jsonb;
+    update recruitment.turns set reason=null where inbound_id='latest'`)
+  await heldInboxFixture()
+}
+
+it.each([
+  [partTimePay,/own vehicle.*Rs 75 per successful customer delivery.*days and times.*weekends/],
+  ['What are the details for both full time and part time',/both full-time and part-time.*Rs 75.*can’t promise.*days and times/],
+  ['Also what would be conditions of the job and the commission per item?',/both full-time and part-time.*Rs 75 per successful customer delivery/],
+  [pickupPoint,/confirm the collection point.*interview/],
+  [riderProducts,/confirm the product details at the interview/],
+  [fullTimeChoice,/full-time and part-time.*can’t promise/],
+] as const)('verifies a standalone job question without collecting a preference or booking · %#',async(body,expected)=>{
+  await riderFaq(body)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringMatching(expected))
+  expect(await current()).toMatchObject({status:'sent',outbound_id:'accepted-outbound'})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it.each([
+  "update recruitment.applicants set owner_name='Team'",
+  "update recruitment.turns set status='unknown' where inbound_id='request'",
+  "update recruitment.turns set restricted=true where inbound_id='request'",
+  "update recruitment.control set settings=settings||'{\"faq\":false}'::jsonb",
+  "update recruitment.control set settings=settings||'{\"rate\":60}'::jsonb",
+  "update whatsapp_messages set body='Different question' where id='latest'",
+  "update whatsapp_messages set raw=raw||'{\"forwarded\":true}' where id='latest'",
+  "update whatsapp_messages set status='failed' where id='prompt'",
+  "update whatsapp_inbox_numbers set can_send=false",
+  "insert into inbox_thread_stars select 'whatsapp:'||phone_number_id||':'||wa_id from whatsapp_conversations",
+  "insert into inbox_call_outcomes select 'whatsapp:'||phone_number_id||':'||wa_id from whatsapp_conversations",
+  "insert into whatsapp_messages select phone_number_id,wa_id,'other','out','Team answered',now(),'{}',null,'text','read',null from whatsapp_messages where id='latest'",
+])('rechecks native evidence, staff control and the rate before a private FAQ claim · %#',async sql=>{
+  await riderFaq()
+  await queue()
+  await pg.exec(sql)
+  await run()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(mocks.model).not.toHaveBeenCalled()
+  await unchanged()
+})
+
+it('does not repeat an earlier availability question',async()=>{
+  await riderFaq()
+  await setup(workApplicationPrompt,partTimePay)
+  await queue()
+  await run()
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.not.stringContaining('?'))
+})
+it('does not retry a private FAQ after an uncertain transmission',async()=>{
+  await riderFaq()
+  await queue()
+  mocks.send.mockRejectedValueOnce(new Error('no confirmation'))
+  await expect(run()).rejects.toThrow(/unconfirmed/)
+  expect(await current()).toMatchObject({status:'unknown'})
+  expect(await sweep()).toEqual([])
+  await run()
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+})
+
+it.each([riderProducts+' and what is the price?',pickupPoint+' Stop',partTimePay+' YES',partTimePay+'\nI want 2',
+  'How much is paid for part time if I start tomorrow?', 'Where is my order?', 'I choose full time'])
+('does not recognize a mixed message, refusal or preference as a standalone job question · %#',body=>{
+  expect(riderFaqTopic(body)).toBeNull()
+})
+
+it.each([false,true])('checks the same scheduled visit without changing its time · changed %s',async changed=>{
+  const slot={id:'eeeeeeee-1111-4111-8111-111111111111',start:new Date(Date.now()+86400000).toISOString(),
+    end:new Date(Date.now()+93600000).toISOString(),capacity:1,booked:1,autoInvite:true,paused:false}
+  await riderFaq(riderProducts)
+  await pg.query('insert into recruitment.slots(id,starts,capacity,paused) values($1,$2,1,false)',[slot.id,slot.start])
+  await pg.query("update recruitment.control set settings=settings||$1::jsonb",[{interviewWindows:{[slot.id]:{end:slot.end,autoInvite:true}}}])
+  await pg.query("update recruitment.applicants set stage='scheduled',slot_id=$1",[slot.id])
+  await setup(applicationReceipt(false,'en',slot,'Test office'),riderProducts)
+  const at=Math.floor(Date.now()/1000)-1080
+  const confirmed=withWorkRegionPrompt(interviewConfirmation(slot,'Test office','en'))
+  const raw={type:'text',id:'accept',from:contact,text:{body:'Yes'},timestamp:String(at),
+    _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false}}
+  await pg.query(`insert into whatsapp_messages values
+    ($1,$2,'accept','in','Yes',to_timestamp($3),$4,null,'text',null,null),
+    ($1,$2,'confirmation','out',$5,to_timestamp($3+20),'{}',null,'text','delivered',null)`,
+    [owner,contact,at,raw,confirmed])
+  await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,status,reply,outbound_id,claimed,sent_at)
+    values ('whatsapp','accept',$1,to_timestamp($2),'Yes','sent',$3,'confirmation',to_timestamp($2+17),to_timestamp($2+21))`,
+    [id,at,confirmed])
+  await queue()
+  if (changed) await pg.exec("update recruitment.slots set starts=starts+interval '1 hour'")
+  await run()
+  if (changed) expect(mocks.send).not.toHaveBeenCalled()
+  else expect(mocks.send).toHaveBeenCalledExactlyOnceWith(contact,owner,expect.stringContaining('product details at the interview'))
+  expect((await pg.query('select stage,slot_id from recruitment.applicants')).rows).toEqual([{stage:'scheduled',slot_id:slot.id}])
+})
+
+it('checks Messenger against the original sender, recipient and active thread without offering a booking',async()=>{
+  await riderFaq(pickupPoint)
+  const page=ownerOf({channel:'messenger',business:'MBM'})
+  await pg.exec(`create table messenger_conversations(page_id text,psid text,last_message_at timestamptz,last_from_customer boolean,done_at timestamptz);
+    update recruitment.applicants set channel='messenger';
+    update recruitment.turns set channel='messenger'`)
+  try {
+    await pg.query(`insert into messenger_messages
+      select $1::text,wa_id,id,direction,body,created_at,case when direction='out' then '{}'::jsonb
+        else jsonb_build_object('sender',jsonb_build_object('id',wa_id),'recipient',jsonb_build_object('id',$1::text),
+          'timestamp',floor(extract(epoch from created_at)*1000)::bigint,'message',jsonb_build_object('mid',id,'text',body)) end,null
+        from whatsapp_messages`,[page])
+    await pg.exec(`insert into messenger_conversations select page_id,psid,created_at,true,null
+      from messenger_messages where mid='latest'`)
+    await queue()
+    const preview=()=>transaction(db=>previewRecovery(db,id,'latest'),true)
+    expect(await preview()).toMatchObject({appointment:null,text:expect.stringContaining('collection point')})
+    await pg.exec("update messenger_conversations set done_at=now()")
+    expect(await preview()).toBeNull()
+    await pg.exec(`update messenger_conversations set done_at=null;
+      update messenger_messages set raw=jsonb_set(raw,'{recipient,id}','"other-page"') where mid='latest'`)
+    expect(await preview()).toBeNull()
+  } finally {
+    await pg.exec('drop table messenger_conversations')
+  }
 })

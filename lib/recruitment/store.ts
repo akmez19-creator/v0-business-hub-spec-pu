@@ -20,6 +20,7 @@ import { contextualAction } from './context-reply'
 import { reviewStatus } from './review-status'
 import { channelHistory, isFollowUpTurn, type ReplyEvidence } from './channel-history'
 import { LEGACY_STAFF_FORM, staffFormReply } from './staff-form'
+import { riderQuestion } from './rider-faq'
 import { roleQuestion } from './role-questions'
 import { continuationQuestion } from './continuation-questions'
 import { routineReply, reviewAfterReply } from './follow-up-replies'
@@ -39,6 +40,7 @@ export type RecordRow = {
   owner_name: string|null, contact: string | null, business: Applicant['business'], channel: Applicant['channel'], updated_at: Date
 }
 export type Turn = {
+  riderFaq?:boolean
   heldEvidence?:import('./held-question').HeldEvidence
   hasUpload?:boolean
   displayEvent?:{kind?:'edit'|'removed'|'reaction'|'file',text:string,available?:boolean}
@@ -173,6 +175,9 @@ export function plan(a:RecordRow, turns:Turn[], settings:Settings, diary:Slot[],
     return {...empty,open:true,reason:'Review earlier recruitment messages before replying.'}
   }
   if (a.owner_id || settings.mode==='paused' || t.reason) return {...empty,open:true,reason:t.reason??'Waiting for a staff reply.'}
+  if (settings.mode==='automatic' && riderQuestion(turns)) {
+    return {...empty,open:true,reason:'Check the original rider question before replying.',routine:true}
+  }
   const slot = diary.find(s=>bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const window = diary.find(s=>s.autoInvite && s.end && bookable(s) && Date.parse(s.start)>Date.now()+3600000)
   const licence=controls && !reading && licenceContinuation(a,turns,controls,diary)
@@ -333,7 +338,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
       : (last.status==='sent' && last.sent_at && last.outbound_id) || (last.team?.delivered && last.team.form) ? 'answered'
       : 'other'
     const later=replyState==='review' && wantsLaterTime(history,diary,c.settings)
-    const aiReview=replyState!=='review' ? undefined : later
+    const aiReview=replyState!=='review' ? undefined : later || riderQuestion(history)
       ? privateAnswer(a,history,c,diary) ? 'eligible' : 'channel'
       : contextualAction(a,history,c,diary) || privateAnswer(a,history,c,diary) || originalAnswer(a,history,c,diary) || channelAction(a,history,c,diary)
         ? 'eligible' : reviewStatus(a,history,c)
@@ -392,10 +397,11 @@ async function queueVerified(db:Client,c:Control,ids:string[],limit:number,backg
     const turns=histories.get(a.id)??[]
     if (verifiedClosing(a,turns,diary,c.settings)) return []
     const later=wantsLaterTime(turns,diary,c.settings)
-    const followup=!later && !!contextualAction(a,turns,c,diary)
+    const faq=riderQuestion(turns)
+    const followup=!faq && !later && !!contextualAction(a,turns,c,diary)
     // The additional response path cannot book a visit or replace consent.
-    const direct=!followup && !!(privateAnswer(a,turns,c,diary) || originalAnswer(a,turns,c,diary))
-    if (later && !direct) return []
+    const direct=!followup && !!(privateAnswer(a,turns,c,diary) || !faq && originalAnswer(a,turns,c,diary))
+    if ((later || faq) && !direct) return []
     const regular=!followup && !direct && reviewStatus(a,turns,c)==='eligible'
     const channel_review=!followup && !direct && !regular && !!channelAction(a,turns,c,diary)
     const held=background && !followup && !direct && !regular && !channel_review && heldCandidate(a,turns,c,'queue')
