@@ -63,8 +63,8 @@ export function ThreadAdviceDialog({ threadKey, customerName, open, onOpenChange
           <DialogTitle>{customerName ?? 'This customer'} - what do we do?</DialogTitle>
           <DialogDescription>
             {advice
-              ? `Read ${advice.events} events of this customer${advice.similar.count ? ` and ${advice.similar.count} other messages held for "${advice.similar.reason}" on ${advice.similar.threads} conversations in the last 48h` : ''} · ${advice.model}`
-              : 'The strongest OpenAI model reads the full history and what is happening on other threads, then answers in plain words.'}
+              ? `Reviewed the latest ${advice.events} of ${advice.availableEvents} available events${advice.hasGaps ? ' · Some history is missing' : ''}${advice.similar.count ? ` · ${advice.similar.count} similar holds in ${advice.similar.threads} other chats over 48 hours · ${advice.similar.examples} examples reviewed` : ''} · ${advice.model}`
+              : 'The AI reviews up to 120 recent events and compares similar holds from the last 48 hours.'}
           </DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">

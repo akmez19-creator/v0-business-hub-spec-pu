@@ -30,12 +30,27 @@ export async function GET(request: Request) {
   if (!me.canManage) return NextResponse.json({ error: 'Not allowed' }, { status: 403, headers })
   try {
     const params = new URL(request.url).searchParams
-    // ?history=<thread key>: one customer A to Z (messages, AI verdicts, human replies, orders, calls).
+    // One bounded timeline per thread. Only the admin console can read it.
     const historyKey = params.get('history')?.trim()
-    if (historyKey) {
-      if (historyKey.length > 200) return NextResponse.json({ error: 'Bad thread key' }, { status: 400, headers })
-      const { loadThreadHistory } = await import('@/lib/inbox-ai-agent/thread-history')
-      return NextResponse.json(await loadThreadHistory(historyKey), { headers })
+    const action = params.get('historyAction')
+    if (historyKey || action !== null) {
+      if ((historyKey?.length ?? 0) > 200 || (action !== null && (params.has('history') || !/^[1-9]\d{0,15}$/.test(action)))) {
+        return NextResponse.json({ error: 'Bad history reference' }, { status: 400, headers })
+      }
+      const page = params.get('historyPage')
+      const until = params.get('historyUntil')
+      if ((page !== null && !/^\d{1,4}$/.test(page)) || (until !== null && !/^\d{1,15}$/.test(until))) {
+        return NextResponse.json({ error: 'Bad history page' }, { status: 400, headers })
+      }
+      const { loadThreadHistory, historyPage } = await import('@/lib/inbox-ai-agent/thread-history')
+      // On the case screen resolve the native conversation only after the
+      // admin asks to see it. No customer identifiers in the page or URL.
+      const key = action === null ? historyKey : await (await import('@/lib/mega-ai/case')).caseThread(me.id, action)
+      if (!key) return NextResponse.json({ error: 'Conversation unavailable' }, { status: 404, headers })
+      const history = await loadThreadHistory(key)
+      if (page === null && action === null) return NextResponse.json(history, { headers })
+      const result = historyPage(history, Number(page), until === null ? undefined : Number(until))
+      return NextResponse.json(action === null ? result : { ...result, threadKey: undefined }, { headers })
     }
     return NextResponse.json(await loadConsoleData(parseConsoleFilters(params)), { headers })
   } catch (error) {
@@ -89,7 +104,7 @@ export async function POST(request: Request) {
       await pauseThread(row.threadKey, me.id, `Flagged wrong on the AI Agent page${row.flagNote ? `: ${row.flagNote}` : ''}`)
       return NextResponse.json({ ok: true, action: await getAction(id) }, { headers })
     }
-    // "What do we do here?" - the strongest OpenAI model reads the customer's full history
+    // "What do we do here?" reviews the latest 120 recorded events
     // and the same hold happening elsewhere, and answers in plain words. Analysis only.
     if (action === 'advise') {
       const threadKey = typeof body.threadKey === 'string' ? body.threadKey.slice(0, 200) : ''

@@ -1,7 +1,7 @@
 import 'server-only'
 import { createAdminClient } from '@/lib/supabase/server'
-import { listCachedMessages } from '@/lib/messenger/cache'
-import { listMessages } from '@/lib/whatsapp/store'
+import { listSalesCachedMessages } from '@/lib/messenger/cache'
+import { listSalesMessages } from '@/lib/whatsapp/store'
 import { normaliseMessages } from '@/lib/inbox/lead-actions'
 import type { UnifiedThread } from '@/lib/inbox/unified'
 import { priceFor, setSize, type QuickOrderProduct } from '@/lib/orders/quick-order'
@@ -9,10 +9,9 @@ import { HOLD_LABELS, type ActionRow } from './contract'
 import { toAction } from './store'
 
 /**
- * One customer, A to Z, for the AI Agent console: every message of the thread,
- * every AI verdict on it, every reply a person sent from the inbox (who, what,
- * whether they changed the draft), every order and order change on the phone,
- * and the confirmation calls - merged into one timeline.
+ * The admin timeline joins stored conversation events with the existing
+ * staff, AI, order and call history. Older messages never supply extra phone
+ * numbers or links to orders.
  */
 export type HistoryEvent =
   | { kind: 'message'; at: string; from: 'customer' | 'business'; text: string; attachments: number; note: string | null }
@@ -59,25 +58,27 @@ export async function loadThreadHistory(threadKey: string): Promise<ThreadHistor
   if (key.channel === 'messenger') {
     const thread = { channel: 'messenger', pageId: key.pageId, recipientId: key.psid, nativeId: key.psid } as unknown as UnifiedThread
     try {
-      for (const m of normaliseMessages(thread, { messages: await listCachedMessages(key.pageId, key.psid) })) {
+      const { messages, hasMore } = await listSalesCachedMessages(key.pageId, key.psid)
+      if (hasMore) gaps.push(`Older messages exist. The timeline includes the newest ${messages.length.toLocaleString('en-GB')} Messenger messages.`)
+      for (const m of normaliseMessages(thread, { messages })) {
         if (!m.createdAt) continue
         events.push({ kind: 'message', at: m.createdAt, from: m.fromBusiness ? 'business' : 'customer', text: m.text, attachments: m.attachments.length, note: null })
       }
-    } catch (error) {
-      gaps.push(`Messenger messages could not be read: ${error instanceof Error ? error.message : 'unknown error'}`)
+    } catch {
+      gaps.push('Messenger messages could not be read.')
     }
   } else if (key.channel === 'whatsapp') {
     const thread = { channel: 'whatsapp', phoneNumberId: key.phoneNumberId, recipientId: key.waId, nativeId: key.waId } as unknown as UnifiedThread
     try {
-      const { messages, hasMore } = await listMessages(key.waId, key.phoneNumberId, 200)
+      const { messages, hasMore } = await listSalesMessages(key.waId, key.phoneNumberId)
       for (const m of normaliseMessages(thread, { messages })) {
         if (!m.createdAt) continue
         const note = m.deleted ? 'deleted by the customer' : m.unavailable ? 'unreadable (reaction, view-once or unsupported)' : m.edited ? 'edited - these are the final words' : m.reaction ? `reacted ${m.reaction}` : null
         events.push({ kind: 'message', at: m.createdAt, from: m.fromBusiness ? 'business' : 'customer', text: m.text, attachments: m.attachments.length, note })
       }
-      if (hasMore) gaps.push('Only the newest 200 WhatsApp messages are shown.')
-    } catch (error) {
-      gaps.push(`WhatsApp messages could not be read: ${error instanceof Error ? error.message : 'unknown error'}`)
+      if (hasMore) gaps.push(`Older messages exist. The timeline includes the newest ${messages.length.toLocaleString('en-GB')} WhatsApp messages.`)
+    } catch {
+      gaps.push('WhatsApp messages could not be read.')
     }
   } else {
     gaps.push('A comment thread has no message history beyond the comment and the replies below.')
@@ -188,3 +189,31 @@ export async function loadThreadHistory(threadKey: string): Promise<ThreadHistor
   events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
   return { threadKey, channel: key.channel, phones: [...phones].filter((p) => p.length === 8), events, gaps }
 }
+
+// The admin dialog asks for one page at a time. The list starts on the
+// newest page and retains chronological order, including tied timestamps.
+// A stable upper bound keeps fresh messages from shifting older pages.
+export function historyPage(history: ThreadHistory, requested: number, until?: number) {
+  const size = 120
+  const events = until === undefined ? history.events : history.events.filter(e => Date.parse(e.at) <= until)
+  const total = events.length
+  const pages = Math.max(1, Math.ceil(total / size))
+  const page = Math.min(pages - 1, Math.max(0, requested))
+  const end = total - size * page
+  const start = Math.max(0, end - size)
+  const counts = { ads: 0, messages: 0, ai: 0, human: 0, orders: 0 }
+  for (const e of events) {
+    if (e.kind === 'ad') counts.ads++
+    if (e.kind === 'message') counts.messages++
+    if (e.kind === 'ai') counts.ai++
+    if (e.kind === 'human') counts.human++
+    if (e.kind === 'order') counts.orders++
+  }
+  return {
+    ...history, events: events.slice(start, end), counts, page, pages, total,
+    pageSize: size,
+    until: until ?? (total ? Date.parse(events[total - 1].at) : Date.now()),
+  }
+}
+
+export type ThreadHistoryPage = ReturnType<typeof historyPage>

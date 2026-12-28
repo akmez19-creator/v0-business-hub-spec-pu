@@ -8,7 +8,7 @@ import { holdKey } from './provider-retry'
 const io = vi.hoisted(() => ({
   record: vi.fn(), amend: vi.fn(), draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
   liveRule: vi.fn(), reserve: vi.fn(), verifyFirst: vi.fn(), heads: vi.fn(), fresh: vi.fn(), released: vi.fn(), manual: vi.fn(),
-  read: vi.fn(), markRead: vi.fn(), release: vi.fn(),
+  deep: vi.fn(), whatsapp: vi.fn(), contacts: vi.fn(), read: vi.fn(), markRead: vi.fn(), release: vi.fn(),
   forbidden: vi.fn(() => { throw new Error('No network, fresh orders or unrelated business operations in recovery checks') }),
 }))
 
@@ -21,11 +21,11 @@ vi.mock('./identity', () => ({ ensureAiAgentUser: async () => ({ userId: 'agent'
 vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ userId: 'agent', cookieHeader: '' }) }))
 vi.mock('@/lib/facebook/rate-pause', () => ({ metaRecentlyPaused: async () => false }))
 vi.mock('@/lib/messenger/cache', () => ({
-  listCachedMessages: io.read,
+  listCachedMessages: io.read, listSalesCachedMessages: io.deep,
   findCachedCustomerConversations: async ({ psid }: { psid: string }) => turns.filter(t => t.psid === psid).map(t => t.row),
 }))
 vi.mock('@/lib/messenger/store', () => ({ markMessengerRead: io.markRead }))
-vi.mock('@/lib/whatsapp/store', () => ({ listContactsForScopes: io.forbidden, listMessages: io.forbidden, markRead: io.forbidden }))
+vi.mock('@/lib/whatsapp/store', () => ({ listContactsForScopes: io.forbidden, listMessages: io.forbidden, listSalesMessages: io.whatsapp, markRead: io.forbidden }))
 vi.mock('./sales-offers', () => ({ verifySalesOffer: io.forbidden }))
 vi.mock('./followups', () => ({ updateFollowups: async () => 0 }))
 vi.mock('@/lib/supabase/server', () => ({
@@ -41,7 +41,7 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('./client', async importOriginal => ({
   ...await importOriginal<typeof import('./client')>(),
   fetchQueues: async () => ({
-    payloads: { messenger: { conversations: turns.map(t => t.row) }, whatsapp: {}, comments: {}, marks: {}, stars: {} },
+    payloads: { messenger: { conversations: turns.map(t => t.row) }, whatsapp: { contacts:io.contacts() }, comments: {}, marks: {}, stars: {} },
     errors: [],
   }),
   fetchExtensionSettings: async () => ({ ok: true, body: { regions: [] } }),
@@ -90,6 +90,9 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-21T05:00:00Z'))
   vi.resetAllMocks()
   vi.stubGlobal('fetch', io.forbidden)
+  io.deep.mockImplementation(io.forbidden)
+  io.whatsapp.mockImplementation(io.forbidden)
+  io.contacts.mockReturnValue([])
   io.liveRule.mockResolvedValue(null)
   io.reserve.mockImplementation(io.forbidden)
   io.verifyFirst.mockImplementation(io.forbidden)
@@ -572,4 +575,82 @@ it('keeps the reservation as a visible hold when an approved reply has uncertain
   expect(io.settle).not.toHaveBeenCalled()
   expect(io.release).not.toHaveBeenCalled()
   expect(io.markRead).not.toHaveBeenCalled()
+})
+
+function olderConversation(prefix:string) {
+  const turn=turns[0]
+  const previous=Array.from({length:499},(_,i)=>({id:'past-'+i,createdTime:ago(31),text:'Please',fromPage:false}))
+  turn.messages=[...previous,...turn.messages]
+  const first={id:'oldest',createdTime:ago(32),text:prefix,fromPage:false}
+  return {messages:[first,...turn.messages],hasMore:false}
+}
+
+it('uses the extended Messenger check to protect a pending cancellation beyond the first 500',async()=>{
+  io.deep.mockResolvedValue(olderConversation('Please cancel my order'))
+  await pass()
+  expect(io.deep).toHaveBeenCalledWith(pageId,turns[0].psid)
+  expect(io.settle).toHaveBeenCalledWith(1,expect.objectContaining({decision:'held',reason:'complaint_or_after_sales'}))
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('uses older history for safety only and stops on a changed earlier message before sending',async()=>{
+  const first=olderConversation('Older instructions about my wallet')
+  const second=structuredClone(first)
+  second.messages[0].text='I would like to cancel my order'
+  io.deep.mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+  await pass()
+  expect(io.draft).toHaveBeenCalledOnce()
+  expect(io.draft.mock.calls[0][1].messages).toHaveLength(500)
+  expect(JSON.stringify(io.draft.mock.calls[0])).not.toContain('Older instructions')
+  expect(io.release).toHaveBeenCalledOnce()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('preserves a normal answer in a long conversation with unchanged context',async()=>{
+  const transcript=olderConversation('Please')
+  io.deep.mockResolvedValueOnce(transcript).mockResolvedValueOnce(structuredClone(transcript))
+  expect((await pass()).sent).toBe(1)
+  expect(io.markRead).toHaveBeenCalledOnce()
+  expect(io.deep).toHaveBeenCalledTimes(2)
+})
+
+function whatsappHistory() {
+  const phoneNumberId = AI_AGENT_BUSINESSES.find(b => b.code === 'MBM')!.phoneNumberId
+  const waId='23050000000'
+  const key='whatsapp:'+phoneNumberId+':'+waId
+  const messages=Array.from({length:1000},(_,i)=>({
+    id:'wa'+i,type:'text',direction:'in',createdAt:ago(32),body:'Please',
+  }))
+  const last=messages[999]
+  last.createdAt=ago(30)
+  last.body='Do you deliver on Saturdays?'
+  turns=[]
+  io.contacts.mockReturnValue([{waId,phoneNumberId,lastMessageAt:last.createdAt,lastFromCustomer:true,
+    canSend:true,messageCount:1000,lastSnippet:last.body,unreadCount:1}])
+  io.heads.mockResolvedValue(new Map([[key,{id:last.id,incoming:true,decided:false}]]))
+  io.fresh.mockResolvedValue(9)
+  return {waId,phoneNumberId,messages}
+}
+
+it('checks an unanswered cancellation before the newest 100 WhatsApp messages without calling the model',async()=>{
+  const {waId,phoneNumberId,messages}=whatsappHistory()
+  messages[0].body='Cancel my order'
+  io.whatsapp.mockResolvedValue({messages,readVersion:'15'})
+  await pass()
+  expect(io.whatsapp).toHaveBeenCalledWith(waId,phoneNumberId)
+  expect(io.settle).toHaveBeenCalledWith(9,expect.objectContaining({reason:'complaint_or_after_sales'}))
+  expect(io.draft).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('releases a WhatsApp draft if an earlier message changed without a new latest message',async()=>{
+  const {messages}=whatsappHistory()
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({readiness:{contextVersion:15}})))
+  io.whatsapp.mockResolvedValueOnce({messages,readVersion:'15'}).mockResolvedValueOnce({messages,readVersion:'16'})
+  await pass()
+  expect(io.draft).toHaveBeenCalledOnce()
+  expect(io.draft.mock.calls[0][1]).not.toHaveProperty('messages')
+  expect(io.release).toHaveBeenCalledOnce()
+  expect(io.send).not.toHaveBeenCalled()
 })

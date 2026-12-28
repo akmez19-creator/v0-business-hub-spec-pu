@@ -1,11 +1,12 @@
 import 'server-only'
 import { jobReply, previousReplyId, salesView } from '@/lib/recruitment/sales-guard'
-import { isCancellationRequest, latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
+import { cancellationInHistory, recentSnapshot, salesHistoryView, sameHistory } from './history-check'
+import { isCancellationRequest } from '@/lib/inbox/cancellation-review'
 import { reviewMatches } from '@/lib/inbox/address-review'
 import { claimedOrderQuantity } from '@/lib/inbox/quantity-change-review'
-import { findCachedCustomerConversations, listCachedMessages } from '@/lib/messenger/cache'
+import { findCachedCustomerConversations, listCachedMessages, listSalesCachedMessages } from '@/lib/messenger/cache'
 import { markMessengerRead } from '@/lib/messenger/store'
-import { listContactsForScopes, listMessages, markRead } from '@/lib/whatsapp/store'
+import { listContactsForScopes, listMessages, listSalesMessages, markRead } from '@/lib/whatsapp/store'
 import { fromMessenger, fromWhatsApp, type UnifiedThread } from '@/lib/inbox/unified'
 import { normaliseMessages, toTurns, type LeadMessage } from '@/lib/inbox/lead-actions'
 import { auditedOrder, classifyReplyOrigin, words, type ReplyAudit } from '@/lib/inbox/reply-audit'
@@ -291,7 +292,10 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
   // drafted, its order created, and then "failed" for good with the customer never told. The turn is left
   // undecided instead, so the first pass after the limit lifts answers it. WhatsApp is not affected.
   if (thread.channel !== 'whatsapp' && (await metaRecentlyPaused())) { skip('meta_paused'); return }
-  const transcript = await readTranscript(c)
+  // Only a selected draft needs the extended history. Queue discovery and
+  // first-contact recovery keep their inexpensive reads.
+  const history = await readTranscript(c, true)
+  const transcript = recentSnapshot(thread.channel, history)
   const originalMessages = transcript.messages
   const inbound = thread.channel === 'comment' ? commentInbound(c) : inboundOf(c, transcript)
   if (!inbound) { skip('no_inbound'); return }
@@ -304,9 +308,10 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
   // A human spoke on this thread minutes ago and the customer came back: the
   // human is in the conversation. Our own last reply does not count.
   const lastOurs = [...transcript.messages].reverse().find((m) => m.fromBusiness)
-  if (lastOurs?.createdAt && cfg.handsOffMinutes > 0 && Date.now() - Date.parse(lastOurs.createdAt) < cfg.handsOffMinutes * 60_000) {
+  const handler = lastOurs ?? [...history.messages].reverse().find(m => m.fromBusiness)
+  if (handler?.createdAt && cfg.handsOffMinutes > 0 && Date.now() - Date.parse(handler.createdAt) < cfg.handsOffMinutes * 60_000) {
     const ownWords = previousReply ? words(previousReply).join(' ') : null
-    if (!ownWords || words(lastOurs.text).join(' ') !== ownWords) { skip('hands_off'); return }
+    if (!ownWords || words(handler.text).join(' ') !== ownWords) { skip('hands_off'); return }
   }
   if ((remaining.get(c.business.code) ?? 0) <= 0) { skip('cap_reached'); return }
 
@@ -341,7 +346,7 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
     // sales draft, order creation or amendment, including a recovered turn.
     const cancellation = thread.channel === 'comment'
       ? isCancellationRequest(inbound.text)
-      : latestRunRequestsCancellation(transcript.messages)
+      : cancellationInHistory(history.messages, originalMessages)
     if (cancellation) {
       await settleAction(actionId, { decision: 'held', reason: 'complaint_or_after_sales',
         reasonDetail: 'Possible cancellation. Check the exact order and any handover with Dispatch before confirming cancellation to the customer.' })
@@ -349,7 +354,7 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
       return
     }
     // Check the latest topic before drafting, on retries as well as on new turns.
-    const sales = salesView(transcript.messages)
+    const sales = salesHistoryView(history.messages, originalMessages)
     if (sales.held || (thread.channel === 'comment' && salesView([{ text: inbound.text }]).held) || await jobReply({
       channel: thread.channel, inboundId: inbound.id, text: inbound.text,
       outboundId: previousReplyId(transcript.messages),
@@ -508,12 +513,13 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
 
   // Live. Re-read right before acting: the latest inbound unchanged, nothing sent since.
   if (thread.channel !== 'comment') {
-    const again = await readTranscript(c)
+    const checked = await readTranscript(c, true)
+    const again = recentSnapshot(thread.channel, checked)
     const latest = inboundOf(c, again)
     // Channel edits can keep the same message ID. Never send an old
     // draft after a change to the request or the surrounding customer run.
     if (!latest || latest.id !== inbound.id || latest.text !== inbound.text ||
-        latestRunRequestsCancellation(again.messages) || salesView(again.messages).held ||
+        !sameHistory(history, checked) ||
         (candidatePhrase('rider',latest.text ?? '') && await jobReply({
           channel: thread.channel, inboundId: latest.id, text: latest.text,
           outboundId: previousReplyId(again.messages),
@@ -645,17 +651,21 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
 
 // ---- helpers -------------------------------------------------------------------
 
-async function readTranscript(c: Candidate): Promise<Transcript> {
+async function readTranscript(c: Candidate, deep = false): Promise<Transcript> {
   const t = c.thread
   if (t.channel === 'messenger') {
     if (!t.pageId || !t.recipientId) return { messages: [], readVersion: null }
-    const rows = await listCachedMessages(t.pageId, t.recipientId)
+    let rows = await listCachedMessages(t.pageId, t.recipientId)
+    // Keep the ordinary cache path for the majority of short conversations.
+    if (deep && rows.length >= 500) rows = (await listSalesCachedMessages(t.pageId, t.recipientId)).messages
     return { messages: normaliseMessages(t, { messages: rows }), readVersion: null }
   }
   if (t.channel === 'whatsapp') {
     const identity = whatsappIdentity({ waId: t.recipientId ?? '', phoneNumberId: t.phoneNumberId })
     if (!identity) return { messages: [], readVersion: null }
-    const { messages, readVersion } = await listMessages(identity.waId, identity.phoneNumberId, 100)
+    const { messages, readVersion } = deep
+      ? await listSalesMessages(identity.waId, identity.phoneNumberId)
+      : await listMessages(identity.waId, identity.phoneNumberId, 100)
     return { messages: normaliseMessages(t, { messages }), readVersion }
   }
   return { messages: [], readVersion: null }

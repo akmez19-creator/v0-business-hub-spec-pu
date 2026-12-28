@@ -320,23 +320,52 @@ export async function listCachedMessages(pageId: string, psid: string): Promise<
     throw new Error('Could not read cached Messenger messages')
   }
 
-  return (data ?? []).reverse().map((row) => {
-    const r = row as {
-      mid: string
-      direction: string
-      body: string | null
-      attachments: unknown
-      created_at: string
-    }
-    return {
-      id: r.mid,
-      text: r.body ?? '',
-      createdTime: r.created_at,
-      fromPage: r.direction === 'out',
-      fromName: r.direction === 'out' ? 'Page' : '',
-      attachments: normaliseAttachments(r.attachments),
-    }
-  })
+  return (data ?? []).reverse().map(cachedMessage)
+}
+
+type CachedMessage = {
+  mid: string
+  direction: string
+  body: string | null
+  attachments: unknown
+  created_at: string
+}
+
+function cachedMessage(row: CachedMessage): InboxMessage {
+  return {
+    id: row.mid,
+    text: row.body ?? '',
+    createdTime: row.created_at,
+    fromPage: row.direction === 'out',
+    fromName: row.direction === 'out' ? 'Page' : '',
+    attachments: normaliseAttachments(row.attachments),
+  }
+}
+
+const SALES_MESSAGE_LIMIT = 5_000
+
+/** A single snapshot for Sales, independent of the inbox page size and REST
+ * row cap. Keep microseconds for the read marker and use the same tie-breaker
+ * as the queue head. An older row signals truncation without a second query. */
+export async function listSalesCachedMessages(pageId: string, psid: string): Promise<{ messages: InboxMessage[]; hasMore: boolean }> {
+  const db = await connectInboxDatabase()
+  try {
+    const { rows } = await db.query<CachedMessage>(
+      `SELECT mid, direction, body, attachments,
+              to_char(m.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
+         FROM public.messenger_messages m
+        WHERE page_id = $1 AND psid = $2
+        ORDER BY m.created_at DESC, mid DESC LIMIT $3`,
+      [pageId, psid, SALES_MESSAGE_LIMIT + 1],
+    )
+    const hasMore = rows.length > SALES_MESSAGE_LIMIT
+    if (hasMore) rows.length = SALES_MESSAGE_LIMIT
+    return { messages: rows.reverse().map(cachedMessage), hasMore }
+  } catch {
+    throw new Error('Could not read cached Messenger messages')
+  } finally {
+    await db.end().catch(() => {})
+  }
 }
 
 export function normaliseAttachments(value: unknown): { type: string; url: string | null; title: string | null }[] {

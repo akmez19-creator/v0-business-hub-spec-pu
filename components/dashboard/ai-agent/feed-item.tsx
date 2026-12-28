@@ -192,7 +192,7 @@ export function FeedItem({ row, now, onFlag, onResume }: {
 
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <Button variant="outline" size="sm" onClick={() => setHistoryOpen(true)}>
-          <History className="h-3.5 w-3.5" aria-hidden="true" />Full history
+          <History className="h-3.5 w-3.5" aria-hidden="true" />Conversation history
         </Button>
         <Button variant="outline" size="sm" onClick={() => setAdviceOpen(true)} className="mr-auto">
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />What do we do?
