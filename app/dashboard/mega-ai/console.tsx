@@ -5,11 +5,12 @@ import { useRouter } from 'next/navigation'
 import { Activity, ArrowUp, ArrowUpRight, Download, MessageSquareText, RefreshCw } from 'lucide-react'
 import { brief, decisions, links, minutesAgo, scanAge, type Snapshot } from '@/lib/mega-ai/report'
 import { answer, localTopic, topics } from '@/lib/mega-ai/answers'
+import { OrderChecks } from './order-checks'
 import type { ChatTopic } from '@/lib/mega-ai/chat-topic'
 
 const panel='min-w-0 rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5'
 const link='inline-flex items-center gap-1 text-sm font-semibold text-teal-800 hover:underline dark:text-teal-300'
-const prompts=['Why are Sales held?', 'Why is Recruitment waiting?', 'What did staff correct?', 'Did replies reach customers?', 'What needs my decision?']
+const prompts=['Why are Sales held?', 'Any order changes after confirmation?', 'Why is Recruitment waiting?', 'What did staff correct?', 'Did replies reach customers?', 'What needs my decision?']
 type Turn={question:string,topic:ChatTopic}
 
 function Ask({s}:{s:Snapshot}) {
@@ -107,6 +108,9 @@ export function MegaConsole({snapshot:s}:{snapshot:Snapshot}) {
         <div className="flex items-start justify-between gap-1 text-sm font-medium">{name}<ArrowUpRight size={15} className="shrink-0 text-muted-foreground group-hover:text-teal-600"/></div>
         <div className="mt-2 text-3xl font-semibold tabular-nums">{n.toLocaleString('en-GB')}</div><div className="mt-1 text-xs text-muted-foreground">{caption}</div>
       </a>)}</div>
+    <div id="order-checks" className="scroll-mt-20">
+      <OrderChecks report={s.orders??null} now={Date.parse(s.at)}/>
+    </div>
     <a href={links.fixes+'&until='+encodeURIComponent(s.at)} className={panel+' flex flex-wrap items-center justify-between gap-3 hover:border-teal-600'}>
       <div><h2 className="font-semibold">Review every hold and application</h2>
         <p className="mt-1 text-sm text-muted-foreground">Check {a.held} Sales decisions against later messages and {j.review} flagged applications against the current Recruitment rules.</p>

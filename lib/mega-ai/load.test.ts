@@ -17,6 +17,7 @@ const end=vi.fn(async()=>{})
 const db={query,end} as unknown as Client
 beforeAll(async()=>{
   await pg.exec(`
+    create table inbox_sync_state(key text primary key,cursor text,last_ok_at timestamptz);
     create table profiles(id text primary key, name text, email text, role text, approved boolean);
     insert into profiles values
       ('owner','private-name','owner@example.test','admin',true),
