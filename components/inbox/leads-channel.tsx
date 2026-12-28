@@ -1220,7 +1220,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             </button>
           )}
           {!deliveryFocus && jobCheckView && <p className="text-xs leading-relaxed text-muted-foreground">
-            These Messenger and WhatsApp messages followed a hiring ad or a verified Recruitment reply. Check the latest exchange before replying.
+            These messages or public comments may be about work. Check the latest exchange before replying.
           </p>}
           {!deliveryFocus && !pageOnly && viewer?.canReviewMessenger ? (
             <MessengerReview active={active} onOpen={row => {
@@ -1432,7 +1432,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
             <p className="p-6 text-sm text-muted-foreground">Loading leads...</p>
           ) : deliveryFocus && rows.length === 0 ? null : rows.length === 0 ? (
             <p className="p-6 text-sm leading-relaxed text-muted-foreground text-pretty">
-              {jobCheckView ? mError || wError ? 'Some job chats could not load. Refresh to retry.'
+              {jobCheckView ? mError || wError || cError ? 'Some job chats could not load. Refresh to retry.'
                 : query.trim() ? 'No job ad checks match this search.' : 'No job ad checks are waiting in the loaded chats.'
                 : jobView ? cError ? 'Job comments could not load. Refresh to retry.' : query.trim() ? 'No loaded job comments match this search.' : 'No job comments on the selected Pages.'
                 : recruitmentView ? mError || wError ? 'Some recruitment chats could not load. Refresh to retry.'
@@ -1521,6 +1521,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                           {(() => {
                             // AI first: the AI is answering this one, or it looked at this very
                             // message and left it to the team - say which, in the queue.
+                            if (jobAdList(r)) return null
                             if (aiLive && aiAnswers(r)) return (
                               <Badge variant="outline" className="h-5 shrink-0 gap-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400" title="The AI Agent is answering this lead. Press Take over to reply yourself.">
                                 <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />

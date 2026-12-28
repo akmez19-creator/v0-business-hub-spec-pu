@@ -4,9 +4,11 @@ import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { isAfterSalesMessage } from '@/lib/inbox/after-sales'
 import { isCancellationRequest } from '@/lib/inbox/cancellation-review'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
-import { classifyRecruitment, isRecruitmentAdName, isRecruitmentApplyPrompt, recruitmentGreetingLanguage } from './routing'
+import { explicitRiderEnquiry } from './rider-intent'
+import { classifyRecruitment, isDirectRiderApplication, isRecruitmentAdName, isRecruitmentApplyPrompt, recruitmentGreetingLanguage } from './routing'
 
-type Comment = Pick<CommentItem, 'pageId' | 'adId' | 'adName' | 'postId' | 'productId' | 'message' | 'replies' | 'fromPage' | 'createdTime' | 'repliedAt'>
+type Comment = Pick<CommentItem, 'pageId' | 'adId' | 'adName' | 'postId' | 'productId' | 'product' | 'campaignName' | 'message' | 'replies' | 'fromPage' | 'createdTime' | 'repliedAt'>
+type CommentHint = { jobAdComment?: boolean, jobCommentAnswered?: boolean, jobAdReview?: boolean }
 const pages = new Set<string>(Object.values(AUTOPILOT_BUSINESSES).map(b => b.pageId))
 
 // These short comments rely on the registered ad or post for context.
@@ -21,10 +23,35 @@ function registeredJobReply(s:string) {
     /^(?:interested|interesting) i have my (?:own )?(?:car|motorcycle|motorbike|scooter|van|vehicle|bike)$/.test(interest)
 }
 
+// Keep the whole message. "Part time" and "inbox, have my own car" need
+// a verified source. A complete request to work as a rider is stronger.
+function riderComment(text: string) {
+  if (!text || text.length > 220 || /(?:…|\.{3,})/u.test(text) ||
+      !/^[\p{Script=Latin}\p{M}\d\s.,!?'’\-]+$/u.test(text) ||
+      isCancellationRequest(text) || isAfterSalesMessage(text)) return
+  const s = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[\s.,!?'’\-]+/g, ' ').trim()
+    .replace(/^(?:hi|hello|hey|bonsoir|bonjour|bnjr|good morning|good afternoon) /, '')
+    .replace(/^(?:please|pls|plz|kindly|svp) /, '')
+    .replace(/ (?:please|pls|plz|thanks|thks|thank you|merci|svp)$/, '')
+  if (/^(?:part|full) ?time(?: only)?$/.test(s) ||
+      /^inbox(?: me)? (?:i )?have (?:my )?own (?:car|van|motorbike|motorcycle|moto|scooter|vehicle|bike)$/.test(s)) return 'short'
+  const request = s.replace(/ (?:and )?(?:i )?have (?:my )?(?:own )?(?:car|van|motorbike|motorcycle|moto|scooter|vehicle|bike)$/, '')
+  if (explicitRiderEnquiry(text) || isDirectRiderApplication(request) ||
+      /^(?:i am |i m |im |am )?(?:interested in|looking for) (?:a )?(?:part time |full time )?(?:delivery )?(?:driver|rider) (?:job|position|vacancy)$/.test(request) ||
+      /^(?:for|4) (?:delivery )?driver (?:private |own )(?:car|van)(?: livraison (?:antier|entier) l ?ile maurice)? (?:can i apply|how (?:do|can) i apply)$/.test(s)) return 'application'
+}
+
+// The cache's "product" can be an ad label such as APPLY NOW. It is
+// independent of productId, the actual catalogue link. Never rely on a
+// button label to verify a job source or infer a product purchase.
+function applyLabel(text: string | null | undefined) {
+  return /^(?:(?:mbm|dbm)\s*-\s*)?apply\s+now(?:\s*-\s*\d+)?$/i.test(text?.normalize('NFKC').trim() ?? '')
+}
+
 // An ad identifies the subject of a short "Details please". It is never
 // sufficient evidence that every person under that post wants a job.
 function clearJobText(text: string, registered: boolean) {
-  if (!text || text.length > 600 || isAfterSalesMessage(text) || isCancellationRequest(text)) return false
+  if (!text || text.length > 600 || /(?:…|\.{3,})\s*$/u.test(text) || isAfterSalesMessage(text) || isCancellationRequest(text)) return false
   const s = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   if (!s || /\b(?:sell\w*|order\w*|product\w*|produit\w*|item\w*|parcel|payment|rs|pri|cost|how much|shipping|komann\w*|refund\w*|buy\w*|purchased?|promo\w*|disponible|stock|offer|customer|client|where is|not interested)\b/.test(s)) return false
   // The ad title alone cannot disambiguate a generic button label.
@@ -58,7 +85,7 @@ function answeredAfterLastComment(c: Comment) {
 
 // A display hint only. Public messages stay with the existing comment
 // tools. Never create an applicant, enqueue a reply or share settings here.
-export async function withJobComments<T extends Comment>(rows: T[]): Promise<(T & {jobAdComment?: boolean, jobCommentAnswered?: boolean})[]> {
+export async function withJobComments<T extends Comment>(rows: T[]): Promise<(T & CommentHint)[]> {
   if (!rows.some(c => !c.fromPage && pages.has(c.pageId) && !c.productId)) return rows
   const db = await connectInboxDatabase().catch(() => null)
   if (!db) return rows
@@ -73,7 +100,7 @@ export async function withJobComments<T extends Comment>(rows: T[]): Promise<(T 
   }
 }
 
-export function identifyJobComments<T extends Comment>(rows: T[], ids: unknown[]): (T & {jobAdComment?: boolean, jobCommentAnswered?: boolean})[] {
+export function identifyJobComments<T extends Comment>(rows: T[], ids: unknown[]): (T & CommentHint)[] {
   const sources = new Set(ids.filter(id => typeof id === 'string' && /^\d+$/.test(id)))
   return rows.map(c => {
     if (c.fromPage || c.productId || !pages.has(c.pageId)) return c
@@ -81,9 +108,24 @@ export function identifyJobComments<T extends Comment>(rows: T[], ids: unknown[]
     if (post.includes('_') && !post.startsWith(c.pageId + '_')) return c
     const postId = post.startsWith(c.pageId + '_') ? post.slice(c.pageId.length + 1) : post
     const registered = sources.has(c.adId ?? '') || sources.has(postId)
-    if (!registered && !isRecruitmentAdName(c.adName)) return c
-    if (!clearJobText(c.message, registered) || c.replies.some(r => !r.fromPage && !clearJobText(r.message, registered))) return c
-    return { ...c, jobAdComment: true, ...(answeredAfterLastComment(c) ? {jobCommentAnswered: true} : {}) }
+    const named = isRecruitmentAdName(c.adName)
+    if (c.product?.trim() && !applyLabel(c.product) && !isRecruitmentAdName(c.product)) return c
+    const texts = [c.message, ...c.replies.filter(r => !r.fromPage).map(r => r.message)]
+    // The short forms cannot decide the topic of a sale. Require an exact
+    // hiring source and check every later public reply for a change of topic.
+    if ((registered || named) && texts.every(text => clearJobText(text, registered) || (registered && riderComment(text)))) {
+      return { ...c, jobAdComment: true, ...(answeredAfterLastComment(c) ? {jobCommentAnswered: true} : {}) }
+    }
+    if (registered) return c
+    // Unverified sources get a separate manual check in Lead Desk only.
+    // No application, reply or public acknowledgement is created here.
+    const possibleSource = named || isRecruitmentAdName(c.campaignName) || isRecruitmentAdName(c.product) ||
+      [c.adName, c.campaignName, c.product].some(applyLabel)
+    const clues = texts.map(riderComment)
+    if (clues.every(Boolean) && (possibleSource || clues.includes('application'))) {
+      return { ...c, jobAdReview: true, ...(answeredAfterLastComment(c) ? {jobCommentAnswered: true} : {}) }
+    }
+    return c
   })
 }
 

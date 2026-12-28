@@ -39,7 +39,7 @@ type Event = {
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
 const depth = 20
 
-// Only examine applicants, explicit job corrections and very recent messages
+// Only examine applicants, possible job openings and very recent messages
 // already in the authorized list. One bounded history per matching thread.
 const scanWindow = `greatest(c.installed_at, now()-interval '2 minutes')`
 // The message sources follow the same rules as the channel summary writers.
@@ -129,12 +129,12 @@ function ownershipQuery(channel: Channel) {
         and t.outbound_id is null and t.sent_at is null and t.reason is null) as closing_candidate,
       t.resolved, t.sent_at, t.reason,
       t.outbound_id, case when t.status = 'sent' then t.reply end as sent_reply
-    from jsonb_to_recordset($1::jsonb) p(idx int, business text, owner_id text, contact text, incoming_at timestamptz, correction boolean)
+    from jsonb_to_recordset($1::jsonb) p(idx int, business text, owner_id text, contact text, incoming_at timestamptz, inspect_opening boolean)
     left join recruitment.applicants a on a.channel = $2 and a.business = p.business and a.contact = p.contact
     left join recruitment.control c on c.singleton
     cross join lateral (${messages} limit $3) m
     left join recruitment.turns t on t.channel = $2 and m.direction = 'in' and t.inbound_id = m.id
-    where a.id is not null or p.correction or p.incoming_at between ${scanWindow} and now()
+    where a.id is not null or p.inspect_opening or p.incoming_at between ${scanWindow} and now()
     order by p.idx, m.created_at desc, (m.direction = 'in') desc, m.id desc`
 }
 
@@ -412,6 +412,48 @@ function capturedJobHint(row:Summary, events:Event[]) {
   return { jobAdReview:true as const }
 }
 
+// A preview can warrant looking up its original event after the two-minute
+// intake window. It cannot prove ownership, consent or that anyone replied.
+// A vehicle or schedule by itself requires a registered ad in the same burst.
+function openingCue(text:string): 'direct' | 'context' | null {
+  if (!text || text.length > 200) return null
+  if (explicitRiderEnquiry(text)) return 'direct'
+  if (clearApplication(text) && classifyRecruitment({text,recentJob:false})==='job' && !protectedInput(text)) return 'direct'
+  if (recruitmentGreetingLanguage(text)) return 'context'
+  if (!/^[a-z .,!?\r\n-]+$/i.test(text)) return null
+  const words=text.toLowerCase().replace(/[ .,!?\r\n-]+/g,' ').trim()
+    .replace(/^(?:hi|hello|hey|good morning|good afternoon|good evening) /,'')
+    .replace(/^(?:please|pls|plz) /,'').replace(/^inbox(?: me)? /,'')
+    .replace(/ (?:please|pls|plz|thanks|thank you)$/,'')
+  return /^(?:(?:yes )?(?:part|full) ?time(?: work)?|(?:i )?(?:have|got) (?:my |a )?(?:own )?(?:car|van|bike|vehicle|motorcycle|motorbike|moto|scooter|transport))$/.test(words)
+    ? 'context' : null
+}
+
+// Both channels can have a genuine opening that was never claimed. Require
+// every unanswered message in this exchange, not just the latest snippet.
+// Ambiguous answers stay in job checks and never become owned applications.
+function privateOpeningHint(row:Summary, events:Event[]) {
+  if (!row.lastFromCustomer || !matchesSnapshot(row,events) || events[0].direction!=='in' ||
+      ('orderOnFileAt' in row && row.orderOnFileAt)) return
+  const boundary=events.findIndex(m=>m.direction==='out')
+  const burst=boundary<0 ? events : events.slice(0,boundary)
+  const previous=events[boundary]
+  if (burst.length===depth || +burst[0].created_at-+burst[burst.length-1].created_at>=86400000 ||
+      (previous && (!previous.provider_confirmed || !previous.plain || !previous.body ||
+        notice.test(previous.body.trim()) || previous.created_at>=burst[burst.length-1].created_at))) return
+  let direct=false, registered=false
+  for (const [i,m] of burst.entries()) {
+    if (!m.id || !m.plain || !m.body || !m.reviewable || !m.original || m.other_ad || m.blocked ||
+        m.pending_delivery || m.review_target || (i>0 && m.created_at>=burst[i-1].created_at)) return
+    const cue=openingCue(m.body)
+    if (!cue) return
+    if (cue==='direct') direct=true
+    if (m.registered_ad) registered=true
+  }
+  if (direct) return {jobAdFollowup:true as const}
+  if (registered) return {jobAdReview:true as const}
+}
+
 // A product campaign is never proof of an application. Only a complete,
 // original, unambiguous application can supersede a cached product label.
 function explicitJobHint(row:Summary, events:Event[]) {
@@ -606,9 +648,9 @@ export async function withRecruitmentOwnership<T extends Summary>(
     const business = businesses.find(b => (whatsapp ? b.phoneNumberId : b.pageId) === owner_id)
     const at = whatsapp ? row.lastMessageAt : row.updatedTime
     const incoming_at = row.lastFromCustomer && at && Number.isFinite(new Date(at).getTime()) ? at : null
-    const correction=!!incoming_at && explicitRiderEnquiry((whatsapp ? row.lastSnippet : row.snippet) ?? '')
+    const inspect_opening=!!incoming_at && !!openingCue((whatsapp ? row.lastSnippet : row.snippet) ?? '')
     return business && contact && /^\d{5,30}$/.test(contact)
-      ? [{ idx, business: business.code, owner_id, contact, incoming_at, correction }] : []
+      ? [{ idx, business: business.code, owner_id, contact, incoming_at, inspect_opening }] : []
   })
   if (!targets.length) return rows
   const connection = reader ? null : await connectInboxDatabase().catch(() => null)
@@ -645,11 +687,13 @@ export async function withRecruitmentOwnership<T extends Summary>(
         const visible=context ? {...row,recruitmentContext:true} : row
         if (explicit) return {...visible,...explicit}
         if (finished.has(idx)) return {...visible,jobAdFinished:true as const}
-        if (channel !== 'whatsapp') return {...visible,...capturedJobHint(row,history)}
+        const opening=privateOpeningHint(row,history)
+        if (opening?.jobAdFollowup) return {...visible,...opening}
+        if (channel !== 'whatsapp') return {...visible,...(opening ?? capturedJobHint(row,history))}
         const list = latestJobExchange(row, history)
         if (list === 'followup') return {...visible, jobAdFollowup:true as const}
         if (list === 'review') return {...visible, jobAdReview:true as const}
-        if (!jobAdReview(row,history)) return {...visible,...capturedJobHint(row,history)}
+        if (!jobAdReview(row,history)) return {...visible,...(opening ?? capturedJobHint(row,history))}
         const last=history[0]
         return last.application_event && last.kind==='text' && last.original && clearJobFollowup(last.body??'')
           ? {...visible,jobAdFollowup:true as const} : {...visible,jobAdReview:true as const}

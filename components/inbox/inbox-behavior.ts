@@ -79,6 +79,7 @@ export function leadWaiting(row: Pick<UnifiedThread, 'stage' | 'answeredByPhone'
 // Lead Desk display only. Do not use an ad label, a previous contact or
 // a generic context hint as authority for rerouting or sending a message.
 export function jobAdList(row: Outcome) {
+  if (row.channel === 'comment') return row.jobAdReview && !row.jobAdComment && !row.commentHidden && !row.jobCommentAnswered ? 'job-review' : null
   if (row.channel !== 'whatsapp' && row.channel !== 'messenger') return null
   if (row.jobAdFinished) return !row.jobAdReview && !row.jobAdFollowup && !row.recruitmentCustomerReview ? 'finished' : null
   if (row.jobAdReview === true && !row.jobAdFollowup && (!row.recruitment || row.recruitmentCustomerReview)) return 'job-review'

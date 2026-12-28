@@ -30,6 +30,31 @@ const messenger = {
 }
 
 describe('Recruitment and the Lead Desk', () => {
+  it('keeps the default list and counts aligned across public and private job requests', () => {
+    const check = { id: 'check', message: 'Part time', pageId, createdTime: iso(1), product: 'APPLY NOW', jobAdReview: true, needsReply: true, replies: [] }
+    const comments = [check, { ...check, id: 'registered', message: 'Hi.please inbox.Have my own car.thanks', jobAdReview: false, jobAdComment: true },
+      { ...check, id: 'client', message: 'When will my parcel arrive?', jobAdReview: false },
+      { ...check, id: 'answered', jobCommentAnswered: true }, { ...check, id: 'hidden', hidden: true }]
+    const application = { ...wa, recruitment: false, recruitmentAnswered: false, jobAdFollowup: true, lastSnippet: 'Interested for delivery have own car' }
+    const fallback = {
+      '/api/inbox?pageId=all': { conversations: [] },
+      '/api/inbox/whatsapp': { contacts: [application] },
+      '/api/inbox/comments?pageId=all': { comments },
+    }
+    const labels = renderToStaticMarkup(createElement(SWRConfig, { value: { fallback } },
+      createElement(LeadsChannel))).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')
+    expect(labels).toContain('Customer replies · 24h 1')
+    expect(labels).toContain('When will my parcel arrive?')
+    expect(labels).toContain('Job comments 1 waiting')
+    expect(labels).toContain('Job ad checks 1')
+    expect(labels).toContain('Recruitment 1 waiting')
+    expect(labels).not.toMatch(/Part time|Have my own car|Interested for delivery/)
+    const pending = fromComment(check)
+    expect(visibleSelection(pending, null, undefined, 'needs-reply-24h')).toBeNull()
+    expect(visibleSelection(pending, null, undefined, 'job-review')).toBe(pending)
+    expect(newestConversations(comments.map(fromComment), 'job-review', now)).toEqual([pending])
+  })
+
   it('separates verified private and public jobs by default while retaining uncertain public comments', () => {
     const fallback = {
       '/api/inbox?pageId=all': { conversations: [messenger, { ...messenger, id: 'next', customer: { id: '33333', name: 'Waiting rider' }, recruitmentAnswered: false }] },

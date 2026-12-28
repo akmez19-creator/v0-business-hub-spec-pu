@@ -9,7 +9,7 @@ import { AUTOPILOT_BUSINESSES as B } from '@/lib/inbox-autopilot/contract'
 import { withRecruitmentOwnership } from './lead-ownership'
 import { queueThreads } from '@/lib/inbox-ai-agent/candidates'
 import { fromMessenger, fromWhatsApp } from '@/lib/inbox/unified'
-import { leadWaiting24h, privateRecruitmentWaiting } from '@/components/inbox/inbox-behavior'
+import { leadWaiting24h, newestConversations, privateRecruitmentWaiting } from '@/components/inbox/inbox-behavior'
 
 const connect = vi.hoisted(() => vi.fn())
 vi.mock('server-only', () => ({}))
@@ -1083,4 +1083,127 @@ it('reuses the overview closing evidence for an exact courtesy only and reopens 
     await pg.exec("update whatsapp_messages set status='read' where id='2'")
     expect((await result(await input(4,'Thanks, what about shifts?'))).jobAdFinished).toBeUndefined()
   } finally { vi.useRealTimers() }
+})
+
+// An unclaimed opening can be older than the scanner grace period. Exercise
+// the same native lookup, channel conversion and list selectors as Lead Desk.
+async function storedOpening(channel:'whatsapp'|'messenger',body:string,source?:string) {
+  const at=new Date(Date.now()-45*60000).toISOString()
+  await pg.exec(`update recruitment.control set settings='{"adIds":["registered"]}',
+    installed_at=now()-interval '1 day',last_scan=now()`)
+  const whatsappRow={...whatsapp(body),waId:unscanned,lastMessageAt:at}
+  const messengerRow={...messenger,id:'thread',customer:{id:unscanned},updatedTime:at,snippet:body,snapshotMid:'stored'}
+  if (channel==='whatsapp') {
+    const raw={id:'stored',from:unscanned,type:'text',text:{body},_inbox:{contentSource:'webhook'},
+      ...(source ? {referral:{source_id:source,source_type:'ad'}} : {})}
+    await pg.query(`insert into whatsapp_messages values ($1,$2,'stored','in',$3,$4,'text',null,$5,$6)`,
+      [phoneNumberId,unscanned,body,at,source??null,raw])
+  } else {
+    const raw={sender:{id:unscanned},recipient:{id:pageId},message:{mid:'stored',text:body},
+      ...(source ? {referral:{ad_id:source}} : {})}
+    await pg.query(`insert into messenger_messages values ($1,$2,'stored','in',$3,$4,null,$5)`,[pageId,unscanned,body,at,raw])
+  }
+  return {
+    read:async()=>channel==='whatsapp'
+      ? fromWhatsApp((await withRecruitmentOwnership(channel,[whatsappRow]))[0])
+      : fromMessenger((await withRecruitmentOwnership(channel,[messengerRow]))[0]),
+    register:async(restricted=false)=>{
+      await pg.query(`insert into recruitment.applicants(business,channel,contact,name)
+        values ('MBM',$1,$2,'Example')`,[channel,unscanned])
+      await pg.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,restricted)
+        select channel,'stored',id,$1,$2,$3 from recruitment.applicants where contact=$4`,[at,body,restricted,unscanned])
+    },
+  }
+}
+
+for (const channel of ['messenger','whatsapp'] as const) {
+  it.each(['Interested for delivery have own car','I want to apply for a delivery job','Interested for rider'])(
+    'shows an older direct private application without an ad, with and without a captured form · '+channel+' · %s',async text=>{
+      const {read,register}=await storedOpening(channel,text)
+      const check=async()=>{
+        const thread=await read()
+        expect(privateRecruitmentWaiting(thread)).toBe(true)
+        expect(leadWaiting24h(thread)).toBe(false)
+        expect(thread.recruitmentAnswered).not.toBe(true)
+        expect(thread.jobAdFinished).toBeUndefined()
+        expect(newestConversations([thread],'recruitment')).toEqual([thread])
+        expect(newestConversations([thread],'needs-reply-24h')).toEqual([])
+        expect(newestConversations([thread],'all')).toEqual([thread])
+        return thread
+      }
+      const hint=await check()
+      expect(hint.jobAdFollowup).toBe(true)
+      expect(hint.recruitment).toBeUndefined()
+      expect((await pg.query('select inbound_id from recruitment.turns')).rows).toEqual([])
+      await register()
+      expect((await check()).recruitment).toBe(true)
+    })
+
+  it.each(['Part time','Hi.please inbox.Have my own car.thanks','Full-time','I have my own motorcycle','Apply now'])(
+    'keeps a verified older ad opening visible in checks until Recruitment captures it · '+channel+' · %s',async text=>{
+      const {read,register}=await storedOpening(channel,text,'registered')
+      const hint=await read()
+      expect(hint.jobAdReview).toBe(true)
+      expect(hint.recruitment).toBeUndefined()
+      expect(newestConversations([hint],'job-review')).toEqual([hint])
+      expect(leadWaiting24h(hint)).toBe(false)
+      expect(privateRecruitmentWaiting(hint)).toBe(false)
+      await register()
+      const captured=await read()
+      expect(privateRecruitmentWaiting(captured)).toBe(true)
+      expect(captured.recruitmentAnswered).not.toBe(true)
+    })
+
+  it.each([
+    ['Part time',undefined],['Hi.please inbox.Have my own car.thanks','product'],
+    ['Interested for delivery of the fan. I have my own car','registered'],
+    ['Interested for delivery have own car. Cancel my order','registered'],
+    ['Part-time and 2 wallets please','registered'],['Delivery to my workplace?','registered'],
+    ['I work part time. When will my order arrive?','registered'],
+    ['How much for delivery?','registered'],['I want to apply. Stop calling me','registered'],
+  ])('keeps a product, mixed or uncertain request visible with customers · '+channel+' · %s',async(text,source)=>{
+    const {read}=await storedOpening(channel,text,source)
+    const thread=await read()
+    expect(leadWaiting24h(thread)).toBe(true)
+    expect(privateRecruitmentWaiting(thread)).toBe(false)
+    expect(thread.jobAdReview).toBeUndefined()
+  })
+
+  it('retains an earlier customer question in a burst and respects a restricted turn · '+channel,async()=>{
+    const {read,register}=await storedOpening(channel,'Interested for delivery have own car')
+    const table=channel==='messenger'?'messenger_messages':'whatsapp_messages'
+    const key=channel==='messenger'?'mid':'id'
+    if (channel==='messenger') await pg.exec(`insert into messenger_messages
+      select page_id,psid,'before','in','Where is my order?',created_at-interval '1 second',null,null from messenger_messages`)
+    else await pg.exec(`insert into whatsapp_messages
+      select phone_number_id,wa_id,'before','in','Where is my order?',created_at-interval '1 second','text',null,null,null from whatsapp_messages`)
+    expect(leadWaiting24h(await read())).toBe(true)
+    await pg.exec(`delete from ${table} where ${key}='before'`)
+    await register(true)
+    expect(leadWaiting24h(await read())).toBe(true)
+  })
+}
+
+it.each(['Part time','Hi.please inbox.Have my own car.thanks'])(
+  'retains ad evidence on an earlier opening in the same unanswered burst · %s',async body=>{
+    const {read}=await storedOpening('whatsapp',body)
+    const ad={id:'first',from:unscanned,type:'text',text:{body:'Apply now'},_inbox:{contentSource:'webhook'},
+      referral:{source_id:'registered',source_type:'ad'}}
+    await pg.query(`insert into whatsapp_messages select phone_number_id,wa_id,'first','in','Apply now',
+      created_at-interval '1 minute','text',null,'registered',$1 from whatsapp_messages`,[ad])
+    expect((await read()).jobAdReview).toBe(true)
+    await pg.exec("update whatsapp_messages set raw=raw-'referral' where id='first'")
+    expect(leadWaiting24h(await read())).toBe(true)
+  })
+
+it('keeps an untouched older application eligible for its display hint, never an altered or forwarded one',async()=>{
+  const {read}=await storedOpening('whatsapp','Interested for delivery have own car')
+  for (const patch of [{_inbox:{contentSource:'other'}}, {text:{body:'Other request'}},
+    {context:{forwarded:true}}, {image:{id:'attachment'}}, {imported:true}, {from:'other person'}]) {
+    const raw={id:'stored',from:unscanned,type:'text',text:{body:'Interested for delivery have own car'},_inbox:{contentSource:'webhook'}}
+    await pg.query("update whatsapp_messages set raw=$1 where id='stored'",[{...raw,...patch}])
+    expect(leadWaiting24h(await read())).toBe(true)
+    await pg.query("update whatsapp_messages set raw=$1 where id='stored'",[raw])
+    expect(privateRecruitmentWaiting(await read())).toBe(true)
+  }
 })

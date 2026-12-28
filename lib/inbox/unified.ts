@@ -358,11 +358,13 @@ export type CommentRow = AttributedRow & {
  */
 export function fromComment(c: CommentRow): UnifiedThread {
   const updatedAt = c.createdTime ?? null
-  const needsReply = c.jobAdComment === true ? c.jobCommentAnswered !== true && !c.hidden : c.needsReply
+  const jobCheck = c.jobAdReview === true && !c.jobAdComment && !c.productId
+  const needsReply = c.jobAdComment === true || jobCheck ? c.jobCommentAnswered !== true && !c.hidden : c.needsReply
   return {
     key: `comment:${c.id}`,
     channel: 'comment',
     ...(c.jobAdComment === true ? { jobAdComment: true, jobCommentAnswered: c.jobCommentAnswered === true, commentHidden: c.hidden === true } : {}),
+    ...(jobCheck ? { jobAdReview: true, jobCommentAnswered: c.jobCommentAnswered === true, commentHidden: c.hidden === true } : {}),
     nativeId: c.id,
     commentPostId: c.postId,
     name: c.authorName?.trim() || 'Facebook user',
@@ -422,14 +424,14 @@ export function isJobComment(row: Partial<Pick<UnifiedThread, 'channel' | 'jobAd
 
 /** A past ad or snippet alone must never hide a customer. Only accept the
  * verified server flag specific to the current channel. */
-export function isClientThread(row: Partial<Pick<UnifiedThread, 'channel' | 'recruitment' | 'jobAdComment'>>) {
-  return row.channel === 'comment' ? !isJobComment(row) : row.recruitment !== true
+export function isClientThread(row: Partial<Pick<UnifiedThread, 'channel' | 'recruitment' | 'jobAdComment' | 'jobAdReview'>>) {
+  return row.channel === 'comment' ? !isJobComment(row) && row.jobAdReview !== true : row.recruitment !== true
 }
 
 /** Staff still need to see unanswered applicants. Never use this broader
  * visibility check to authorise sales drafts, automation or orders. */
-export function isLeadVisible(row: Partial<Pick<UnifiedThread, 'channel' | 'recruitment' | 'recruitmentAnswered' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden'>>) {
-  if (isJobComment(row)) return !row.commentHidden && row.jobCommentAnswered !== true
+export function isLeadVisible(row: Partial<Pick<UnifiedThread, 'channel' | 'recruitment' | 'recruitmentAnswered' | 'jobAdComment' | 'jobCommentAnswered' | 'commentHidden' | 'jobAdReview'>>) {
+  if (isJobComment(row) || (row.channel === 'comment' && row.jobAdReview)) return !row.commentHidden && row.jobCommentAnswered !== true
   return isClientThread(row) || row.recruitmentAnswered !== true
 }
 
