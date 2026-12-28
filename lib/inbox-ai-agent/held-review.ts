@@ -162,7 +162,10 @@ export async function reviewSalesHolds(opt:ReviewOptions) {
   const checks:{turn:HeldTurn,finding:Finding}[]=[]
   const results:{business:BusinessCode,status:'sent'|'uncertain'}[]=[]
   try {
-    const batch=await nextHolds(db,opt.businesses)
+    const waiting=Array.from(opt.queued.values()).flatMap(({key,thread})=>
+      thread.channel!=='comment' && thread.updatedAt && Number.isFinite(Date.parse(thread.updatedAt))
+        ? [{key,at:new Date(thread.updatedAt).toISOString()}] : [])
+    const batch=await nextHolds(db,opt.businesses,waiting)
     let reads=0
     for (const turn of batch) {
       let result:Result|null=preliminary(turn,opt)

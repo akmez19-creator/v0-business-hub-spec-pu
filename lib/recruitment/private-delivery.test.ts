@@ -1716,3 +1716,108 @@ it('aborts a live reservation when the shared hourly ledger cannot be read',asyn
     expect(await current()).toMatchObject({claimed:null,status:null})
   } finally {await pg.exec('alter table unavailable rename to inbox_ai_agent_actions')}
 })
+
+const presenceSql=`insert into inbox_ai_agent_presence
+  select 'whatsapp:'||phone_number_id||':'||wa_id,gen_random_uuid(),now() from whatsapp_conversations`
+const expirePresence="update inbox_ai_agent_presence set seen_at=now()-interval '5 minutes'"
+const pendingHold=async()=>{
+  expect(await current()).toMatchObject({status:null,claimed:null,reply:null,reason:HELD_REVIEW})
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.send).not.toHaveBeenCalled()
+}
+it('defers the second opinion during staff presence and consumes the attempt once after they leave',async()=>{
+  await followReceipt()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await pg.exec(presenceSql)
+  await run()
+  await run()
+  await pendingHold()
+  expect((await desk()).applicants[0]).toMatchObject({replyState:'queued'})
+  await pg.exec(expirePresence)
+  expect(await transaction(pendingReplies)).toEqual([{id,inbound:'latest'}])
+  await run()
+  await run()
+  expect(mocks.model).toHaveBeenCalledTimes(1)
+  expect(mocks.send).toHaveBeenCalledTimes(1)
+  expect(await sweep()).toEqual([])
+  await unchanged()
+})
+it('rechecks the native thread after deferral and leaves a staff response alone',async()=>{
+  await followReceipt()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await pg.exec(presenceSql)
+  await run()
+  await pendingHold()
+  await pg.exec(expirePresence+`;insert into whatsapp_messages
+    select phone_number_id,wa_id,'later','out','Answered',now(),'{}',null,'text','read',null
+    from whatsapp_messages where id='receipt'`)
+  await run()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(await transaction(pendingReplies)).toEqual([])
+  expect(await sweep()).toEqual([])
+  expect((await desk()).applicants[0].reviewedWithoutReply).toBeUndefined()
+})
+it('keeps a paused second opinion with staff without reporting a model attempt',async()=>{
+  await followReceipt()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  await pg.exec(`insert into inbox_ai_agent_thread_controls(thread_key,paused)
+    select 'whatsapp:'||phone_number_id||':'||wa_id,true from whatsapp_conversations`)
+  await run()
+  await pg.exec('truncate inbox_ai_agent_thread_controls')
+  await run()
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.send).not.toHaveBeenCalled()
+  expect(await transaction(pendingReplies)).toEqual([])
+  expect(await sweep()).toEqual([])
+  const applicant=(await desk()).applicants[0]
+  expect(applicant.reason).toContain('could not start')
+  expect(applicant.reviewedWithoutReply).toBeUndefined()
+})
+it('describes a verified background-only second opinion without enabling manual retries',async()=>{
+  await followReceipt(startQuestion,true)
+  const candidate=(await desk()).applicants[0]
+  expect(candidate.reason).toContain('checked in the background')
+  expect(candidate.aiReview).not.toBe('eligible')
+  expect(mocks.model).not.toHaveBeenCalled()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+const recentCommentClaims=()=>pg.query(`insert into inbox_ai_agent_actions
+    (business,channel,thread_key,inbound_message_id,decision,assist,created_at,decided_at)
+    select 'DBM','comment','older:'||n,'public-'||n,'pending','{"jobComment":true}'::jsonb,
+      now()-interval '2 hours',now() from generate_series(1,$1::int) n`,[HOURLY_REPLY_LIMIT])
+it('counts newly claimed old comments and defers before spending a second opinion at the shared limit',async()=>{
+  await followReceipt()
+  await recentCommentClaims()
+  try {
+    expect((await desk()).capacity?.used).toBe(HOURLY_REPLY_LIMIT)
+    expect(await sweep()).toEqual([])
+    await pg.exec("update inbox_ai_agent_actions set decided_at=created_at where inbound_message_id='public-1'")
+    expect(await sweep()).toEqual([{id,inbound:'latest'}])
+    await pg.exec("update inbox_ai_agent_actions set decided_at=now() where inbound_message_id='public-1'")
+    await run()
+    await pendingHold()
+    await pg.exec("update inbox_ai_agent_actions set decided_at=created_at where inbound_message_id='public-1'")
+    await run()
+    await run()
+    expect(mocks.model).toHaveBeenCalledTimes(1)
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+    await unchanged()
+  } finally {await pg.exec('truncate inbox_ai_agent_actions')}
+})
+it('does not retry a second opinion when the hourly limit fills after the model has started',async()=>{
+  await followReceipt()
+  expect(await sweep()).toEqual([{id,inbound:'latest'}])
+  mocks.model.mockImplementationOnce(async()=>{
+    await recentCommentClaims()
+    return opinion
+  })
+  try {
+    await run()
+    expect(await current()).toMatchObject({status:null,reason:HELD_CHECKED,claimed:null})
+  } finally {await pg.exec('truncate inbox_ai_agent_actions')}
+  await run()
+  expect(await sweep()).toEqual([])
+  expect(mocks.model).toHaveBeenCalledTimes(1)
+  expect(mocks.send).not.toHaveBeenCalled()
+})

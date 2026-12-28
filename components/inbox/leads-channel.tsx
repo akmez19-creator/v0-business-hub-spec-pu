@@ -13,6 +13,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { SortLeadButton } from './sort-lead-button'
+import { displayTurn, jobQueue, teamSort, type TeamSorts, type TeamSort, type SortDestination } from './lead-sorting'
 import { MessengerReview } from './messenger-review'
 import useSWR, { useSWRConfig } from 'swr'
 import { ArrowLeft, CheckCheck, ChevronDown, Inbox, Info, MessageCircle, MessageSquare, Phone, RefreshCw, Search, SlidersHorizontal, Smartphone, Star, ThumbsUp, UserX, PackageCheck } from 'lucide-react'
@@ -344,6 +346,15 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
     [deliveryFocus, mData, wData, cData, marksByKey, starsByKey, callsByKey],
   )
 
+  // The worker and the composer always retain the original channel data.
+  // Team sorting only projects a different list for the exact open turn.
+  const { data: sorting, mutate: refreshSorts, error: sortingError } = useSWR<TeamSorts>(
+    active && !deliveryFocus ? '/api/inbox/sorting' : null, fetcher, { ...backgroundPolling, shouldRetryOnError: false },
+  )
+  const originals = useMemo(() => new Map(all.map(row => [row.key, row])), [all])
+  const displayRows = useMemo(() => deliveryFocus ? all : all.map(row => displayTurn(row, sorting)), [deliveryFocus, all, sorting])
+  const displayed = useMemo(() => new Map(displayRows.map(row => [row.key, row])), [displayRows])
+
   const recordCall = useCallback(async (key: string, outcome: CallOutcome | null) => {
     const res = await fetch('/api/inbox/calls', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, outcome }) })
     const json = await res.json().catch(() => ({})) as { call?: CallRecord | null; error?: string }
@@ -509,8 +520,8 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
    * WhatsApp was selected, so choosing one emptied the list - the filter read
    * as broken when it was really offering choices that could never match.
    */
-  const leads = useMemo(() => all.filter(isLeadVisible), [all])
-  const jobComments = useMemo(() => all.filter(row => isJobComment(row) && (page === 'all' || row.pageId === page)), [all, page])
+  const leads = useMemo(() => displayRows.filter(isLeadVisible), [displayRows])
+  const jobComments = useMemo(() => displayRows.filter(row => isJobComment(row) && (page === 'all' || row.pageId === page)), [displayRows, page])
   const pages = useMemo(() => mergePageOptions([
     ...(mData?.pages ?? []), ...(cData?.pages ?? []),
   ], all.filter(row => isLeadVisible(row) || isJobComment(row))), [mData?.pages, cData?.pages, all])
@@ -540,10 +551,10 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   const aiView = aiAgent.view
   const aiLive = anyLive(aiView?.live)
   const aiAnswers = useCallback((row: (typeof all)[number]) => aiFirst({
-    thread: row, waiting: isWaitingOnUs(row), live: aiView?.live, lastPassAt: aiView?.lastPassAt,
+    thread: originals.get(row.key) ?? row, waiting: isWaitingOnUs(originals.get(row.key) ?? row), live: aiView?.live, lastPassAt: aiView?.lastPassAt,
     held: aiAgent.heldFor(row.key, row.updatedAt) !== null, takenOver: aiTakenOver.has(row.key),
     lastHumanSendAt: humanSentAt.current.get(row.key) ?? null,
-  }) === 'answering', [aiView, aiAgent.heldFor, aiTakenOver])
+  }) === 'answering', [aiView, aiAgent.heldFor, aiTakenOver, originals])
 
   const inChannel = useMemo(
     () => channel === 'all' ? pageScoped : pageScoped.filter(t => t.channel === channel),
@@ -600,10 +611,35 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
     return { ...saved, mark: effectiveMark(marksByKey.get(saved.key), saved.updatedAt), star: starsByKey[saved.key] ?? null }
   }, [all, selectedKey, marksByKey, starsByKey])
 
-  const selected = visibleSelection(selection, directKey, deliveryFocus?.threads, queueView)
+  const shown = selection && (displayed.get(selection.key) ?? selection)
+  const selected = visibleSelection(shown, directKey, deliveryFocus?.threads, queueView) ? selection : null
+  const currentSort = selected && teamSort(selected, sorting)
+  const sortTurn = async (latestId: string, target: SortDestination | null) => {
+    if (!selected || !selected.updatedAt || !sorting?.success || sortingError || deliveryFocus) return
+    const {key, updatedAt: at} = selected
+    try {
+      const res = await fetch('/api/inbox/sorting', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({key, at, latestId, target, version: currentSort?.version ?? null}) })
+      const data = await res.json() as {success?: boolean, sort?: TeamSort | null}
+      if (!res.ok || !data.success || (target ? data.sort?.target !== target : data.sort !== null)) throw new Error()
+      await refreshSorts(previous => {
+        const sorts = { ...previous?.sorts }
+        if (data.sort) sorts[key] = data.sort
+        else delete sorts[key]
+        return { success: true as const, sorts }
+      }, { revalidate: false })
+      const list = target === 'customer' ? 'Customer replies' : selected.channel === 'comment' ? 'Job comments' : 'Recruitment'
+      toast({title: target ? 'Moved to ' + list : 'Team sorting undone',
+        description: 'Still unanswered. You can change the list from this conversation.'})
+    } catch {
+      void refreshSorts().catch(() => {})
+      toast({title: 'Could not confirm sorting', description: 'Refresh and check the latest message before trying again.', variant: 'destructive'})
+    }
+  }
   // The same contact can still be opened through All or a delivery link.
   // In the job lists a display hint must never prefill a customer order.
-  const jobSelection = Boolean(selected && (jobCheckView || recruitmentView) && jobAdList(selected))
+  const jobSelection = Boolean(selected && shown && ((jobCheckView || recruitmentView) && jobAdList(selected)
+    || (shown !== selected && (jobQueue(shown) || jobQueue(selected)))))
   const allowOrder = Boolean(selected && isClientThread(selected) && !jobSelection)
   // A refresh can move the open chat to Recruitment. Release its mobile
   // overlay and presence immediately, keeping the staff member's draft.
@@ -706,7 +742,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // Drafting only waits for states that clear on their own. Content the AI
   // cannot read no longer pauses it: the agent could never fix that by looking,
   // so the draft is written and the gap is reported instead.
-  const aiBlockedReason = selected && jobAdList(selected)
+  const aiBlockedReason = selected && (jobAdList(selected) || jobSelection)
     ? 'This chat has recruitment activity. Check the latest messages before replying.'
     : selected?.jobAdComment
     ? 'Job comment · Reply manually. This message goes to their private inbox.'
@@ -821,7 +857,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   useEffect(() => { sessionsRef.current = sessions }, [sessions])
   const recruitmentKeys = useRef(new Set<string>())
   useEffect(() => {
-    const keys = new Set(all.filter(row => !isClientThread(row) || jobAdList(row)).map(row => row.key))
+    const keys = new Set(all.filter(row => !isClientThread(row) || jobAdList(row) || jobQueue(displayed.get(row.key) ?? row)).map(row => row.key))
     recruitmentKeys.current = keys
     if (!keys.size) return
     for (const key of keys) {
@@ -839,12 +875,12 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
       }
       return next
     })
-  }, [all])
+  }, [all, displayed])
   useEffect(() => {
     if (!active || prefetchBusy.current) return
     const now = Date.now()
     // Leads the AI Agent is answering are not pre-drafted here: that is a second paid draft of the same turn.
-    const queue = newestConversations(pageScoped.filter((row) => row.channel !== 'comment' && row.key !== selected?.key && needsReplyWithin(row, NEEDS_REPLY_WINDOW_MS, now) && !aiAnswers(row)), 'needs-reply-24h', now).slice(0, 8)
+    const queue = newestConversations(pageScoped.filter((row) => !recruitmentKeys.current.has(row.key) && row.channel !== 'comment' && row.key !== selected?.key && needsReplyWithin(row, NEEDS_REPLY_WINDOW_MS, now) && !aiAnswers(row)), 'needs-reply-24h', now).slice(0, 8)
     const next = queue.find((row) => {
       if (prefetched.current.get(row.key) === (row.updatedAt ?? '')) return false
       if (row.adId && !row.product && row.productSource !== 'comment') return false
@@ -999,7 +1035,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
     if (refreshing) return
     setRefreshing(true)
     try {
-      const results = await Promise.allSettled([mMutate(), wMutate(), cMutate(), ...(visibleTranscriptKey ? [tMutate()] : [])])
+      const results = await Promise.allSettled([mMutate(), wMutate(), cMutate(), ...(sorting?.success ? [refreshSorts()] : []), ...(visibleTranscriptKey ? [tMutate()] : [])])
       if (results.every((result) => result.status === 'fulfilled')) setLastChecked(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }))
     } finally {
       setRefreshing(false)
@@ -1482,7 +1518,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                     <button
                       type="button"
                       aria-describedby={index >= rows.length - contextCount ? 'customer-context-review' : undefined}
-                      onClick={() => { selectedSnapshot.current = r; setSelectedKey(r.key); setMobilePane('conversation') }}
+                      onClick={() => { selectedSnapshot.current = originals.get(r.key) ?? r; setSelectedKey(r.key); setMobilePane('conversation') }}
                       aria-current={active ? 'true' : undefined}
                       className={`flex w-full items-start gap-3 border-b border-border px-4 py-3.5 text-left transition-colors active:bg-muted lg:py-3 ${
                         active ? 'bg-muted' : 'hover:bg-muted/60'
@@ -1663,6 +1699,12 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 </span>
               </span>
             ) : null}
+            {shown && sorting?.success && !sortingError && !deliveryFocus && !locked && !aiLocked && (
+              <SortLeadButton key={selected.key} row={selected} display={shown} saved={currentSort}
+                latestId={selected.channel === 'comment' ? selected.nativeId : latestCustomerMessage?.id}
+                disabled={sending || (selected.channel !== 'comment' && (tLoading || !!tError || !!transcriptData?.syncError))}
+                onSave={sortTurn} />
+            )}
             {allowOrder && <Button variant={mobilePane === 'order' ? 'secondary' : 'outline'} size="sm" onClick={() => setMobilePane((value) => value === 'order' ? 'conversation' : 'order')}>
               {mobilePane === 'order' ? 'Conversation' : 'Quick order'}
             </Button>}

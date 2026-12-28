@@ -13,10 +13,16 @@ export type HeldTurn = {
 // A cursor on the action itself survives overlapping passes, cold starts and
 // changes to the paginated Lead Desk. A later staff answer must outrank an
 // older question, even when the staff response was outside the AI console.
-export async function nextHolds(db:Client, businesses: BusinessCode[]) {
+export async function nextHolds(db:Client, businesses: BusinessCode[], current:{key:string,at:string}[] = []) {
   return (await db.query<HeldTurn>(`
-    with batch as materialized (
-      select a.*,a.xmin::text as row_version from public.inbox_ai_agent_actions a
+    with waiting as (
+      select distinct key, at from jsonb_to_recordset($3::jsonb) as w(key text,at timestamptz)
+    ), due as (
+      select a.id,w.key is not null as current_turn,
+        coalesce(a.assist#>>'{heldReview,next}',to_char(a.decided_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) as due_at
+      from public.inbox_ai_agent_actions a
+      left join waiting w on a.thread_key=w.key and a.channel in ('messenger','whatsapp')
+        and date_trunc('milliseconds',a.inbound_at)=w.at
       join public.inbox_ai_agent_config cfg on cfg.business=a.business and cfg.mode='live' and cfg.killed_at is null
         and (cfg.channels->a.channel::text)='true'::jsonb
       where a.business=any($1::text[]) and a.decision='held'
@@ -25,7 +31,15 @@ export async function nextHolds(db:Client, businesses: BusinessCode[]) {
         and (a.assist is null or jsonb_typeof(a.assist)='object')
         and (a.assist->'heldReview' is null or
           (a.assist#>>'{heldReview,status}'='waiting' and a.assist#>>'{heldReview,next}'<=$2))
-      order by coalesce(a.assist#>>'{heldReview,next}',to_char(a.decided_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),a.id
+    ), ranked as (
+      select *,row_number() over(partition by current_turn order by due_at,id) as position_in_group from due
+    ), batch as materialized (
+      -- Prefer current Lead Desk turns, keep at least 16 places for older
+      -- records when both groups are busy. A hint cannot grant permission.
+      select a.*,a.xmin::text as row_version,r.current_turn,r.due_at
+      from ranked r join public.inbox_ai_agent_actions a on a.id=r.id
+      order by case when r.current_turn and r.position_in_group<=48 then 0
+        when not r.current_turn and r.position_in_group<=16 then 1 else 2 end,r.due_at,r.id
       limit 64
     )
     select a.id::text,a.business,a.channel,a.thread_key,a.inbound_message_id,a.inbound_at,a.customer_text,
@@ -45,7 +59,7 @@ export async function nextHolds(db:Client, businesses: BusinessCode[]) {
         where a.channel='whatsapp' and phone_number_id=split_part(a.thread_key,':',2) and wa_id=split_part(a.thread_key,':',3)
         order by created_at desc,id desc limit 1)
     ) h on true
-    order by a.assist->'heldReview' is not null,a.inbound_at,a.id`,[businesses,new Date().toISOString()])).rows
+    order by a.current_turn desc,a.due_at,a.id`,[businesses,new Date().toISOString(),JSON.stringify(current)])).rows
 }
 
 export type Finding = {

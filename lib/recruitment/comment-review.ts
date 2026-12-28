@@ -21,6 +21,7 @@ type Options = {
 }
 type Outcome = { business: BusinessCode, status: 'sent' | 'uncertain' }
 type Comment = {
+  prior_id: string | null, prior_version: string | null,
   business: BusinessCode, page_id: string, comment_id: string, author_id: string, post_id: string,
   message: string, created_time: Date, ad_id: string | null, product: string | null, ad_ids: string[], proof: string
 }
@@ -45,61 +46,112 @@ function question(c: Comment) {
   if (!hint.jobAdComment) return null
   const s = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim()
     .replace(/^(?:hi|hello|hey|bonjour|bonsoir|bonzour|bonzur|salut) /, '')
-    .replace(/^(?:please|pls|plz|svp) /, '').replace(/ (?:please|pls|plz|thanks|thank you|merci|svp)$/, '')
+    .replace(/^(?:please|pls|plz|svp) /, '').replace(/ (?:please|pls|plz|thanks|thks|thank you|merci|svp)$/, '')
   if (!isDirectRiderApplication(text) && !isRecruitmentApplyPrompt(text) && !recruitmentGreetingLanguage(text) &&
       !/^(?:(?:can|could|may) i (?:get|have) |puis je avoir )?(?:more |plus de )?(?:details?|info(?:rmation)?s?|renseignements?)$/.test(s) &&
       !/^(?:i am |am |i m |im )?interested(?: (?:more )?(?:details?|info)| (?:and )?i have my (?:own )?(?:car|van|bike|motorcycle|scooter|motorbike))?$/.test(s) &&
+      !/^(?:inbox(?: me)? (?:i )?have (?:my )?own (?:car|van|motorbike|motorcycle|moto|scooter|vehicle|bike)|(?:there )?(?:please |kindly )?inbox (?:me )?(?:your|the) (?:work )?conditions)$/.test(s) &&
+      !/^(?:interesting i have my (?:own )?(?:car|motorcycle|motorbike|scooter|van|vehicle|bike)|bonjou ?r j ?ai ma (?:moto|noto))$/.test(s) &&
       !/^(?:i want to apply(?: for a job)?|how (?:can|do) i apply|(?:is )?(?:part|full) ?time(?: work)?(?: possible| available| only)?)$/.test(s) &&
       !/^(?:mo (?:anvi|le) vinn? (?:enn )?(?:livreur|rider|contractor)|je (?:veux|souhaite) travailler comme livreur)$/.test(s) &&
       !/^(?:(?:i am |i m )?interested (?:for|in)|i want to (?:be|apply as)|can i apply as) (?:a )?(?:delivery )?contractor$/.test(s)) return null
-  return privateQuestion[interviewLanguage(text, '')]
+  return privateQuestion[/^bonjou ?r j ?ai ma (?:moto|noto)$/.test(s) ? 'fr' : interviewLanguage(text, '')]
 }
 
-// Use the identical source, controls and staff checks for selection, the
-// atomic claim, and the optional public pointer. A cached ad label cannot
-// substitute for a registered post or the current post-to-ad mapping.
-const eligible = `
+// A Sales routing hold is evidence of no send only for the two exact
+// pre-send branches in runtime.ts. Preserve the earlier decision in full.
+// The separate private review may have stamped a public-only disposition.
+const untouchedHold = `
+  h.channel='comment' and h.business=s.business and h.inbound_at=c.created_time and h.customer_text=btrim(c.message)
+  and h.decision='held' and h.created_at>=h.inbound_at and h.decided_at between h.created_at and clock_timestamp()-interval '2 minutes'
+  and h.provider_message_id is null and h.audit_id is null and h."order" is null and h.delivery_id is null
+  and h.followup is null and h.flagged_at is null and h.flagged_by is null and h.flag_note is null
+  and to_jsonb(h) @> '{"retry_requested_at":null,"retry_requested_by":null}'::jsonb
+  and (h.assist->'heldReview' is null or (
+    h.assist->'heldReview' @> '{"status":"protected","reason":"public"}'::jsonb
+    and (h.assist->'heldReview')-array['at','status','reason']='{}'::jsonb))
+  and (
+    (h.reason='agent_has_it' and h.reply_text is null
+      and h.reason_detail='Recruitment enquiry. Review it separately from sales and check any customer request with Lead Desk.'
+      and (h.assist is null or h.assist-'heldReview'='{}'::jsonb))
+    or (h.reason='sales_offer_unverified' and length(btrim(h.reply_text))>0 and
+      (h.reason_detail in ('No exact active-ad product could be identified for this enquiry.',
+        'No exact active-ad product was established for this enquiry.')
+        or h.reason_detail like 'The customer named “%”, but it does not identify one catalogue product.')
+      and h.assist->>'intent' in ('other','price_enquiry')
+      and h.assist @> '{"afterSales":false,"readyToOrder":false,"specGap":false,"error":null,"notice":null,"code":null}'::jsonb
+      and h.assist-array['afterSales','readyToOrder','specGap','error','notice','code','intent','order','servedBy',
+        'missing','unmatched','heldReview']='{}'::jsonb
+      and h.assist#>>'{unmatched,locality}' is null
+      and (h.assist->'order'='null'::jsonb or (
+        h.assist->'order' @> '{"salesType":"sale","contact1":"","contact2":"","region":"","productId":null,
+          "productName":"","amount":0,"notes":"","qty":1}'::jsonb
+        and (h.assist->'order')-array['salesType','customerName','contact1','contact2','region','productId',
+          'productName','amount','qty','deliveryDate','notes']='{}'::jsonb)))
+  )`
+
+// Use one set of conditions for selection, reservation and the optional
+// public note. Every failed check has a code-only category for diagnostics.
+const inspected = `
   select s.business,c.comment_id,c.page_id,c.author_id,c.post_id,c.message,c.created_time,c.updated_at,
-    c.ad_id,coalesce(c.product,ad.product) as product,ad.ad_id as linked_ad,r.settings->'adIds' as ad_ids,r.mode_since,g.updated_at as config_at
+    coalesce(c.ad_id,ad.ad_id) as ad_id,coalesce(c.product,ad.product) as product,ad.ad_id as linked_ad,
+    r.settings->'adIds' as ad_ids,r.mode_since,g.updated_at as config_at,
+    h.id::text as prior_id,h.xmin::text as prior_version,
+    case
+      when not exists (select from public.profiles where id=$3 and approved is true and role='marketing_agent' and email=$4)
+        then 'identity'
+      when (g.mode='live' and g.killed_at is null and g.channels @> '{"comment":true}'::jsonb
+        and r.settings @> '{"mode":"automatic","intake":"open","collect":true,"faq":true}'::jsonb
+        and jsonb_typeof(r.settings->'adIds')='array') is not true then 'controls'
+      when (c.created_time>r.mode_since and c.created_time between clock_timestamp()-interval '23 hours 59 minutes'
+        and clock_timestamp()-interval '30 seconds') is not true then 'window'
+      when (c.author_id ~ '^[0-9]{5,30}$' and c.author_id<>c.page_id
+        and c.post_id ~ ('^'||c.page_id||'_[0-9]{5,40}$')
+        and c.comment_id ~ ('^'||split_part(c.post_id,'_',2)||'_[0-9]{5,40}$')
+        and coalesce(c.raw#>>'{value,verb}',c.raw->>'verb','add')='add') is not true then 'original'
+      when (c.product_id is null and ad.product_id is null and (c.ad_id is null or c.ad_id=ad.ad_id)
+        and (c.product is null or ad.product is null or c.product=ad.product)
+        and ((r.settings->'adIds') ? split_part(c.post_id,'_',2)
+          or (ad.ad_id ~ '^[0-9]+$' and (r.settings->'adIds') ? ad.ad_id))) is not true then 'link'
+      when exists (select from public.page_comments q where q.parent_id=c.comment_id)
+        or exists (select from public.page_comments q where q.page_id=c.page_id and q.author_id=c.author_id
+          and q.comment_id<>c.comment_id and q.created_time>clock_timestamp()-interval '24 hours') then 'other_comment'
+      when exists (select from recruitment.applicants where channel='messenger' and business=s.business and contact=c.author_id)
+        or exists (select from public.messenger_messages where page_id=c.page_id and psid=c.author_id
+          and created_at>clock_timestamp()-interval '24 hours' and mid is distinct from $5::text) then 'private_thread'
+      when exists (select from public.inbox_ai_agent_thread_controls where thread_key=any(k.keys) and paused)
+        or exists (select from public.inbox_thread_marks where thread_key=any(k.keys))
+        or exists (select from public.inbox_thread_stars where thread_key=any(k.keys))
+        or exists (select from public.inbox_ai_agent_presence where thread_key=any(k.keys)
+          and seen_at>=clock_timestamp()-greatest(2,g.hands_off_minutes)*interval '1 minute')
+        or exists (select from public.agent_activity_events where thread_key=any(k.keys)
+          and created_at>=least(c.created_time,clock_timestamp()-g.hands_off_minutes*interval '1 minute')) then 'staff'
+      when exists (select from public.inbox_reply_audits where thread_key=any(k.keys)
+          and (thread_key='comment:'||c.comment_id or created_at>=c.created_time))
+        or exists (select from public.inbox_ai_agent_actions a where a.thread_key=any(k.keys)
+          and (a.thread_key='comment:'||c.comment_id or a.created_at>=c.created_time)
+          and a.id is distinct from $6::bigint and a.id is distinct from h.id) then 'other_activity'
+      when h.id is not null and (${untouchedHold}) is not true then 'protected_action'
+    end as blocked
   from public.page_comments c
   join jsonb_to_recordset($1::jsonb) s(business text,page_id text) on s.page_id=c.page_id
   join public.inbox_ai_agent_config g on g.business=s.business
   join recruitment.control r on r.singleton
   left join public.page_post_ads ad on ad.post_id=c.post_id
+  left join public.inbox_ai_agent_actions h on $6::bigint is null
+    and h.thread_key='comment:'||c.comment_id and h.inbound_message_id=c.comment_id
   cross join lateral (select array['comment:'||c.comment_id,'messenger:'||c.page_id||':'||c.author_id] as keys) k
   where ($2::text is null or c.comment_id=$2)
-    and exists (select from public.profiles where id=$3 and approved is true and role='marketing_agent' and email=$4)
-    and g.mode='live' and g.killed_at is null and g.channels @> '{"comment":true}'::jsonb
-    and r.settings @> '{"mode":"automatic","intake":"open","collect":true,"faq":true}'::jsonb
-    and jsonb_typeof(r.settings->'adIds')='array' and c.created_time>r.mode_since
-    and c.created_time between clock_timestamp()-interval '23 hours 59 minutes' and clock_timestamp()-interval '30 seconds'
-    and c.platform='facebook' and c.parent_id is null and not c.is_hidden and not c.is_deleted and not c.from_page
-    and c.replied_at is null and c.product_id is null and ad.product_id is null
-    and (c.ad_id is null or c.ad_id=ad.ad_id)
-    and (c.product is null or ad.product is null or c.product=ad.product)
-    and c.author_id ~ '^[0-9]{5,30}$' and c.author_id<>c.page_id
-    and c.post_id ~ ('^'||c.page_id||'_[0-9]{5,40}$')
-    and c.comment_id ~ ('^'||split_part(c.post_id,'_',2)||'_[0-9]{5,40}$')
-    and coalesce(c.raw->>'verb','add')='add'
+    and c.created_time>=clock_timestamp()-interval '24 hours' and c.platform='facebook'
+    and c.parent_id is null and not c.is_hidden and not c.is_deleted and not c.from_page and c.replied_at is null
     and ((r.settings->'adIds') ? split_part(c.post_id,'_',2)
-      or (c.ad_id=ad.ad_id and c.ad_id ~ '^[0-9]+$' and (r.settings->'adIds') ? c.ad_id))
-    and not exists (select from public.page_comments q where q.parent_id=c.comment_id)
-    and not exists (select from public.page_comments q where q.page_id=c.page_id and q.author_id=c.author_id
-      and q.comment_id<>c.comment_id and q.created_time>clock_timestamp()-interval '24 hours')
-    and not exists (select from recruitment.applicants where channel='messenger' and business=s.business and contact=c.author_id)
-    and not exists (select from public.messenger_messages where page_id=c.page_id and psid=c.author_id
-      and created_at>clock_timestamp()-interval '24 hours' and mid is distinct from $5::text)
-    and not exists (select from public.inbox_ai_agent_thread_controls where thread_key=any(k.keys) and paused)
-    and not exists (select from public.inbox_thread_marks where thread_key=any(k.keys))
-    and not exists (select from public.inbox_thread_stars where thread_key=any(k.keys))
-    and not exists (select from public.inbox_ai_agent_presence where thread_key=any(k.keys)
-      and seen_at>=clock_timestamp()-greatest(2,g.hands_off_minutes)*interval '1 minute')
-    and not exists (select from public.agent_activity_events where thread_key=any(k.keys)
-      and created_at>=least(c.created_time,clock_timestamp()-g.hands_off_minutes*interval '1 minute'))
-    and not exists (select from public.inbox_reply_audits where thread_key=any(k.keys) and created_at>=c.created_time)
-    and not exists (select from public.inbox_ai_agent_actions a where a.thread_key=any(k.keys)
-      and a.created_at>=c.created_time and a.id is distinct from $6::bigint)
+      or (r.settings->'adIds') ? c.ad_id or (r.settings->'adIds') ? ad.ad_id)
 `
+
+// The claim changes the prior action. Compare the source independently
+// so the post-send check can bind the new reservation by its own id.
+const sourceProof = "(to_jsonb(e)-array['prior_id','prior_version'])::text"
+const eligible = `select * from (${inspected}) candidates where blocked is null`
 
 const caps = `
   select from public.inbox_ai_agent_config cfg where cfg.business=e.business
@@ -109,19 +161,20 @@ const caps = `
       where business=e.business and reply_text is not null and created_at>=date_trunc('day',clock_timestamp(),'Indian/Mauritius')))
     and $9::int>(select count(*) from recruitment.turns where claimed>clock_timestamp()-interval '1 hour')
       +(select count(*) from public.inbox_ai_agent_actions where channel='comment' and assist->>'jobComment'='true'
-        and created_at>clock_timestamp()-interval '1 hour')`
+        and greatest(created_at,decided_at)>clock_timestamp()-interval '1 hour')`
 
 type Native = {
   id?: string, message?: string, from?: { id?: string }, created_time?: string, is_hidden?: boolean,
   parent?: unknown, attachment?: unknown, can_reply_privately?: boolean, comment_count?: number
 }
-async function unchanged(page: FbPage, c: Comment, privateStep: boolean) {
+async function nativeBlock(page: FbPage, c: Comment, privateStep: boolean) {
   const fields = 'id,message,from,created_time,is_hidden,parent,attachment,can_reply_privately,comment_count'
   const data = await fbGet<Native>(GRAPH + '/' + c.comment_id + '?' + new URLSearchParams({ fields, access_token: page.access_token }),
     { cacheTtl: 0, staleWhenLimited: false, timeoutMs: 5000 })
-  return data.id === c.comment_id && data.from?.id === c.author_id && data.message === c.message &&
-    Date.parse(data.created_time ?? '') === c.created_time.getTime() && data.is_hidden === false &&
-    data.parent == null && data.attachment == null && data.comment_count === 0 && (!privateStep || data.can_reply_privately === true)
+  if (data.id !== c.comment_id || data.from?.id !== c.author_id) return 'native_identity'
+  if (data.message !== c.message || Date.parse(data.created_time ?? '') !== c.created_time.getTime()) return 'native_changed'
+  if (data.is_hidden !== false || data.parent != null || data.attachment != null || data.comment_count !== 0) return 'native_context'
+  return privateStep && data.can_reply_privately !== true ? 'private_unavailable' : null
 }
 
 // Never keep a transaction open across Graph. A reservation is immediately
@@ -132,15 +185,27 @@ async function claim(db: Client, args: unknown[], c: Comment, text: string, dead
     await db.query("set local lock_timeout='2s'")
     await db.query('select from recruitment.control where singleton for update')
     await db.query('select from public.inbox_ai_agent_config where business=$1 for update', [c.business])
-    const result = await db.query(`with eligible as (${eligible})
+    const reserve = c.prior_id === null ? `
       insert into public.inbox_ai_agent_actions(business,channel,thread_key,inbound_message_id,inbound_at,customer_text,
         decision,reason,reason_detail,reply_text,assist,decided_at)
       select e.business,'comment','comment:'||e.comment_id,e.comment_id,e.created_time,e.message,
         'held','send_unavailable','Job comment reserved. Check delivery before any follow-up.',$8,'{"jobComment":true}',clock_timestamp()
-      from eligible e where to_jsonb(e)::text=$7 and exists (${caps})
-        and clock_timestamp()<to_timestamp($10::double precision/1000)
-      on conflict (thread_key,inbound_message_id) do nothing returning id`,
-      [...args,null,null,c.proof,text,HOURLY_REPLY_LIMIT,deadline])
+      from ready e where e.prior_id is null
+      on conflict (thread_key,inbound_message_id) do nothing returning id` : `
+      update public.inbox_ai_agent_actions a set
+        reason='send_unavailable',reason_detail='Job comment reserved. Check delivery before any follow-up.',
+        reply_text=$8,decided_at=clock_timestamp(),
+        assist=jsonb_build_object('jobComment',true,'originalHold',jsonb_build_object(
+          'decision',a.decision,'reason',a.reason,'detail',a.reason_detail,'decidedAt',a.decided_at,
+          'replyText',a.reply_text,'assist',a.assist))
+      from ready e where e.prior_id=$11 and e.prior_version=$12
+        and a.id=e.prior_id::bigint and a.xmin::text=e.prior_version
+      returning a.id`
+    const result = await db.query(`with eligible as (${eligible}), ready as (
+        select * from eligible e where ${sourceProof}=$7 and exists (${caps})
+          and clock_timestamp()<to_timestamp($10::double precision/1000)
+      ) ${reserve}`, [...args,null,null,c.proof,text,HOURLY_REPLY_LIMIT,deadline,
+        ...(c.prior_id === null ? [] : [c.prior_id,c.prior_version])])
     await db.query('commit')
     return result.rows[0]?.id as string | undefined
   } catch (e) {
@@ -162,10 +227,10 @@ async function deliver(db: Client, args: unknown[], c: Comment, page: FbPage, te
   // when private delivery is blocked. Never use that fallback for hiring.
   let note: string | null = null
   try {
-    if (Date.now() < deadline && await unchanged(page,c,false)) {
+    if (Date.now() < deadline && !await nativeBlock(page,c,false)) {
       const check = await db.query(`with eligible as (${eligible}) select from eligible e
         join public.inbox_ai_agent_actions a on a.thread_key='comment:'||e.comment_id
-        where to_jsonb(e)::text=$7 and a.id=$6 and a.provider_message_id=$5 and a.flagged_at is null
+        where ${sourceProof}=$7 and a.id=$6 and a.provider_message_id=$5 and a.flagged_at is null
           and a.decision='held' and a.reason='send_unavailable'`, [...args,sent.messageId,id,c.proof])
       if (check.rows.length === 1 && Date.now() < deadline) {
         const reply = await fbWrite<{ id?: string }>(GRAPH + '/' + c.comment_id + '/comments', {
@@ -185,7 +250,7 @@ async function deliver(db: Client, args: unknown[], c: Comment, page: FbPage, te
       select $3,'inbox_reply',channel,thread_key from original
     ), answered as (
       update public.page_comments c set replied_at=clock_timestamp(),updated_at=clock_timestamp() from original a
-      where c.comment_id=a.inbound_message_id and c.message=a.customer_text and c.created_time=a.inbound_at
+      where c.comment_id=a.inbound_message_id and btrim(c.message)=btrim(a.customer_text) and c.created_time=a.inbound_at
         and c.replied_at is null and not exists (select from public.page_comments q where q.parent_id=c.comment_id and not q.from_page)
     )
     update public.inbox_ai_agent_actions a set audit_id=audit.id,decided_at=clock_timestamp(),
@@ -210,31 +275,46 @@ export async function reviewJobComments(options: Options): Promise<Outcome[]> {
     const scope = JSON.stringify(scopes)
     // Rotate by the native-read budget each minute, including when all
     // four current candidates fail live verification.
-    const queue = await db.query<Comment>(`with eligible as (${eligible}), numbered as (
-      select e.*,to_jsonb(e)::text as proof,row_number() over(order by created_time desc,comment_id) as pos,
-        count(*) over() as total from eligible e
-    ) select * from numbered
-      order by (pos+4*floor(extract(epoch from statement_timestamp())/60)::bigint)%total limit 24`,
+    const queue = await db.query<Comment & { blocks: Record<string, number> | null }>(`
+      with inspected as materialized (${inspected}), numbered as (
+        select e.*,${sourceProof} as proof,row_number() over(order by created_time desc,comment_id) as pos,
+          count(*) over() as total from inspected e where blocked is null
+      ), reasons as (select blocked,count(*)::int as n from inspected where blocked is not null group by blocked)
+      select batch.*,stats.blocks from (select jsonb_object_agg(blocked,n) as blocks from reasons) stats
+      left join (select * from numbered
+        order by (pos+4*floor(extract(epoch from statement_timestamp())/60)::bigint)%total limit 24) batch on true`,
       [scope,null,identity,AI_AGENT_EMAIL,null,null])
+    const blocked = queue.rows[0]?.blocks ?? {}
+    const count = (reason: string) => { blocked[reason] = (blocked[reason] ?? 0) + 1 }
     let checked = 0
     for (const c of queue.rows) {
-      if (outcomes.length >= Math.min(2,limit) || checked >= 4 || Date.now() >= deadline) break
+      if (!c.comment_id || outcomes.length >= Math.min(2,limit) || checked >= 4 || Date.now() >= deadline) break
       const left = remaining.get(c.business) ?? 0
       const text = question(c)
-      if (!text || left <= 0) continue
+      if (!text || left <= 0) { count(text ? 'capacity' : 'wording'); continue }
       checked++
       const args = [scope,c.comment_id,identity,AI_AGENT_EMAIL]
+      let page: FbPage | null
       try {
-        const page = await getInboxPage(c.page_id)
-        if (!page || page.id !== c.page_id || !page.access_token || !(await unchanged(page,c,true))) continue
+        page = await getInboxPage(c.page_id)
+        if (!page || page.id !== c.page_id || !page.access_token) { count('page'); continue }
+        const reason = await nativeBlock(page,c,true)
+        if (reason) { count(reason); continue }
+      } catch {
+        count('graph_read')
+        if (await metaPausedUntil()) break
+        continue
+      }
+      try {
         const id = await claim(db,args,c,text,deadline)
-        if (!id) continue
+        if (!id) { count('changed_or_capped'); continue }
         remaining.set(c.business,left-1)
         const status = await deliver(db,args,c,page,text,id,deadline).catch(() => 'uncertain' as const)
         outcomes.push({ business:c.business,status })
-        if (status === 'uncertain') break
-      } catch { break }
+        if (status === 'uncertain') { count('uncertain'); break }
+      } catch { count('reservation_error'); break }
     }
+    if (Object.keys(blocked).length) console.info('[ai-agent] Job comment review', { checked, attempts:outcomes.length, blocked })
     return outcomes
   } finally { await db.end().catch(() => {}) }
 }
