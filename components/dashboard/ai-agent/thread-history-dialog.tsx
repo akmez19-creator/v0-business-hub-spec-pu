@@ -1,20 +1,21 @@
 'use client'
 
+import { useState } from 'react'
 import useSWR from 'swr'
-import { Bot, Flag, Megaphone, PackageCheck, PackagePlus, PencilLine, Phone, UserRound } from 'lucide-react'
+import { Bot, Flag, History, Megaphone, PackageCheck, PackagePlus, PencilLine, Phone, UserRound } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import type { HistoryEvent, ThreadHistory } from '@/lib/inbox-ai-agent/thread-history'
+import type { HistoryEvent, ThreadHistoryPage } from '@/lib/inbox-ai-agent/thread-history'
 import { cn } from '@/lib/utils'
 import { DECISION_LABELS, DECISION_TONE, rupees } from './vocabulary'
 
-const fetcher = async (url: string): Promise<ThreadHistory> => {
+const fetcher = async (url: string): Promise<ThreadHistoryPage> => {
   const res = await fetch(url, { cache: 'no-store' })
-  const body = (await res.json()) as ThreadHistory & { error?: string }
+  const body = (await res.json()) as ThreadHistoryPage & { error?: string }
   if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
   return body
 }
 
-const DAY = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Indian/Mauritius' })
+const DAY = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Indian/Mauritius' })
 const TIME = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Indian/Mauritius' })
 const dayOf = (iso: string) => DAY.format(new Date(iso))
 const timeOf = (iso: string) => TIME.format(new Date(iso))
@@ -79,7 +80,7 @@ function Event({ event }: { event: HistoryEvent }) {
           {time}
           <p className="flex-1 text-xs text-muted-foreground">
             <UserRound className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
-            <span className="font-medium text-foreground/80">{event.who}</span> sent the message above
+            <span className="font-medium text-foreground/80">{event.who}</span> sent a reply
             {event.origin === 'order_link' ? ' (an order link)' : event.origin === 'ai' && !event.editedDraft ? ' (the AI draft as it was)' : event.editedDraft ? ' (edited the AI draft)' : event.origin ? ` (${event.origin})` : ''}
             {event.orderAction && event.orderAction !== 'none' ? ` · order ${event.orderAction}` : ''}
           </p>
@@ -122,8 +123,28 @@ function Event({ event }: { event: HistoryEvent }) {
   }
 }
 
-export function ThreadHistoryDialog({ threadKey, customerName, open, onOpenChange }: { threadKey: string; customerName: string | null; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const { data, error, isLoading } = useSWR(open ? `/api/inbox/ai-agent?history=${encodeURIComponent(threadKey)}` : null, fetcher, { revalidateOnFocus: false })
+export function CaseHistoryButton({ action }: { action: string }) {
+  const [open, setOpen] = useState(false)
+  return <>
+    <button type="button" aria-haspopup="dialog" className="inline-flex min-h-11 items-center gap-2 rounded-xl border bg-card px-4 text-sm font-medium hover:border-teal-600" onClick={() => setOpen(true)}>
+      <History size={16} aria-hidden="true"/> Conversation history
+    </button>
+    {open && <ThreadHistoryDialog actionId={action} customerName={'Case #' + action} open onOpenChange={setOpen}/>}
+  </>
+}
+
+type Props = { customerName: string | null; open: boolean; onOpenChange: (open: boolean) => void } &
+  ({ threadKey: string; actionId?: never } | { actionId: string; threadKey?: never })
+
+export function ThreadHistoryDialog({ threadKey, actionId, customerName, open, onOpenChange }: Props) {
+  const [cursor, setCursor] = useState<{ page: number; until: number } | null>(null)
+  const params = new URLSearchParams(actionId === undefined ? { history: threadKey } : { historyAction: actionId })
+  params.set('historyPage', String(cursor?.page ?? 0))
+  if (cursor) params.set('historyUntil', String(cursor.until))
+  const { data, error, isLoading } = useSWR(open ? `/api/inbox/ai-agent?${params}` : null, fetcher, { revalidateOnFocus: false })
+  const navigate = (page: number) => {
+    if (data) setCursor({ page, until: data.until })
+  }
   const days: { day: string; events: HistoryEvent[] }[] = []
   for (const event of data?.events ?? []) {
     const day = dayOf(event.at)
@@ -131,34 +152,47 @@ export function ThreadHistoryDialog({ threadKey, customerName, open, onOpenChang
     if (last && last.day === day) last.events.push(event)
     else days.push({ day, events: [event] })
   }
-  const counts = data ? {
-    ads: data.events.filter((e) => e.kind === 'ad').length,
-    messages: data.events.filter((e) => e.kind === 'message').length,
-    ai: data.events.filter((e) => e.kind === 'ai').length,
-    human: data.events.filter((e) => e.kind === 'human').length,
-    orders: data.events.filter((e) => e.kind === 'order').length,
-  } : null
+  const counts = data?.counts
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[90dvh] w-[min(100vw-1rem,56rem)] max-w-none flex-col gap-0 p-0">
         <DialogHeader className="border-b border-border px-5 py-4">
-          <DialogTitle>{customerName ?? 'Customer'} - full history</DialogTitle>
+          <DialogTitle>{customerName ?? 'Customer'} · Conversation history</DialogTitle>
           <DialogDescription>
             {counts
               ? `${counts.ads} ad click${counts.ads === 1 ? '' : 's'} · ${counts.messages} messages · ${counts.ai} AI decisions · ${counts.human} replies by the team · ${counts.orders} order${counts.orders === 1 ? '' : 's'}${data?.phones.length ? ` · ${data.phones.join(', ')}` : ''}`
-              : 'Every message, AI decision, team reply, order and call for this customer, oldest first.'}
+              : 'Opening the latest page of messages, AI decisions, team replies, orders and calls.'}
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          {isLoading ? <p className="text-sm text-muted-foreground">Reading the history…</p> : null}
-          {error ? <p className="text-sm text-red-600 dark:text-red-400">Could not load the history: {error.message}</p> : null}
+        {data && data.pages > 1 && (
+          <nav aria-label="Timeline pages" className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-sm">
+            <button type="button" className="min-h-11 rounded-lg border px-3 disabled:opacity-40" disabled={data.page === data.pages - 1}
+              onClick={() => navigate(data.page + 1)}>Older</button>
+            <select aria-label="Choose timeline events" className="min-h-11 min-w-0 max-w-full rounded-lg border bg-background px-2 text-xs tabular-nums"
+              value={data.page} onChange={e => navigate(Number(e.target.value))}>
+              {Array.from({ length: data.pages }, (_, i) => {
+                const end = data.total - i * data.pageSize
+                return <option key={i} value={i}>{Math.max(1, end - data.pageSize + 1)}–{end} of {data.total}</option>
+              })}
+            </select>
+            <button type="button" className="min-h-11 rounded-lg border px-3 disabled:opacity-40" disabled={!data.page}
+              onClick={() => navigate(data.page - 1)}>Newer</button>
+          </nav>
+        )}
+        <div key={data?.page ?? 'loading'} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] sm:px-5">
+          {isLoading ? <p className="text-sm text-muted-foreground">Loading conversation events…</p> : null}
+          {error ? <p role="alert" className="text-sm text-red-600 dark:text-red-400">Could not load the history. {error.message}</p> : null}
+          {error && cursor ? <button type="button" onClick={() => setCursor(null)} className="min-h-11 text-sm underline">Back to latest events</button> : null}
           {data?.gaps.length ? (
             <ul className="mb-4 space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
               {data.gaps.map((gap) => <li key={gap}>{gap}</li>)}
             </ul>
           ) : null}
           {data && !data.events.length ? <p className="text-sm text-muted-foreground">Nothing recorded for this thread.</p> : null}
+          {data && data.pages > 1 && <p className="mb-3 text-xs text-muted-foreground" role="status">
+            {data.page === 0 ? 'Latest events' : 'Earlier events'} · Oldest first on each page
+          </p>}
           <div className="space-y-6">
             {days.map(({ day, events }) => (
               <section key={day} aria-label={day}>

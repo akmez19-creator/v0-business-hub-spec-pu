@@ -419,12 +419,25 @@ export async function listContactsForScopes(scopes: { phoneNumberId: string; waI
   return rows.map(row => toContactWithAds(row, products))
 }
 
+type MessageWindow = {messages:WaMessage[];readVersion:string;hasMore:boolean;nextCursor:string|null}
+
+export async function listMessages(waId:string,phoneNumberId:string,limit=100,before?:string):Promise<MessageWindow> {
+  return readMessageWindow(waId,phoneNumberId,{limit,before})
+}
+
+/** Server-side Sales history only. Never allow an inbox request to select this larger window. */
+export async function listSalesMessages(waId:string,phoneNumberId:string):Promise<MessageWindow> {
+  return readMessageWindow(waId,phoneNumberId,'sales')
+}
+
 /** The revision and transcript share a read-only snapshot; read acknowledgement cannot erase a later arrival. */
-export async function listMessages(waId:string,phoneNumberId:string,limit=100,before?:string):Promise<{messages:WaMessage[];readVersion:string;hasMore:boolean;nextCursor:string|null}> {
+async function readMessageWindow(waId:string,phoneNumberId:string,window:'sales'|{limit:number;before?:string}):Promise<MessageWindow> {
   validateWhatsAppScope(waId,phoneNumberId)
   await requireWhatsAppNumber(phoneNumberId)
-  const cursor=decodeWhatsAppCursor(before)
-  const pageSize=Math.min(100,Math.max(1,limit))
+  const cursor=window==='sales'?null:decodeWhatsAppCursor(window.before)
+  const pageSize=window==='sales'?1_000:Math.min(100,Math.max(1,window.limit))
+  // Sales needs positive evidence of omitted history. Preserve the inbox's existing full-page cursor.
+  const querySize=window==='sales'?pageSize+1:pageSize
   const db=await connectInboxDatabase()
   try {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -441,9 +454,10 @@ export async function listMessages(waId:string,phoneNumberId:string,limit=100,be
       to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
       FROM whatsapp_messages WHERE wa_id=$1 AND phone_number_id=$2
         AND ($3::timestamptz IS NULL OR (created_at,id)<($3::timestamptz,$4::text))
-      ORDER BY created_at DESC,id DESC LIMIT $5`,[waId,phoneNumberId,cursor?.[0]??null,cursor?.[1]??null,pageSize])).rows
+      ORDER BY created_at DESC,id DESC LIMIT $5`,[waId,phoneNumberId,cursor?.[0]??null,cursor?.[1]??null,querySize])).rows
     await db.query('COMMIT')
-    const hasMore=rows.length===pageSize
+    const hasMore=rows.length===querySize
+    if(window==='sales' && hasMore) rows.pop()
     const oldest=rows.at(-1)
     const nextCursor=hasMore&&oldest?encodeWhatsAppCursor({createdAt:oldest.cursor_time,id:oldest.id}):null
     // Replies an agent typed on their own phone arrive from Meta as receipts with no text.
