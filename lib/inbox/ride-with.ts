@@ -77,3 +77,18 @@ export function isAmendable(order: RideCandidate, today: string): boolean {
 export function amendableOrders<T extends RideCandidate>(orders: readonly T[] | undefined, today: string): T[] {
   return (orders ?? []).filter((o) => isAmendable(o, today))
 }
+
+/** A family can share a phone. Two conflicting full names are a reason to
+ * stop automatic linking. A match is never proof to book, amend or dispatch.
+ * Preserve the ordinary checks for partial names and missing profiles. */
+export function differentRecipients(first: unknown, second: unknown): boolean {
+  const parts = (value: unknown) => {
+    if (typeof value !== 'string') return []
+    const words = value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+      .replace(/^(?:mrs?|miss|ms|mme|mlle|monsieur|madame)\.?\s+/,'').trim()
+    if (!words || /^(?:facebook user|whatsapp user|unknown customer|no name)$/.test(words) || /\d/.test(words)) return []
+    return words.split(/[^\p{L}]+/u).filter(word=>word.length>1)
+  }
+  const a = parts(first), b = parts(second)
+  return a.length >= 2 && b.length >= 2 && a.some(word=>!b.includes(word)) && b.some(word=>!a.includes(word))
+}

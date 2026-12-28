@@ -33,9 +33,10 @@ import { composeReturnLine, settle } from '@/lib/orders/follow-up'
 import { Checkbox } from '@/components/ui/checkbox'
 import { amendmentLabel, customerWordsSince, describeAmendments, detectAmendments, type AmendableField, type Amendment } from '@/lib/inbox/order-amendment'
 import { wantsDifferentItem } from '@/lib/inbox/after-sales'
-import { amendableOrders } from '@/lib/inbox/ride-with'
+import { amendableOrders, differentRecipients } from '@/lib/inbox/ride-with'
 import { crossCheckLocality } from '@/lib/inbox/locality-crosscheck'
 import type { AddressReview } from '@/lib/inbox/address-review'
+import { quantityReview } from './quantity-review'
 import { CustomerOrderHistory } from './customer-order-history'
 import { OrderProductSelect } from './order-product-select'
 import { localMobile, prefillFromLastDelivery, prefillFromOpenOrder, primaryOpenOrder, useCustomerRecord } from './use-customer-record'
@@ -89,6 +90,7 @@ export type QuickOrderController = {
   submit: () => Promise<{ ok: boolean; error?: string; dateMoved?: { from: string; to: string } }>
   /** Changes to an EXISTING open order that this reply promises and the agent kept ticked. */
   pendingAmendments: Amendment[]
+  quantityBlock: string | null
   /** Writes those changes to the open order; called just before the reply goes out. */
   applyAmendments: () => Promise<{ ok: boolean; error?: string }>
 }
@@ -111,6 +113,7 @@ export function QuickOrderPanel({
   readOnly = false,
   readOnlyReason = null,
   onAmendmentsChange,
+  onQuantityBlock,
   salesTypeConfirmed = true,
   aiRegion = null,
 }: {
@@ -128,6 +131,7 @@ export function QuickOrderPanel({
   readOnlyReason?: string | null
   /** Which existing-order fields this send will change, for the composer's button. */
   onAmendmentsChange?: (labels: string) => void
+  onQuantityBlock?: (reason: string | null) => void
   /**
    * The reply about to be sent. An order that already exists is only changed
    * for the fields this text actually promises - see lib/inbox/order-amendment.
@@ -256,14 +260,19 @@ export function QuickOrderPanel({
   const openOrders = record?.openOrders ?? []
   const orderBusiness = operation.business || pageCode || null
   const today = todayInMauritius()
-  const addOnTarget = created || isFollowUp ? null : primaryOpenOrder(openOrders, today, orderBusiness)
+  // Check the named customer before the open order can seed another person's
+  // details. Keep all original rows visible for duplicate checks.
+  const recipient = draft.customerName?.trim() || thread.name
+  const candidate = created || isFollowUp ? null : primaryOpenOrder(openOrders, today, orderBusiness)
+  const differentCustomer = differentRecipients(recipient, candidate?.customerName)
+  const addOnTarget = differentCustomer ? null : candidate
   const hasCurrentDrop = Boolean(addOnTarget)
   // Found by name alone (no number on the thread): their number comes along
   // with the address, so a returning Messenger customer is not asked for it.
   const phoneOnFile = record?.matchedByName ? record.phone ?? null : null
   const prefill = useMemo(
-    () => (lastDelivery && regions.length ? prefillFromLastDelivery(lastDelivery, regions, phoneOnFile, hasCurrentDrop) : null),
-    [lastDelivery, regions, phoneOnFile, hasCurrentDrop],
+    () => (lastDelivery && regions.length && (isFollowUp || !differentRecipients(recipient, lastDelivery.customerName)) ? prefillFromLastDelivery(lastDelivery, regions, phoneOnFile, hasCurrentDrop) : null),
+    [lastDelivery, regions, phoneOnFile, hasCurrentDrop, isFollowUp, recipient],
   )
   const appliedFor = useRef<string | null>(null)
   useEffect(() => {
@@ -337,7 +346,7 @@ export function QuickOrderPanel({
   // product, else the only live root order on the number. Rows missed in the
   // last week count here (rescheduling one is exactly the point), unlike the
   // add-on target which must still be ahead.
-  const amendTarget = created || isFollowUp
+  const proposedAmendment = created || isFollowUp
     ? null
     : (product ? liveOrders.find(o => (o.products ?? '').trim().toLowerCase() === product.name.trim().toLowerCase()) : undefined)
       ?? (() => {
@@ -357,6 +366,7 @@ export function QuickOrderPanel({
         return roots[0]
       })()
       ?? null
+  const amendTarget = differentRecipients(recipient, proposedAmendment?.customerName) ? null : proposedAmendment
   // While adding a SECOND item, the quantity and product describe that new
   // item, not the open row - only the shared day and address may move.
   const amendments = useMemo(() => amendTarget ? detectAmendments({
@@ -374,6 +384,20 @@ export function QuickOrderPanel({
     customerText: customerMessages ? customerWordsSince(customerMessages, amendTarget.createdAt) : null,
   }) : [], [amendTarget, addingTo, draft.deliveryDate, draft.qty, draft.region, draft.notes, product, messageText, regions, customerMessages])
 
+  // A name mismatch also prevents a confident quantity promise. The
+  // proposed change is for review only and must never enter picked[].
+  const conflictingQuantity = proposedAmendment && !amendTarget && !addingTo
+    ? detectAmendments({
+        open: proposedAmendment,
+        next: { ...draft, productName: product?.name ?? null }, text: messageText,
+      }).find(a => a.field === 'qty' && a.confirmed)
+    : undefined
+  const quantityChange = amendments.find(a => a.field === 'qty') ?? conflictingQuantity
+  const phone = lookup ?? phoneOnFile
+  const quantityKey = quantityChange && amendTarget && phone
+    ? `/api/clients/rating?phone=${encodeURIComponent(phone)}&quantityOrder=${encodeURIComponent(amendTarget.id)}` : null
+  const check = useSWR<{ state: string }>(quantityKey, fetcher, { shouldRetryOnError: false, revalidateOnMount: true })
+
   // Fields the message (or, for a note, the customer's own words) states are
   // ticked for the agent; the rest are theirs to decide. Keyed by what is on
   // offer so a new draft re-proposes cleanly.
@@ -381,9 +405,11 @@ export function QuickOrderPanel({
   const amendKey = `${thread.key}|${amendTarget?.id ?? ''}|${amendments.map(a => `${a.field}:${a.to}:${a.confirmed}`).join(',')}`
   const amendKeyRef = useRef(amendKey)
   if (amendKeyRef.current !== amendKey) { amendKeyRef.current = amendKey; if (Object.keys(amendChoice).length) setAmendChoice({}) }
+  const quantity = quantityReview(quantityChange, conflictingQuantity ? 'different_customer' : check.error ? undefined : check.data?.state, check.isValidating, amendChoice.qty)
+  useEffect(() => { onQuantityBlock?.(quantity.block) }, [quantity.block, onQuantityBlock])
   // Text generated by the assistant must not re-select a locality that was
   // deliberately withheld. A person can still pick the corrected area.
-  const isPicked = (a: Amendment) => amendChoice[a.field] ??
+  const isPicked = (a: Amendment) => a.field === 'qty' && quantity.warning ? false : amendChoice[a.field] ??
     (a.field === 'region' && addressReview?.status === 'unresolved' && !draft.region ? false : a.confirmed)
   const picked = amendments.filter(isPicked)
 
@@ -571,7 +597,7 @@ export function QuickOrderPanel({
   }
 
   if (controller) {
-    controller.current = { readyToCreate: !created && missing.length === 0 && Boolean(product), created: Boolean(created), missing, submit, pendingAmendments: picked, applyAmendments }
+    controller.current = { readyToCreate: !created && missing.length === 0 && Boolean(product), created: Boolean(created), missing, submit, pendingAmendments: picked, quantityBlock: quantity.block, applyAmendments }
   }
 
   return (
@@ -597,6 +623,7 @@ export function QuickOrderPanel({
           waId={thread.channel === 'whatsapp' ? thread.recipientId : null}
           draft={draft}
           localityNotInList={prefill?.localityNotInList ?? false}
+          differentCustomer={differentCustomer}
           addingToId={addingTo?.id ?? null}
           sameAsOpen={sameAsOpen}
           onInsertReceipt={onInsertReceipt}
@@ -609,15 +636,17 @@ export function QuickOrderPanel({
         {amendments.length ? (
           <div className="flex flex-col gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5">
             <p className="text-xs font-medium">
-              Sending this updates the open order
+              {quantity.warning ? 'Review changes to the open order' : 'Sending this updates the open order'}
               {amendTarget?.deliveryDate ? ` of ${deliveryDayLabel(amendTarget.deliveryDate)}` : ''}
             </p>
+            {quantity.warning && <p role="status" className="text-xs">{quantity.warning}</p>}
             <ul className="flex flex-col gap-1.5">
               {amendments.map((a) => (
                 <li key={a.field} className="flex items-start gap-2">
                   <Checkbox
                     id={`qo-amend-${a.field}`}
                     className="mt-0.5"
+                    disabled={a.field === 'qty' && Boolean(quantity.warning)}
                     checked={isPicked(a)}
                     onCheckedChange={(value) => setAmendChoice((state) => ({ ...state, [a.field]: value === true }))}
                   />
@@ -634,7 +663,7 @@ export function QuickOrderPanel({
                 </li>
               ))}
             </ul>
-            {picked.length ? null : (
+            {picked.length || quantity.block ? null : (
               <p className="text-xs text-muted-foreground text-pretty">
                 Nothing is ticked, so the order stays as it is and only the message goes out.
               </p>

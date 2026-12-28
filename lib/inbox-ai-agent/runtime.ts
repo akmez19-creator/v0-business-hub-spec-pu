@@ -14,7 +14,7 @@ import { isOrderConfirmationMessage } from '@/lib/inbox/assist-prompt'
 import { whatsappIdentity } from '@/lib/inbox/whatsapp-identity'
 import { lastCustomerNumber, localDigits } from '@/lib/inbox/number-in-text'
 import { linkedOpenOrders } from './store'
-import { amendableOrders } from '@/lib/inbox/ride-with'
+import { amendableOrders, differentRecipients } from '@/lib/inbox/ride-with'
 import { localContactDigits } from '@/lib/orders/quick-order'
 import { todayInMauritius } from '@/lib/business-date'
 import { createAdminClient } from '@/lib/supabase/server'
@@ -447,7 +447,8 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
       openOrders = live.length
       const target = primaryOpenOrder(open, today, c.business.code)
       const productName = assist.order.productName.trim().toLowerCase()
-      addOn = target
+      addOn = target && !differentRecipients(assist.order.customerName, target.customerName)
+        && !differentRecipients(thread.name, target.customerName)
         ? { id: target.id, deliveryDate: target.deliveryDate, locality: target.locality, sameProduct: Boolean(productName) && live.some((o) => (o.products ?? '').trim().toLowerCase() === productName) }
         : null
     }
@@ -504,6 +505,16 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
   const amendPlan = !verdict.order && assist.order
     ? await openOrderPlan(http, assist.order, verdict.reply, c.business.code, today, regions, transcript.messages)
     : null
+
+  if (amendPlan?.target && amendPlan.apply.length &&
+      (differentRecipients(assist.order?.customerName, amendPlan.target.customerName) ||
+        differentRecipients(thread.name, amendPlan.target.customerName))) {
+    await settleAction(actionId, { decision: 'held', reason: 'open_order_change',
+      reasonDetail: 'The open order has a different customer name. Check the recipient before changing it.',
+      replyText: null, assist: snapshot })
+    tally.held++
+    return
+  }
 
   // A natural-language quantity promise can outlive a missing order lookup
   // or refer to individual pieces of a bundle. It must never authorise a

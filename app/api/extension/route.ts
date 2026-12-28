@@ -6,7 +6,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import { NextRequest, NextResponse } from 'next/server'
 import { v4 as uuidv4 } from 'uuid'
-import { canRideWith } from '@/lib/inbox/ride-with'
+import { canRideWith, differentRecipients } from '@/lib/inbox/ride-with'
 import { todayInMauritius } from '@/lib/business-date'
 import { extractLandlines, extractPhones, firstDeliveryDate, localContactDigits } from '@/lib/orders/quick-order'
 import { reviewMatches } from '@/lib/inbox/address-review'
@@ -367,13 +367,19 @@ export async function POST(request: NextRequest) {
     if (typeof parentDeliveryId === 'string' && /^[0-9a-f-]{36}$/i.test(parentDeliveryId)) {
       const { data: parent } = await supabase
         .from('deliveries')
-        .select('id, contact_1, status, parent_delivery_id, delivery_date, medium, locality')
+        .select('id, contact_1, status, parent_delivery_id, delivery_date, medium, locality, customer_name')
         .eq('id', parentDeliveryId)
         .maybeSingle()
       const samePhone = parent && String(parent.contact_1 || '').replace(/\D/g, '').replace(/^230(?=\d{8}$)/, '') === String(contact1 || '').replace(/\D/g, '').replace(/^230(?=\d{8}$)/, '')
       if (!parent || !samePhone || !['pending', 'assigned'].includes(parent.status)) {
         return NextResponse.json(
           { success: false, error: 'The order this item should be added to is no longer open for this number. Refresh and create it as a new order instead.' },
+          { status: 409, headers: corsHeaders },
+        )
+      }
+      if (differentRecipients(customerName, parent.customer_name)) {
+        return NextResponse.json(
+          { success: false, error: 'The open order is under a different name. Verify the recipient before linking another item.' },
           { status: 409, headers: corsHeaders },
         )
       }

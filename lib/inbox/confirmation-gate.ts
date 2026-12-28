@@ -413,7 +413,7 @@ export function holdInstruction(hold: ConfirmationHold): string {
     case 'question':
       return 'A QUESTION, NOT AN ORDER. Answer it directly (fee, availability, warranty, how it works) in one or two lines, in the language the customer wrote in. Do NOT send the ORDER CONFIRMATION TEMPLATE and do not add or change any order field. You may end with ONE short line that moves them towards ordering, if natural.'
     case 'delivery_status':
-      return 'ABOUT A DELIVERY THEY ARE ALREADY WAITING FOR. Reassure them, in the language the customer wrote in: the rider calls before coming, the team will check and revert. Do NOT send the ORDER CONFIRMATION TEMPLATE and do not create or change an order.'
+      return 'ABOUT A DELIVERY THEY ARE ALREADY WAITING FOR. Reassure them, in the language the customer wrote in: the rider will call before delivery. Never confirm an hour or time window. Timing depends on the route. Do NOT send the ORDER CONFIRMATION TEMPLATE and do not create or change an order.'
     case 'cancel':
       return 'A CANCELLATION. Acknowledge it politely in one line, in the language the customer wrote in; ask nothing else and confirm nothing.'
     case 'change':
@@ -536,4 +536,17 @@ export function orderInvitation(productName: string, amount: number, setSize: nu
   return fr
     ? `${productName}${set} est à ${price}${offer}, livraison gratuite à domicile. Souhaitez-vous commander ?`
     : `${productName}${set} is ${price}${offer}, including free home delivery. Would you like to order one?`
+}
+
+
+/** Only an isolated timing question qualifies. Do not discard an address,
+ * rider issue, reschedule, missed call or cancellation in the same turn. */
+export function deliveryTimeAnswer(text: string, french: boolean) {
+  const question = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim()
+    .replace(/\s+/g, ' ').replace(/^(?:hello|hi|bonjour|bonzur)[,!. ]+/, '')
+    .replace(/[?.!]+$/, '').trim().replace(/[, ]+(?:please|pls|svp)$/, '')
+  if (!/^(?:what time(?: (?:is (?:the |my )?delivery|will (?:you|the rider|the driver) (?:come|arrive|deliver)|is (?:the rider|the driver) coming|for delivery|delivery))?|(?:a )?quelle heure(?: (?:la livraison|vous passez|sera la livraison))?|ki ler(?: livraison)?)$/.test(question)) return null
+  return french
+    ? 'Nous ne pouvons pas confirmer une heure précise. Le livreur vous appellera avant la livraison.'
+    : 'We can’t confirm an exact time. The rider will call you before delivery.'
 }

@@ -19,6 +19,7 @@ import type { AssistOrder } from './client'
 /** One open order as /api/clients/rating returns it (use-customer-record.ts OpenOrder). */
 export type OpenOrderRecord = RideCandidate & {
   id: string
+  customerName?: string | null
   products: string | null
   qty: number | null
   amount?: number
