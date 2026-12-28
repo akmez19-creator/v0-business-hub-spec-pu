@@ -31,7 +31,7 @@ type Summary = { lastFromCustomer?: boolean; productId?:string|null; product?:st
 )
 type Event = {
   display_app?: string; receipt_opening?:boolean; taken_over?:boolean; application_file?:boolean
-  receipt_ok?: boolean; pending_delivery?: boolean
+  receipt_ok?: boolean; pending_delivery?: boolean; masked_pay_candidate?: boolean
   source?: string; reviewable?: boolean; review_target?: string; edit_text?: string; blocked?: boolean
   kind: string; application_event: boolean
   idx: number; app: string | null; id: string; direction: 'in' | 'out'; body: string | null; created_at: Date
@@ -121,7 +121,9 @@ function ownershipQuery(channel: Channel) {
       m.ad_id as source, t.status in ('sending','unknown','failed') as pending_delivery, m.reviewable, m.review_target,
       ${channel==='whatsapp' ? 'm.receipt_ok, m.edit_text, m.receipt_opening, m.application_file,' : ''}
       (a.owner_id is not null or a.owner_name is not null) as taken_over,
-        (t.inbound_id is not null and (t.restricted or t.resolved or t.applicant_id is distinct from a.id
+      (t.restricted and not t.resolved and t.body='[Recruitment and customer enquiry]' and
+        t.applicant_id=a.id and t.received=date_trunc('milliseconds',m.created_at)) as masked_pay_candidate,
+      (t.inbound_id is not null and (t.restricted or t.resolved or t.applicant_id is distinct from a.id
           or t.received<>date_trunc('milliseconds',m.created_at)
           or t.body<>coalesce(nullif(left(m.body,4000),''),'[Attachment]'))) as blocked,
       case when a.owner_id is null and a.owner_name is null and a.details='' and t.applicant_id=a.id
@@ -497,6 +499,46 @@ function areaPreference(text:string) {
     (/^[a-zÀ-ž '-]{3,50}$/i.test(name) && !!zoneForLocality(name))
 }
 
+// These are display checks only. Some complete application exchanges contain
+// a correction or an earlier courtesy. Match the whole unanswered sequence,
+// the actual last response, a delivered staff form and its registered source.
+// No deleted text is used as the current answer or as booking consent.
+function questionnaireFollowup(events:Event[], boundary:number, source:Event) {
+  const prompt=events[boundary]
+  if (!prompt?.receipt_ok || prompt.created_at<=source.created_at ||
+      !events.slice(boundary).some(m=>m.direction==='out' && m.provider_confirmed && m.receipt_ok &&
+        m.plain && m.body && isStaffForm(m.body) && m.created_at>source.created_at)) return false
+  const burst=events.slice(0,boundary)
+  const [answer,prior,original]=burst
+  if (burst.length<2 || burst.length>3 || new Set(burst.map(m=>m.id)).size!==burst.length ||
+      burst.some((m,i)=>!m.id || m.id===prompt.id || m.created_at<=events[i+1].created_at ||
+        m.direction!=='in' || m.other_ad || m.source || m.pending_delivery ||
+        (m.kind!=='revoke' && (m.kind!=='text' || !m.plain || !m.body || !m.reviewable ||
+          (m.review_target ? m.review_target!==prompt.id : !m.original) ||
+          possiblePurchase(m.body) || isAfterSalesMessage(m.body) || isCancellationRequest(m.body))))) return false
+
+  const previous=prompt.body!.trim()
+  if (burst.length===2 && prior.kind==='text' && answer.kind==='text') {
+    // The generic classifier masks “colis” as a possible parcel issue.
+    // Only this complete pay question after the specific hours exchange
+    // can be listed for review. Never unmask or release a restricted turn.
+    if (!prior.blocked && (!answer.blocked || answer.masked_pay_candidate) &&
+        isRiderPayPair(prior.body!.trim(),answer.body!.replace(/[\r\n]+/g,' ').trim(),previous)) return true
+    if (prior.blocked || answer.blocked) return false
+    const receipt=events[boundary+1]
+    return /^will get back to you[.!]*$/i.test(previous) && receipt?.direction==='out' &&
+      receipt.receipt_ok && receipt.provider_confirmed && /^noted[.!]*$/i.test(receipt.body?.trim()??'') &&
+      receipt.created_at>source.created_at && receipt.created_at<prompt.created_at &&
+      /^(?:thanks? you+|thanks+)[.!]*$/i.test(prior.body!.trim()) &&
+      /^(?:please )?let me know if i can start as soon as possible[.!]*$/i.test(answer.body!.trim())
+  }
+  if (burst.length!==3 || burst.some(m=>m.blocked) || answer.kind!=='text' || original.kind!=='text' ||
+      prior.kind!=='revoke' || prior.review_target!==original.id || !prior.reviewable ||
+      !/^Thanks for sending your rider application\. (?:I can’t confirm evening shifts yet\. )?Do you have a valid driving licence\?$/i.test(previous)) return false
+  const years=/^yes (?:over(?:dose)? )?(\d{1,2}) years?[.!]*$/i.exec(original.body!.trim())
+  return !!years && years[1]===/^yes (\d{1,2}) years? plus[.!]*$/i.exec(answer.body!.trim())?.[1]
+}
+
 function applyReview(row:Summary, events:Event[]) {
   if (!('waId' in row) || !applySource(row)) return false
   const first=events[0]
@@ -506,8 +548,9 @@ function applyReview(row:Summary, events:Event[]) {
   const boundary=events.findIndex(e=>e.direction==='out')
   const burst=boundary===-1 ? events : events.slice(0,boundary)
   const source=events.find(e=>e.source)
-  const ad=source?.direction==='in' && source.registered_ad && source.source===row.latestAdId &&
-    +source.created_at===Date.parse(row.latestAdAt!) && (source.original && source.reviewable || source.receipt_opening)
+  const registered=source?.direction==='in' && source.registered_ad && source.source===row.latestAdId &&
+    +source.created_at===Date.parse(row.latestAdAt!)
+  const ad=registered && (source.original && source.reviewable || source.receipt_opening)
   const prompt=events[boundary], request=boundary<0 ? undefined : events[boundary+1]
   const previous=prompt?.body?.trim()??''
   if (burst.length===depth || prompt && (!previous || !prompt.plain || !prompt.provider_confirmed ||
@@ -521,6 +564,10 @@ function applyReview(row:Summary, events:Event[]) {
   // original greeting can establish the switch, never a prior product answer.
   if (currentAd && burst.length===1 && recruitmentGreetingLanguage(first.body??'') &&
       !first.blocked && !first.review_target && (!prompt || prompt.created_at<first.created_at)) return true
+  // A restricted application answer must remain restricted. A match here
+  // only puts the exchange in checks. The original ad, staff form and reply
+  // remain mandatory even when the sender has no eligible turn to recover.
+  if (registered && boundary>0 && questionnaireFollowup(events,boundary,source)) return true
   if (!ad && !exact) return false
   if (!prompt || currentAd || !prompt.receipt_ok || (source && !ad)) return false
   const region=!!workRegionLanguage(previous)
