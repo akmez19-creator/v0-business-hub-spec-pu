@@ -31,6 +31,7 @@ beforeAll(async () => {
     await pg.exec(readFileSync('scripts/sql/' + name + '.sql','utf8'))
   }
   await pg.exec(`
+    alter table inbox_ai_agent_actions add column retry_requested_at timestamptz, add column retry_requested_by uuid;
     create table profiles(id uuid,approved boolean,email text,role text);
     create table page_comments(comment_id text primary key,post_id text,author_id text,page_id text,message text,created_time timestamptz,
       ad_id text, product text, product_id text, platform text default 'facebook', parent_id text, is_deleted boolean default false,
@@ -177,4 +178,100 @@ it('checks both sales and recruitment limits under the reservation lock', async 
   `)
   expect(await run()).toEqual([])
   expect(io.send).not.toHaveBeenCalled()
+})
+
+const publicReview = {status:'protected',reason:'public',at:'2026-12-22T12:00:00Z'}
+const shell = {customerName:'Example',contact1:'',contact2:'',productId:null,productName:'',region:'',qty:1,amount:0,
+  salesType:'sale',notes:'',deliveryDate:'2026-12-23'}
+const snapshot = {servedBy:'openai',intent:'other',readyToOrder:false,afterSales:false,specGap:false,
+  missing:['product'],notice:null,error:null,code:null,unmatched:null,order:shell,heldReview:publicReview}
+const detail = 'No exact active-ad product could be identified for this enquiry.'
+const redirect = 'Recruitment enquiry. Review it separately from sales and check any customer request with Lead Desk.'
+async function hold(reason = 'sales_offer_unverified', note = detail, assist: unknown = snapshot) {
+  return (await pg.query<{id:string}>(`
+    insert into inbox_ai_agent_actions(business,channel,thread_key,inbound_message_id,inbound_at,customer_text,decision,reason,
+      reason_detail,reply_text,assist,created_at,decided_at)
+    select 'MBM','comment','comment:'||comment_id,comment_id,created_time,btrim(message),'held',$1,$2,$3,$4,
+      created_time+interval '2 seconds',created_time+interval '5 seconds' from page_comments returning id::text`,
+    [reason,note,reason==='agent_has_it'?null:'Unsent sales draft',assist])).rows[0].id
+}
+
+it.each(['Hi.please inbox.Have my own car.thanks','Hi there..please inbox your conditions',
+  'I’m interested. I have my own car. Thks','Interesting i have my own car','bonjou r jai ma noto'])(
+  'converts a confirmed non-send for %s exactly once, retaining the original audit',async text=>{
+    await pg.query('update page_comments set message=$1',[text])
+    io.get.mockResolvedValue({...native,message:text})
+    const original = await hold()
+    expect(await run()).toEqual([{business:'MBM',status:'sent'}])
+    expect(await run()).toEqual([])
+    expect(io.send).toHaveBeenCalledOnce()
+    expect(io.send.mock.calls[0][2]).not.toContain('Unsent sales draft')
+    expect(io.post).toHaveBeenCalledOnce()
+    expect((await pg.query('select id::text,decision,assist from inbox_ai_agent_actions')).rows).toEqual([{
+      id:original,decision:'sent',assist:{jobComment:true,publicNoteId:'note',
+        originalHold:{decision:'held',reason:'sales_offer_unverified',detail,replyText:'Unsent sales draft',assist:snapshot,decidedAt:expect.any(String)}}
+    }])
+  })
+
+it('checks the registered post-to-ad link when the comment lacks its own attribution',async()=>{
+  await pg.exec(`insert into page_post_ads(post_id,ad_id) select post_id,'500001' from page_comments;
+    update recruitment.control set settings=settings||'{"adIds":["500001"]}'::jsonb`)
+  await hold('sales_offer_unverified','The customer named “Example”, but it does not identify one catalogue product.',
+    {...snapshot,intent:'price_enquiry',order:null})
+  expect(await run()).toEqual([{business:'MBM',status:'sent'}])
+})
+
+it.each([null,{heldReview:publicReview}])('only converts an exact pre-draft recruitment redirect %j',async assist=>{
+  await hold('agent_has_it',redirect,assist)
+  expect(await run()).toEqual([{business:'MBM',status:'sent'}])
+  expect(io.send).toHaveBeenCalledOnce()
+})
+
+it.each([
+  "reason='agent_has_it',reason_detail='Assigned to someone',reply_text=null,assist=null",
+  "reason='send_unavailable'", "decision='failed'", "reason_detail='Other'", "audit_id=2",
+  "followup='{}'", "provider_message_id='previous'", "flag_note='manual'", "flagged_at=now()",
+  "customer_text='other'", "inbound_at=now()", "retry_requested_at=now()", "retry_requested_by='"+identity+"'",
+  "delivery_id='order'", '"order"=\'{}\'', "assist=null", "assist=assist||'{\"readyToOrder\":true}'",
+  "assist=assist||'{\"addition\":true}'","assist=assist||'{\"jobComment\":true}'",
+  "assist=jsonb_set(assist,'{heldReview,status}','\"reserved\"')",
+  "assist=jsonb_set(assist,'{order,contact1}','\"55551234\"')", "assist=jsonb_set(assist,'{order,productId}','\"item\"')",
+  "assist=jsonb_set(assist,'{order,qty}','2')","assist=jsonb_set(assist,'{order,amount}','10')",
+])('leaves prior activity with staff if %s',async change=>{
+  await hold()
+  await pg.exec('update inbox_ai_agent_actions set '+change)
+  expect(await run()).toEqual([])
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.get).not.toHaveBeenCalled()
+})
+
+it('never reuses a changed version even with otherwise eligible text',async()=>{
+  await hold()
+  io.get.mockImplementationOnce(async()=>{
+    await pg.exec("update inbox_ai_agent_actions set reply_text='Revised draft'")
+    return native
+  })
+  expect(await run()).toEqual([])
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('keeps a failed private attempt reserved when reusing an earlier hold',async()=>{
+  await hold()
+  io.send.mockRejectedValueOnce(Error('uncertain'))
+  expect(await run()).toEqual([{business:'MBM',status:'uncertain'}])
+  expect(await run()).toEqual([])
+  expect(io.send).toHaveBeenCalledOnce()
+  expect(io.post).not.toHaveBeenCalled()
+})
+
+it('reports blocked counts without logging comments, IDs or provider errors', async()=>{
+  const output = vi.spyOn(console,'info').mockImplementation(()=>{})
+  try {
+    io.get.mockRejectedValueOnce(Error('private error'))
+    expect(await run()).toEqual([])
+    await pg.exec(`update page_comments set raw='{"field":"feed","value":{"verb":"edited"}}'`)
+    expect(await run()).toEqual([])
+    expect(output.mock.calls.map(call=>call[1].blocked)).toEqual([{graph_read:1},{original:1}])
+    for (const value of [message,from,id,identity,'private error']) expect(JSON.stringify(output.mock.calls)).not.toContain(value)
+  } finally { output.mockRestore() }
 })

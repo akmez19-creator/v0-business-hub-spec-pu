@@ -264,15 +264,18 @@ function wantsLaterTime(turns:Turn[],diary:Slot[],settings:Settings) {
   return i>0 && i<=2 && !!prompt && !turns[i].team &&
     isLaterInterviewRequest(turns.slice(0,i).reverse().map(x=>x.body),prompt,diary,settings.location)
 }
-// The dashboard and the sweep share the same rolling allowance as
-// reserve(). Legacy read-only installations may have no Sales ledger.
+// A previously held comment can be claimed much later than its creation.
+// Use the same rolling allowance for the dashboard, sweep and reservations.
+export const jobCommentUsageSql=`(select count(*) from public.inbox_ai_agent_actions where channel='comment'
+  and assist->>'jobComment'='true' and greatest(created_at,decided_at)>clock_timestamp()-interval '1 hour')`
+
 async function hourlyUsage(db:Client):Promise<number> {
+  // Legacy read-only installations may have no Sales ledger. A live
+  // reservation, unlike this estimate, always requires the ledger.
   const live=process.env.VERCEL_ENV==='production'
   const linked=live && (await db.query("select to_regclass('public.inbox_ai_agent_actions') is not null as linked")).rows[0]?.linked
-  const extra=linked?`(select count(*) from public.inbox_ai_agent_actions where channel='comment'
-    and assist->>'jobComment'='true' and created_at>now()-interval '1 hour')`:'0'
-  return (await db.query(`select (count(*)+${extra})::int as used from recruitment.turns
-    where claimed>now()-interval '1 hour'`)).rows[0].used
+  return (await db.query(`select (count(*)+${linked?jobCommentUsageSql:'0'})::int as used from recruitment.turns
+    where claimed>clock_timestamp()-interval '1 hour'`)).rows[0].used
 }
 export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
   const evidence=new Map<string,ReplyEvidence>()
@@ -337,6 +340,11 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     if (later && last.privateProof && aiReview==='channel' && !a.owner_id && !last.team && a.stage==='new')
       reason='Later interview time requested. Check the calendar for a suitable open window.'
     if (aiReview==='eligible' && (last.reason===CHECKED || last.reason===attachmentHold || last.privateProof || last.uploadIntake || last.overlap || last.noticeOpening || last.shiftExchange || last.staffReceipts || last.receivedApplication)) reason='Ready for a follow-up check.'
+    // This route is background-only. A verified candidate can still be
+    // paused in the shared inbox, so never enable the manual retry button.
+    if (replyState==='review' && aiReview!=='eligible' && !later && last?.heldEvidence &&
+        last.received>c.mode_since && Date.now()-+last.received<maxWait && heldCandidate(a,history,c,'queue'))
+      reason='The latest private question can be checked in the background when the inbox and sending capacity allow.'
     if (replyState==='queued' && reviewing(reason)) background.queued++
     const reviewedWithoutReply=replyState==='review' && aiReview!=='eligible' &&
       (last.reason===CHECKED || last.reason===FOLLOWUP_HELD || last.reason===CHANNEL_HELD || last.reason===PRIVATE_HELD || last.reason===HELD_CHECKED)

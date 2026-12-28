@@ -8,6 +8,7 @@ import { MISSING_PRODUCT, productQuestion } from './product-question'
 import { liveProductRule, reserveLiveQuestion } from './live-product-question'
 import { possibleClarification, recoveryCandidates, recoverProductQuestion } from './product-recovery'
 import { reviewSalesHolds } from './held-review'
+import { nextHolds } from './held-review-store'
 const verify=vi.hoisted(()=>vi.fn(async():Promise<string|null>=>null))
 vi.mock('./sales-offers',()=>({verifySalesOffer:verify}))
 vi.mock('@/lib/facebook/rate-pause',()=>({metaRecentlyPaused:async()=>false}))
@@ -310,6 +311,22 @@ describe('one-off held product question with a real conditional SQL reservation'
     })
     afterAll(async()=>{
       await pg.exec('update messenger_conversations set ad_id=null, product_id=null,product=null,done_at=null')
+    })
+    it('puts the current private turn ahead of a full historical batch without skipping old work',async()=>{
+      const {args}=await held()
+      await pg.exec(`insert into inbox_ai_agent_actions(id,thread_key,inbound_message_id,channel,decision,business,created_at,decided_at,inbound_at)
+        select i,thread_key,'old'||i,channel,decision,business,created_at-interval '1 hour',
+          decided_at-interval '1 hour',inbound_at-interval '1 hour'
+        from inbox_ai_agent_actions cross join generate_series(2,89) i where id=1`)
+      const db=pg as unknown as Parameters<typeof nextHolds>[0]
+      const queued=[{key:args.c.key,at:when}]
+      const batch=await nextHolds(db,[business.code],queued)
+      expect(batch).toHaveLength(64)
+      expect(batch[0].id).toBe('1')
+      expect(batch[1].id).toBe('2')
+      expect(new Set(batch.map(x=>x.id)).size).toBe(64)
+      await pg.exec("update inbox_ai_agent_actions set retry_requested_at=now() where id=1")
+      expect((await nextHolds(db,[business.code],queued)).some(x=>x.id==='1')).toBe(false)
     })
     async function review(wa=false,text='How much?') {
       const {args,recover}=await held(wa,text)

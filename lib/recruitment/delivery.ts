@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Client } from 'pg'
-import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
+import { PRESENCE_WINDOW_MS } from '@/lib/inbox-ai-agent/contract'
+import { actorFor, audit, byId, conflict, control, jobCommentUsageSql, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { confirmCorrection, correctionScope, isWorkCorrection } from './work-correction'
@@ -193,8 +194,9 @@ async function readingWork(db:Client,id:string,inbound:string) {
       await hasOpeningBinding(db,a,t)) return null
   if (t?.reason===HELD_REVIEW) {
     const held=t.inbound_id===inbound && heldCandidate(a,turns,c,'read')
-    return held && await correctionScope(db,false,()=>heldInbox(db,a,t,ownerOf(a)))
-      ? {messages:null,check:null,background:null,held} : null
+    // Check the shared inbox with the reservation lock immediately before
+    // consuming the one-shot marker. A temporary block must keep it queued.
+    return held ? {messages:null,check:null,background:null,held} : null
   }
   if (t?.reason===CHANNEL_REVIEW) {
     if (t.inbound_id!==inbound) return null
@@ -448,6 +450,49 @@ export async function previewRecovery(db:Client,id:string,inbound:string) {
   return next ? {text:next.text,appointment:next.booking?.slot.id??null} : null
 }
 
+const heldUnavailable='The private review could not start. Check the original conversation before replying.'
+
+// Both public comments and private replies hold recruitment.control during
+// reservation. A failed live ledger query aborts the transaction.
+async function hasCapacity(db:Client,id:string,personalLimit:number) {
+  const comments=process.env.VERCEL_ENV==='production'?jobCommentUsageSql:'0'
+  const counts=(await db.query(`select (count(*)+${comments})::int as hourly,count(*) filter(where applicant_id=$1)::int as personal
+    from recruitment.turns where claimed>clock_timestamp()-interval '1 hour'`,[id])).rows[0]
+  return counts.hourly<HOURLY_REPLY_LIMIT && counts.personal<personalLimit
+}
+
+async function beginHeldCheck(db:Client,id:string,inbound:string,source:string) {
+  const c=await control(db,true), a=await byId(db,id)
+  const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
+  if (!t || t.inbound_id!==inbound || t.reason!==HELD_REVIEW) return false
+  const held=heldCandidate(a,turns,c,'read')
+  let allowed=false
+  if (held && held.source===source) {
+    if (!await hasCapacity(db,id,PERSONAL_BASE)) return false
+    const owner=ownerOf(a)
+    const state=await correctionScope(db,'defer',async()=>{
+      if (await heldInbox(db,a,t,owner,true)) return 'ready'
+      // Staff looking at the conversation temporarily own the next reply.
+      // A pause, changed thread or competing send still blocks the attempt.
+      const active=await db.query(`select 1 from public.inbox_ai_agent_presence
+        where thread_key=$1 and seen_at>=clock_timestamp()-$2::int*interval '1 millisecond' limit 1`,
+        [[a.channel,owner,a.contact].join(':'),PRESENCE_WINDOW_MS])
+      return active.rows.length?'defer':'blocked'
+    })
+    if (state==='defer') return false
+    allowed=state==='ready'
+  }
+  // Only an actual start consumes the model attempt. A permanent block
+  // stays with staff. Never replace a different worker's newer marker.
+  const row=await db.query(`update recruitment.turns t set reason=$4 where applicant_id=$1
+    and inbound_id=$2 and reason=$3 and status is null and claimed is null and reply is null
+    and not restricted and not resolved and sent_at is null and outbound_id is null
+    and not exists(select from recruitment.turns n where n.applicant_id=t.applicant_id
+      and n.inbound_id<>t.inbound_id and n.received>=t.received) returning inbound_id`,
+    [id,inbound,HELD_REVIEW,allowed?HELD_CHECKED:heldUnavailable])
+  return allowed && row.rows.length===1
+}
+
 export async function reserve(db:Client,id:string,request:Manual|Automatic):Promise<Claim|null> {
   const next=await proposal(db,id,request,false)
   if (!next) {
@@ -456,22 +501,14 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
       where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9,$11,$13,$15) and status is null and claimed is null and not resolved
         and (reason<>$11 or not exists(select from recruitment.turns n where n.applicant_id=t.applicant_id
           and n.inbound_id<>t.inbound_id and n.received>=t.received and not ${workPairCandidateSql}))`,
-      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD,PRIVATE_REVIEW,PRIVATE_HELD,LIVE_OPENING,LIVE_HELD,HELD_REVIEW,HELD_CHECKED])
+      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD,PRIVATE_REVIEW,PRIVATE_HELD,LIVE_OPENING,LIVE_HELD,HELD_REVIEW,heldUnavailable])
     return null
   }
   const {actor,applicant:a,inbound,text,booking,personalLimit}=next
   if ('inbound' in request) {
-    // Both public job comments and private replies hold recruitment.control
-    // while reserving. Count all outcomes, including pending or failed ones.
-    // Live sends require a readable ledger. A query failure aborts the claim.
-    const comments=process.env.VERCEL_ENV==='production'
-      ? `(select count(*) from public.inbox_ai_agent_actions where channel='comment'
-        and assist->>'jobComment'='true' and created_at>clock_timestamp()-interval '1 hour')` : '0'
-    const counts=(await db.query(`select (count(*)+${comments})::int as hourly,count(*) filter(where applicant_id=$1)::int as personal
-      from recruitment.turns where claimed>clock_timestamp()-interval '1 hour'`,[id])).rows[0]
     // Five regular replies. A window opened after intake can still get one
     // invitation and its explicit acceptance, both within the shared cap.
-    if (counts.hourly>=HOURLY_REPLY_LIMIT || counts.personal>=personalLimit) {
+    if (!await hasCapacity(db,id,personalLimit)) {
       // Live openings are already queued with their non-transferable marker.
       if (!('liveOpening' in next)) await waitForCapacity(db,id,inbound,text)
       return null
@@ -533,16 +570,7 @@ export async function deliver(id:string,request:Manual|Automatic) {
     if (work?.held) {
       // Consume the marker before calling the model. Concurrent scans,
       // abstention, timeout and a crash all leave a non-retryable hold.
-      const won=await transaction(async db=>{
-        await control(db,true)
-        const row=await db.query(`update recruitment.turns t set reason=$4 where applicant_id=$1
-          and inbound_id=$2 and reason=$3 and status is null and claimed is null and reply is null
-          and not restricted and not resolved and sent_at is null and outbound_id is null
-          and not exists(select from recruitment.turns n where n.applicant_id=t.applicant_id
-            and n.inbound_id<>t.inbound_id and n.received>=t.received) returning inbound_id`,
-          [id,inbound,HELD_REVIEW,HELD_CHECKED])
-        return row.rows.length===1
-      })
+      const won=await transaction(db=>beginHeldCheck(db,id,inbound,work.held.source))
       if (!won) return
       const result=await secondReview(work.held.input)
       if (!result) return
