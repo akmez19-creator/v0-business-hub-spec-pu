@@ -91,3 +91,17 @@ it('links to the first applicable decision without inventing more decisions',()=
   data.sales.reasons=[]
   expect(answer(data,'decisions').text).toContain('No missing rate')
 })
+
+it('explains post-confirmation risks without putting any order IDs into the chat',()=>{
+  expect(localTopic('Any order changes after confirmation?')).toBe('orders')
+  expect(localTopic('Cancel order')).toBe('unknown')
+  const s=snapshot()
+  expect(answer(s,'orders').text).toContain('No verified')
+  s.orders={at:s.at,linked:2,open:3,unlinked:1,ambiguous:0,flagged:1,incomplete:0,issuedFlags:1,afterConfirmation:1,
+    confirmed:1,overflow:false,alerts:[{id:'private-id',code:'AK-123',day:null,signals:['cancellation','extra'],
+    issued:true,afterConfirmation:true,multi:false,latest:s.at,incomplete:false,confirmed:true,link:'linked'}]}
+  const result=answer(s,'orders')
+  expect(result.text).toContain('1 after confirmation')
+  expect(result.text).toContain('lack complete evidence')
+  expect(result.text).not.toMatch(/private-id|AK-123/)
+})

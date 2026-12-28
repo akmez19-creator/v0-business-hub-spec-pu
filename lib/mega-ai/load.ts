@@ -3,6 +3,7 @@ import type { Client } from 'pg'
 import { actorFor, readDesk, transaction } from '@/lib/recruitment/store'
 import { staffEvidence } from '@/lib/inbox-ai-agent/staff-question'
 import { QUESTION } from '@/lib/inbox-ai-agent/product-question'
+import { savedOrderReport } from './order-summary'
 import { salesSummary } from './sales'
 import { jobSummary, type Evidence, type Outcomes, type Snapshot } from './report'
 
@@ -36,6 +37,12 @@ export async function loadSnapshot(id:string):Promise<Snapshot|null> {
     const sales=await salesSummary(db)
     const health=await outcomes(db)
     const jobs=jobSummary(await readDesk(db,actor),+at)
+    // A delayed or unavailable order review must never hide inbox health.
+    await db.query('savepoint order_check')
+    const orders=await savedOrderReport(db,at).catch(async()=>{
+      await db.query('rollback to savepoint order_check')
+      return null
+    })
     const evidence:Evidence[]=[]
     // A slow optional evidence query must not hide the main dashboard.
     await db.query('savepoint staff_check')
@@ -49,6 +56,6 @@ export async function loadSnapshot(id:string):Promise<Snapshot|null> {
       await db.query('rollback to savepoint staff_check')
       evidence.length=0
     }
-    return {at:at.toISOString(),sales,jobs,evidence:evidence.length?evidence:null,...health}
+    return {at:at.toISOString(),sales,jobs,orders,evidence:evidence.length?evidence:null,...health}
   },true)
 }

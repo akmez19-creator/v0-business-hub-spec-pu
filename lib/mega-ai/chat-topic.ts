@@ -2,7 +2,7 @@ import 'server-only'
 import { z } from 'zod'
 import { structuredResponse } from './openai-response'
 
-const topic=z.enum(['sales','recruitment','staff','health','decisions','repair','outcomes','overview','unknown'])
+const topic=z.enum(['orders','sales','recruitment','staff','health','decisions','repair','outcomes','overview','unknown'])
 export type ChatTopic=z.infer<typeof topic>
 export const chatRequest=z.object({
   question:z.string().trim().min(1).max(500), previous:topic.nullable().optional(),

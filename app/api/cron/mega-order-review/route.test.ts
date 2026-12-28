@@ -1,0 +1,32 @@
+import {beforeEach, afterEach, it, expect, vi} from 'vitest'
+import { GET } from './route'
+const run=vi.hoisted(()=>vi.fn())
+vi.mock('@/lib/mega-ai/order-review',()=>({runOrderReview:run}))
+const check=(auth='Bearer local-test',path='',method='GET')=>GET(new Request('https://example.test/api/cron/mega-order-review'+path,{method,headers:{authorization:auth}}))
+beforeEach(()=>{
+  vi.resetAllMocks()
+  vi.stubEnv('CRON_SECRET','local-test')
+  vi.stubEnv('VERCEL_ENV','production')
+})
+afterEach(()=>{vi.unstubAllEnvs();vi.restoreAllMocks()})
+it('requires a configured, production-only and authenticated scan without parameters',async()=>{
+  expect((await check('wrong')).status).toBe(401)
+  expect((await check(undefined,'?force=1')).status).toBe(400)
+  expect((await check(undefined,'','HEAD')).status).toBe(400)
+  vi.stubEnv('VERCEL_ENV','preview')
+  expect((await check()).status).toBe(403)
+  vi.stubEnv('CRON_SECRET','')
+  expect((await check()).status).toBe(503)
+  expect(run).not.toHaveBeenCalled()
+})
+it('returns no customer data even if a scan fails',async()=>{
+  run.mockResolvedValueOnce('saved').mockRejectedValueOnce(new Error('private message'))
+  const log=vi.spyOn(console,'error').mockImplementation(()=>{})
+  const result=await check()
+  expect(result.headers.get('cache-control')).toContain('no-store')
+  expect(await result.json()).toEqual({result:'saved'})
+  const failed=await check()
+  expect(failed.status).toBe(503)
+  expect(await failed.text()).not.toContain('private message')
+  expect(JSON.stringify(log.mock.calls)).not.toContain('private message')
+})

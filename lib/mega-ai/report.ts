@@ -5,6 +5,7 @@ import { bookable } from '@/lib/recruitment/contract'
 export type Evidence = { scope:string, examples:number, agents:number, conflicts:number, ready:boolean }
 export type Outcomes = { questions:number, returned:number, stepped_in:number, receipts:number, failed:number, wa_sent:number }
 export type Snapshot = {
+  orders?:import('./order-contract').OrderReport|null
   at:string
   sales:SalesSummary
   jobs:ReturnType<typeof jobSummary>
@@ -31,6 +32,7 @@ export function jobSummary(desk:Desk,now:number) {
 }
 
 export const links={
+  orders:'#order-checks',
   jobs:'/dashboard/storekeeper/recruitment',sales:'/dashboard/mega-ai?view=agent',staff:'/dashboard/mega-ai?view=audit',
   fixes:'/dashboard/mega-ai?view=fixes',holds:'/dashboard/mega-ai?view=agent&decision=held',
   ads:'/dashboard/ads',products:'/dashboard/product-master',leads:'/dashboard/inbox',
@@ -66,6 +68,8 @@ export function brief(s:Snapshot) {
     ...sales.reasons.map(row=>row.held+' × '+row.label+' · '+row.matched+' possible staff replies · '+(row.edited+row.replaced)+' changes to drafts'),
     'Repeated matches indicate a pattern. They do not prove resolution.',
     o.questions+' product clarifications sent. '+o.returned+' have a recorded later inbound signal.',
+    ...(s.orders?['Open order review as of '+s.orders.at,
+      s.orders.flagged+' of '+s.orders.open+' scanned orders have a possible change, '+s.orders.afterConfirmation+' after confirmation. '+s.orders.unlinked+' lack a chat link. '+s.orders.ambiguous+' have ambiguous links. '+s.orders.incomplete+' have partial records.'+(s.orders.overflow?' Some orders were outside the scan.':'')]:[]),
     'Current Recruitment review',
     jobs.review+' private applicants flagged. '+jobs.counts.eligible+' eligible for another check. '+jobs.counts.delivery+' with uncertain or failed delivery history.',
     'Checks before a change',
