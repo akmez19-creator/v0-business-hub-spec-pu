@@ -1,4 +1,5 @@
-import { fold } from './confirmation-gate'
+import { declinesPurchase, fold } from './confirmation-gate'
+export { declinesPurchase }
 
 // Review signals only. Neither a request nor an outgoing sentence proves that
 // the delivery was cancelled. In particular, never act on an order by name.
@@ -59,7 +60,7 @@ export function latestRunRequestsCancellation(messages: readonly Message[]): boo
       continue
     }
     foundCustomer = true
-    if (isCancellationRequest(m.text)) return true
+    if (isCancellationRequest(m.text) || declinesPurchase(m.text)) return true
   }
   return false
 }

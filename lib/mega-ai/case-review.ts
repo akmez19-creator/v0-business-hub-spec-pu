@@ -6,6 +6,7 @@ import { HOLD_LABELS, HOLD_REASONS, type HoldReason } from '@/lib/inbox-ai-agent
 import { reasons, status } from './applicant-reasons'
 import { ledgerOnly, salesCases, type SalesCase } from './sales-cases'
 import { salesSummary } from './sales'
+import { clarifyRider } from '@/lib/recruitment/rider-intent'
 
 type State=SalesCase['state']|'eligible'|'paused'
 type Suggestion={title:string,next:string}
@@ -55,6 +56,15 @@ const stops={
   protected:{title:'Keep the conversation protected',next:'Leave any takeover, pause, opt-out, existing order or mixed request in place.'},
   unverified:{title:'Check the original channel record',next:'Verify missing, edited or ambiguous history. No automatic action on the incomplete evidence.'},
 }
+// A verified correction from the person takes priority over the old
+// internal hold reason. Keep both visible and never infer a send.
+const safeguards:Record<NonNullable<SalesCase['signal']>,Suggestion>={
+  job:{title:'Keep the job enquiry out of Sales',next:'Check the original exchange in Recruitment. Only a verified application can receive a job follow-up.'},
+  declined:{title:'Stop the sales follow-up',next:'Respect the refusal. Check for a pending order before taking any separate cancellation action.'},
+  stop:{title:'Respect the request to stop contact',next:'Do not follow up. Keep any existing contact restrictions in place.'},
+  mixed:{title:'Separate the job and customer requests',next:'Check both parts together. Preserve the customer issue and avoid an automatic pitch or invitation.'},
+  support:{title:'Check the delivery or product problem',next:'Check the customer’s existing order and previous replies before giving support.'},
+}
 function sale(c:SalesCase):Classified {
   const reason=HOLD_REASONS.find(r=>r===c.reason)??'other'
   const issue=reason==='sales_offer_unverified' && c.issue && Object.hasOwn(offers,c.issue)?c.issue:null
@@ -64,11 +74,14 @@ function sale(c:SalesCase):Classified {
   const original=c.state==='waiting' || (c.state==='unverified' && reason==='attachment_unread') ||
     (c.state==='protected' && ['open_order_change','orders_off','order_create_failed','order_amend_failed',
       'complaint_or_after_sales','attachment_unread','paused_by_agent','agent_has_it'].includes(reason))
-  const suggestion=original?remedy:evidence??stops.unverified
+  const signal=c.state==='protected'?c.signal:undefined
+  const suggestion=signal?safeguards[signal]:original?remedy:evidence??stops.unverified
+  const label=reason==='other'?'Other reason':HOLD_LABELS[reason]
   return {thread:c.thread,suggestion,row:{
     area:'Sales',id:c.id,business:c.business,channel:c.channel,at:c.at,state:c.state,
-    reason:issue?remedy.title:reason==='other'?'Other reason':HOLD_LABELS[reason],detail:c.detail,
-    plan:'sales-'+(original?(issue??reason):c.state),
+    reason:signal?suggestion.title:issue?remedy.title:label,
+    detail:signal?c.detail+' Original hold · '+label:c.detail,
+    plan:signal?'wording-'+signal:'sales-'+(original?(issue??reason):c.state),
     href:'/dashboard/mega-ai?view=case&action='+encodeURIComponent(c.id),
   }}
 }
@@ -130,6 +143,27 @@ export async function recoveries(db:Client) {
   return counts
 }
 
+// Count only a recorded Recruitment send for the very same Sales turn.
+// A queue entry, a proposal and a channel delivery receipt are different.
+export async function jobChecks(db:Client) {
+  const {rows:[counts]}=await db.query<{sent:number,other:number}>(`
+    with linked as (
+      select (t.status='sent' and t.sent_at is not null and nullif(t.outbound_id,'') is not null
+        and t.reply=$1) is true as confirmed
+      from public.inbox_ai_agent_actions a
+      join recruitment.turns t on t.channel=a.channel and t.inbound_id=a.inbound_message_id
+        and t.received=a.inbound_at and t.body=a.customer_text
+      join recruitment.applicants p on p.id=t.applicant_id and p.business=a.business and p.channel=a.channel
+        and p.contact=split_part(a.thread_key,':',3)
+      where a.channel='whatsapp' and a.decision='held' and a.reason='product_unmatched'
+        and a.created_at between now()-interval '24 hours' and now()
+        and (t.reply=$1 or t.reply is null)
+    )
+    select count(*) filter(where confirmed)::int as sent, count(*) filter(where not confirmed)::int as other from linked
+  `,[clarifyRider])
+  return counts
+}
+
 export async function reviewEveryCase(id:string,end?:Date) {
   return transaction(async db=>{
     const actor=await actorFor(db,id)
@@ -152,7 +186,11 @@ export async function reviewEveryCase(id:string,end?:Date) {
     await db.query('savepoint clarification_count')
     try { recovery=await recoveries(db) }
     catch { await db.query('rollback to savepoint clarification_count') }
-    return {...report,channelChecks,at,until:end?.toISOString()??at,recovery}
+    let jobs:null|Awaited<ReturnType<typeof jobChecks>>=null
+    await db.query('savepoint job_count')
+    try { jobs=await jobChecks(db) }
+    catch { await db.query('rollback to savepoint job_count') }
+    return {...report,channelChecks,at,until:end?.toISOString()??at,recovery,jobs}
   },true)
 }
 export type CaseReport=Awaited<ReturnType<typeof reviewEveryCase>>

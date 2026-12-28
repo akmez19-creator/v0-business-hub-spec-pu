@@ -1,9 +1,29 @@
 import { expect, it } from 'vitest'
+import { confirmationHold } from './confirmation-gate'
 import { decide } from '../inbox-ai-agent/gate'
 import * as meta from '../inbox-autopilot/policy'
 import * as native from '../inbox-autopilot/green-native-policy'
 import { verifyFollowupText } from '../inbox-autopilot/followup-verify'
-import { hasCancellationClaim, isCancellationRequest, latestRunRequestsCancellation } from './cancellation-review'
+import { declinesPurchase, hasCancellationClaim, isCancellationRequest, latestRunRequestsCancellation } from './cancellation-review'
+
+it.each([
+  'I will not go ahead with the order\nThanks anyways', 'Sorry, I won’t proceed with my order.',
+  "No thanks, I won't go ahead with this order. Thank you",
+])('blocks a private pitch after a refusal without declaring any order cancelled: %s', text => {
+  expect(declinesPurchase(text)).toBe(true)
+  expect(confirmationHold(text)).toBe('cancel')
+  expect(isCancellationRequest(text)).toBe(false)
+  expect(latestRunRequestsCancellation([{fromBusiness:false,text},{fromBusiness:false,text:'Thanks'}])).toBe(true)
+  expect(latestRunRequestsCancellation([{fromBusiness:false,text},{fromBusiness:true,text:'OK'},{fromBusiness:false,text:'Another item'}])).toBe(false)
+})
+it.each([
+  'I will go ahead with the order', 'I will not go ahead with the order today. Can I have it tomorrow?',
+  "I won't proceed with this order unless the price is confirmed", "I won't proceed with my order?",
+  'She said I will not go ahead with the order', "Don't cancel the order", "I will not proceed with my order 123",
+  "I will not go ahead with the order\nDeliver Thursday instead", "I won't proceed with this order of colours",
+])('does not infer a refusal from a condition or changed plan: %s', text => {
+  expect(declinesPurchase(text)).toBe(false)
+})
 
 it.each([
   'Don’t deliver plz', 'PLEASE DO NOT DELIVER.', "Sorry, don't send it any more", 'Dont deliver it please 🙏',

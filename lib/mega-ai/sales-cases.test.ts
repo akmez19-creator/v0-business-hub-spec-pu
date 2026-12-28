@@ -12,7 +12,7 @@ const db = { query } as unknown as Client
 const { pageId, phoneNumberId } = AI_AGENT_BUSINESSES.find(b => b.code === 'MBM')!
 const contact='23050000000'
 const ago = (mins: number) => new Date((Math.floor(Date.now()/1000) - mins * 60) * 1000)
-const text = 'Private fixture message'
+const fixtureText = 'Private fixture message'
 const missing = 'No exact active-ad product could be identified for this enquiry.'
 beforeAll(async () => {
   await pg.exec(`
@@ -52,7 +52,7 @@ beforeEach(async () => {
 })
 afterAll(() => pg.close())
 
-async function event(channel: SalesCase['channel'], id: string, minutes: number, action = true, out = false) {
+async function event(channel: SalesCase['channel'], id: string, minutes: number, action = true, out = false, text = fixtureText) {
   const owner = channel === 'messenger' ? pageId : phoneNumberId
   const stamp = ago(minutes)
   const direction = out ? 'out' : 'in'
@@ -248,6 +248,75 @@ it('retains the same denominator when only the ledger is available',async()=>{
   expect(JSON.stringify(fallback)).not.toContain(contact)
 })
 
+const jobRequest='No im asking for the work application'
+const decline='I will not go ahead with the order\nThanks anyways'
+it.each([
+  ['messenger',jobRequest,'job'],
+  ['whatsapp',decline,'declined'],
+  ['messenger','I won’t proceed with my order.','declined'],
+  ['whatsapp','Please cancel my order','declined'],
+  ['messenger','Je veux annuler ma commande','declined'],
+  ['messenger','No thanks','declined'],
+  ['whatsapp','STOP','stop'],
+  ['messenger','Please don’t contact me again.','stop'],
+  ['whatsapp','Please stop messaging me','stop'],
+  ['messenger','I want to apply as a rider and buy a fan','mixed'],
+  ['whatsapp','I am asking for the work application and where is my parcel?','mixed'],
+  ['messenger','My product is broken','support'],
+  ['whatsapp','Where is my order?','support'],
+  ['messenger','The rider did not deliver','support'],
+] as const)('protects a verified latest %s turn from misleading sale advice for %s',async(channel,body,signal)=>{
+  await event(channel,'in',30,true,false,body)
+  if (body===decline) await pg.exec("update inbox_ai_agent_actions set reason='locality_unmatched'")
+  const rows=await salesCases(db)
+  expect(rows).toMatchObject([{state:'protected',signal}])
+  expect(rows[0].detail).not.toMatch(/latest verified inbound/i)
+  expect(Object.keys(rows[0]).sort()).toEqual(['id','reason','channel','business','at','state','detail','thread','signal',
+    ...(body===decline?[]:['issue'])].sort())
+  expect(JSON.stringify(rows)).not.toContain(body.split('\n')[0])
+  expect(await ledgerOnly(db)).toMatchObject([{state:'unverified'}])
+  expect(rows.length).toBe((await salesSummary(db)).held)
+})
+
+it.each([
+  'Do not cancel my order', 'I will go ahead with the order', 'I will not be at work tomorrow',
+  'I am interested', 'I need a rider', 'Apply now', 'Apply now for a discount',
+  'How do I apply this glue?', 'I want two fans', 'Batterie Cassée', 'Can you stop at my office?',
+  'Do you have a warranty?', 'No thanks, can I have the blue one?',
+])('does not infer a refusal, opt-out or separate application from %s',async(body)=>{
+  await event('whatsapp','in',30,true,false,body)
+  const [row]=await salesCases(db)
+  expect(row.state).toBe('waiting')
+  expect(row).not.toHaveProperty('signal')
+  expect(JSON.stringify(row)).not.toContain(body)
+})
+
+it.each([
+  ["update inbox_ai_agent_actions set customer_text='changed'",'unverified'],
+  ["update inbox_ai_agent_actions set retry_requested_at=now()",'uncertain'],
+  ["update whatsapp_messages set raw=jsonb_set(raw,'{is_edited}','true')",'unverified'],
+  ["insert into inbox_thread_stars select thread_key from inbox_ai_agent_actions",'protected'],
+  ["insert into recruitment.turns select channel,inbound_message_id from inbox_ai_agent_actions",'protected'],
+  ["update inbox_ai_agent_actions set delivery_id='existing'",'protected'],
+] as const)('does not override a stronger protection with wording after %s',async(sql,state)=>{
+  await event('whatsapp','in',30,true,false,jobRequest)
+  await pg.exec(sql)
+  const [row]=await salesCases(db)
+  expect(row.state).toBe(state)
+  expect(row).not.toHaveProperty('signal')
+  expect(JSON.stringify(row)).not.toContain(jobRequest)
+})
+
+it('defers to later channel activity and never propagates an earlier refusal to a fresh request',async()=>{
+  await event('messenger','first',45,true,false,decline)
+  await event('messenger','later',30,true,false,'I want a fan')
+  const rows=await salesCases(db)
+  expect(rows.map(row=>row.state)).toEqual(['waiting','newer'])
+  expect(rows.every(row=>!row.signal)).toBe(true)
+  await event('messenger','out',10,false,true)
+  expect((await salesCases(db)).every(row=>row.state==='later_reply' && !row.signal)).toBe(true)
+})
+
 it('returns a fixed issue only for exact known offer details',async()=>{
   const data=[
     [missing,'missing_product'], ['The clicked ad is not verified as on for this product today.','ad_link'],
@@ -270,7 +339,7 @@ it('does not truncate a busy day or issue a request per thread',async()=>{
     select 'message-'||i,$1::text,i::text,'in',$2,$3::text,
       jsonb_build_object('sender',jsonb_build_object('id',i::text),'recipient',jsonb_build_object('id',$1::text),
         'message',jsonb_build_object('mid','message-'||i,'text',$3::text))
-    from generate_series(10001,12100) as i`,[pageId,ago(40),text])
+    from generate_series(10001,12100) as i`,[pageId,ago(40),fixtureText])
   await pg.exec(`insert into inbox_ai_agent_actions(channel,thread_key,inbound_message_id,inbound_at,customer_text)
       select 'messenger','messenger:'||page_id||':'||psid,mid,created_at,body from messenger_messages;
     insert into messenger_conversations select page_id,psid,created_at,true from messenger_messages;

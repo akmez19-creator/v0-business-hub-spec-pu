@@ -504,8 +504,11 @@ async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, i
   if (thread.channel !== 'comment') {
     const again = await readTranscript(c)
     const latest = inboundOf(c, again)
-    if (!latest || latest.id !== inbound.id || (question && (again.messages.length !== 1 ||
-        latest.text !== inbound.text || again.messages[0].attachments.length || again.messages[0].edited))) {
+    // Channel edits can keep the same message ID. Never send an old
+    // draft after a change to the request or the surrounding customer run.
+    if (!latest || latest.id !== inbound.id || latest.text !== inbound.text ||
+        latestRunRequestsCancellation(again.messages) || salesView(again.messages).held ||
+        (question && (again.messages.length !== 1 || again.messages[0].attachments.length || again.messages[0].edited))) {
       await releaseClaim(actionId)
       skip('context_changed')
       return
