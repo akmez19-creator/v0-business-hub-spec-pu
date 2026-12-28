@@ -1,7 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { withJobComments } from './job-comments'
 import { fromComment } from '@/lib/inbox/unified'
-import { jobCommentWaiting, leadWaiting24h } from '@/components/inbox/inbox-behavior'
+import { queueThreads } from '@/lib/inbox-ai-agent/candidates'
+import { jobCommentWaiting, jobReviewWaiting, leadWaiting24h } from '@/components/inbox/inbox-behavior'
 import { AUTOPILOT_BUSINESSES as brands } from '@/lib/inbox-autopilot/contract'
 
 const connect = vi.hoisted(() => vi.fn())
@@ -128,3 +129,122 @@ it.each(['Are you hiring or selling??','Bnjr.. 4 driver private Car. Livraison a
     const rows=[{...row,message},{...row,message:shortJobReplies[1],replies:[reply]}]
     expect(await withJobComments(rows)).toEqual(rows)
   })
+
+const applyPost = { ...row, id: 'comment', product: 'APPLY NOW', needsReply: true, hidden: false }
+const hiringReplies = [
+  'Hi.please inbox.Have my own car.thanks', 'Part time', 'Full-time only',
+  'Hi, please inbox me. I have my own motorcycle.', 'Interested for delivery have own car',
+  'I am interested in a delivery driver job and I have my own car',
+  'Can I apply as a rider? I have my own van.',
+  'Bnjr.. 4 driver private Car. Livraison antier LILE MAURICE.. Can I apply?',
+]
+
+it.each(hiringReplies)('recognises a complete job response across both registered ad and post IDs · %#',async message=>{
+  const post = { ...applyPost, message }
+  const ad = { ...post, postId: '999', adId: '202' }
+  const result = await withJobComments([post, ad])
+  for (const c of result) {
+    expect(c.jobAdComment).toBe(true)
+    expect(c.jobAdReview).toBeUndefined()
+    expect(c.jobCommentAnswered).toBeUndefined()
+    expect(jobCommentWaiting(fromComment(c))).toBe(true)
+    expect(leadWaiting24h(fromComment(c), Date.parse(row.createdTime))).toBe(false)
+  }
+  expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^select /))
+})
+
+it.each(hiringReplies)('separates missing job source proof without claiming a public reply · %#', async message=>{
+  const { jobCommentOverview } = await import('./job-comments')
+  const post = { ...applyPost, message, postId: '999' }
+  const cases = [post, { ...post, product: '', adName: 'APPLY NOW' },
+    { ...post, product: '', campaignName: 'MBM - Delivery Rider - 1' }]
+  const result = await withJobComments(cases)
+  for (const c of result) {
+    expect(c.jobAdReview).toBe(true)
+    expect(c.jobAdComment).toBeUndefined()
+    expect(c.jobCommentAnswered).toBeUndefined()
+  }
+  expect(jobCommentOverview(cases, ['101'], 'admin')).toEqual([])
+  expect(jobCommentOverview([post], ['999'], 'admin')).toMatchObject([{text: message, answered: false}])
+})
+
+it('an explicit organic application can go to checks, a shift or vehicle alone cannot', async () => {
+  const organic = { ...row, postId: '999' }
+  const result = await withJobComments([
+    { ...organic, message: 'Interested for delivery have own car' },
+    { ...organic, message: 'Can I apply as a rider? I have my own van.' },
+    { ...organic, message: 'Part time' },
+    { ...organic, message: 'Hi.please inbox.Have my own car.thanks' },
+    { ...organic, message: 'APPLY NOW' },
+  ])
+  expect(result.map(c => !!c.jobAdReview)).toEqual([true,true,false,false,false])
+  expect(result.every(c => !c.jobAdComment)).toBe(true)
+})
+
+it.each(['Hi.please inbox.Have my own car.thanks', 'Part time'])(
+  'does not let an ad title override a catalogue link, customer context, or a different page · %#',async message=>{
+    const post = { ...applyPost, message }
+    const mixed = [
+      { ...post, productId: 'car' }, { ...post, product: 'Car cleaner' },
+      { ...post, fromPage: true }, { ...post, postId: '999_101' }, { ...post, pageId: '11111' },
+      { ...post, postId:'999', adName: 'Apply now', productId: 'fan' },
+    ]
+    expect(await withJobComments(mixed)).toEqual(mixed)
+  })
+
+it.each(['Hi.please inbox.Have my own car. Cancel order', 'Part time. Do you deliver to Curepipe?',
+  'Hi.please inbox.Have my own car …', 'Part time ...', 'Apply now to buy a car', 'I have my own car for sale',
+  'Bnjr.. 4 driver private Car. Livraison antier LILE MAURICE.. Can …', 'Please inbox. I have my own car. Need a wallet',
+  'My driver is only part time', 'I am not interested in a driver job', 'Can I apply as a rider? I need a refund.',
+  'Part time 🚫', 'Cancel my order', 'My delivery is late', 'I want 2'])(
+  'keeps an incomplete or mixed comment in customer replies, including on a later turn · %#', async message=>{
+    const response = {id:'r',message,createdTime:'2026-12-26T10:33:00Z',from:null,fromPage:false}
+    const rows = [applyPost, {...applyPost,postId:'999'}].flatMap(post=>[
+      {...post,message}, {...post,message:'Part time',replies:[response]},
+    ])
+    expect(await withJobComments(rows)).toEqual(rows)
+  })
+
+it('requires a later reply before closing and reopens a new job question under each source strength', async () => {
+  const sent = {id:'r',message:'Please check your inbox.',createdTime:'2026-12-26T10:33:00Z',from:null,fromPage:true}
+  const next = {...sent,id:'s',fromPage:false,createdTime:'2026-12-26T10:34:00Z',message:'Part time'}
+  for (const postId of ['999','101']) {
+    const c = { ...applyPost, postId, message:hiringReplies[0] }
+    const result = await withJobComments([{...c,replies:[sent]}, {...c,replies:[sent,next]}])
+    expect(result.map(x=>!!x.jobCommentAnswered)).toEqual([true,false])
+    expect(result.every(x=>postId==='999' ? x.jobAdReview : x.jobAdComment)).toBe(true)
+  }
+})
+
+it.each(['Hi.please inbox.Have my own car.thanks','Part time'])(
+  'keeps job comments and checks visible outside the Sales draft queue · %#', async message => {
+    const post = { ...applyPost, message }
+    const comments = await withJobComments([
+      post, { ...post, id: 'check', postId: '999' },
+      { ...post, id: 'sale', message: 'I want 2' },
+    ])
+    const now = Date.parse(post.createdTime)
+    const [registered, check, sale] = comments.map(fromComment)
+    expect([registered,check,sale].map(jobCommentWaiting)).toEqual([true,false,false])
+    expect([registered,check,sale].map(jobReviewWaiting)).toEqual([false,true,false])
+    expect([registered,check,sale].map(r => leadWaiting24h(r,now))).toEqual([false,false,true])
+    const queued = queueThreads({ messenger:{}, whatsapp:{}, comments:{comments}, marks:{}, stars:{} },now)
+    expect(queued.map(c => c.thread.nativeId)).toEqual(['sale'])
+  })
+
+it('respects hidden and answered checks and reopens them only for a later public question', async () => {
+  const p = { ...applyPost, message: 'Part time', postId: '999' }
+  const sent = {id:'r',message:'Please check your inbox.',createdTime:'2026-12-26T10:33:00Z',from:null,fromPage:true}
+  const next = {...sent,id:'s',fromPage:false,createdTime:'2026-12-26T10:34:00Z',message:hiringReplies[0]}
+  // The cache marks a comment answered after *any* Page reply, even an older one.
+  const comments = await withJobComments([
+    { ...p, id:'hidden', hidden:true },
+    { ...p, id:'replied', needsReply:false, replies:[sent] },
+    { ...p, id:'reopened', needsReply:false, replies:[sent,next] },
+  ])
+  const now = Date.parse(next.createdTime)
+  const threads = comments.map(fromComment)
+  expect(threads.map(jobReviewWaiting)).toEqual([false,false,true])
+  expect(threads.some(r => leadWaiting24h(r,now))).toBe(false)
+  expect(queueThreads({ messenger:{}, whatsapp:{}, comments:{comments}, marks:{}, stars:{} },now)).toEqual([])
+})
