@@ -33,12 +33,12 @@ function riderComment(text: string) {
     .replace(/^(?:hi|hello|hey|bonsoir|bonjour|bnjr|good morning|good afternoon) /, '')
     .replace(/^(?:please|pls|plz|kindly|svp) /, '')
     .replace(/ (?:please|pls|plz|thanks|thks|thank you|merci|svp)$/, '')
-  if (/^(?:part|full) ?time(?: only)?$/.test(s) ||
+  if (/^(?:is )?(?:part|full) ?time(?: work| jobs?| positions?| shifts?)?(?: only| available| possible| vacancies)?$/.test(s) ||
       /^inbox(?: me)? (?:i )?have (?:my )?own (?:car|van|motorbike|motorcycle|moto|scooter|vehicle|bike)$/.test(s)) return 'short'
   const request = s.replace(/ (?:and )?(?:i )?have (?:my )?(?:own )?(?:car|van|motorbike|motorcycle|moto|scooter|vehicle|bike)$/, '')
   if (explicitRiderEnquiry(text) || isDirectRiderApplication(request) ||
       /^(?:i am |i m |im |am )?(?:interested in|looking for) (?:a )?(?:part time |full time )?(?:delivery )?(?:driver|rider) (?:job|position|vacancy)$/.test(request) ||
-      /^(?:for|4) (?:delivery )?driver (?:private |own )(?:car|van)(?: livraison (?:antier|entier) l ?ile maurice)? (?:can i apply|how (?:do|can) i apply)$/.test(s)) return 'application'
+      /^(?:for|4) (?:delivery )?driver (?:private |own )(?:car|van)(?: livraison (?:antier|entier) l ?ile maurice)? (?:can i apply|how (?:do|can) i apply|can i it s my jo[bd])$/.test(s)) return 'application'
 }
 
 // The cache's "product" can be an ad label such as APPLY NOW. It is
