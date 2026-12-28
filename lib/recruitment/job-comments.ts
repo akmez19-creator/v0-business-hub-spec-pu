@@ -17,6 +17,7 @@ const pages = new Set<string>(Object.values(AUTOPILOT_BUSINESSES).map(b => b.pag
 function registeredJobReply(s:string) {
   if (/^bonjou ?r j ?ai ma (?:moto|noto)$/.test(s)) return true
   const reply=s.replace(/^(?:hi|hello)(?: there)? /,'').replace(/ (?:please|pls|plz|thanks|thks|thank you)$/,'')
+  if (/^(?:is part time avaible|i m interessted)$/.test(reply)) return true
   if (/^(?:please |kindly )?inbox (?:me )?(?:your|the) (?:work )?conditions$/.test(reply)) return true
   const interest=reply.replace(/^(?:i am|i m|im|am) /,'')
   return /^interested (?:more )?(?:details?|info(?:rmation)?)$/.test(interest) ||

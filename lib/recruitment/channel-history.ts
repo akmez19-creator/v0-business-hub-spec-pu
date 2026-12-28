@@ -7,7 +7,7 @@ import { verifiedShiftExchange, verifiedShiftQuestionSql } from './shift-exchang
 import { verifyNoticeOpening, captureSql, captureReferralSql } from './capture-notice'
 import { receivedApplication, answeredReceipt } from './received-application'
 import { heldEvidence } from './held-question'
-import { privateHistory } from './private-history'
+import { privateHistory, riderFaqHistory } from './private-history'
 import { deferredRegionQuestions, verifiedRoutineQuestion } from './routine-question'
 import { verifiedRepeatGreeting } from './repeat-greeting'
 import { verifyStaffReceipts } from './staff-receipts'
@@ -520,6 +520,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
     for (const t of history) { delete t.displayEvent; delete t.hasUpload }
     if (!latest) continue
     delete latest.heldEvidence
+    delete latest.riderFaq
     delete latest.uploadIntake
     delete latest.overlap
     delete latest.noticeOpening
@@ -874,6 +875,7 @@ export async function channelHistory(db:Pick<Client, 'query'>, histories: Map<st
         if (held) latest.heldEvidence=held
       }
       if (latest && latest.inbound_id===m.id && !latest.status && latest.reviewProof!=='failed') {
+        if (riderFaqHistory(turns,events.rows.slice(start,i+1))) latest.riderFaq=true
         if (verifiedWorkPair(turns,events.rows,i)) latest.workPair=true
         if (verifiedShiftExchange(turns,events.rows,i)) latest.shiftExchange=true
         if (verifiedRepeatGreeting(turns,events.rows,i,senders.get(app))) latest.repeatGreeting=true

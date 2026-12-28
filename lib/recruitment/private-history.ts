@@ -1,3 +1,6 @@
+import { riderQuestion } from './rider-faq'
+import { protectedInput } from './protected-input'
+import { isDirectRiderApplication, recruitmentGreetingLanguage } from './routing'
 import type { Turn } from './store'
 import { requestedWindow } from './interview-availability'
 import { CHECKED, FOLLOWUP_HELD, CHANNEL_HELD, PRIVATE_REVIEW, attachmentHold, maxWait } from './pending'
@@ -63,6 +66,25 @@ function incoming(e:PrivateEvent,t:Turn,target:PrivateEvent|undefined,sender:str
 export function privateHistory(
   turns:readonly Turn[], events:readonly PrivateEvent[], tail:number, sender:string|undefined, verifyThrough=0,
 ):boolean {
+  return verifyHistory(turns,events,tail,sender,verifyThrough,false)
+}
+
+// Keep the two first-person product and collection questions out of generic
+// private proof. Only this closed FAQ can explain those sales-sensitive words.
+export function riderFaqHistory(turns:Turn[],events:(PrivateEvent & {hasFile?:boolean,displayFile?:boolean})[]) {
+  const kind=riderQuestion(turns)
+  if (!kind || !events.length || events.length!==turns.length+turns.filter(t=>t.status==='sent' || t.team).length ||
+      !(events[0].registered && recruitmentGreetingLanguage(events[0].body??'') || isDirectRiderApplication(events[0].body??'')) ||
+      events.some(e=>e.recoveredText || e.hasFile || e.displayFile || e.quote || e.quoteSender ||
+        e.channel==='whatsapp' && e.originalType!=='text') ||
+      turns.some((t,i)=>t.hasUpload || t.correctedAnswer || t.inbound_id.startsWith('followup:') ||
+        (i>0 && (protectedInput(t.body) || t.reason || t.storedReason ||
+          /\b(?:leave me alone|remove me|do not|don['’ ]?t|opt.?out|not interested|no more|uninterested|never|invalid|expired|suspended|decline|refuse)\b/i.test(t.body))))) return false
+  return verifyHistory(turns,events,events.length-1,undefined,turns.length-1,kind==='collection'||kind==='products')
+}
+
+function verifyHistory(turns:readonly Turn[],events:readonly PrivateEvent[],tail:number,sender:string|undefined,
+  verifyThrough:number,roleException:boolean) {
   const latest=turns[0], last=events[tail], now=Date.now()
   const count=turns.findIndex(t=>t.status==='sent' || t.team)
   // A later, self-contained pay question is independent of a preceding
@@ -94,7 +116,7 @@ export function privateHistory(
         ('channel' in t && t.channel!==last.channel) || ('applicant_id' in t && t.applicant_id!==last.app) ||
         (t.team && (i<count || t.status || t.reason || !t.team.form || !t.team.delivered || !add(t.team.id))) ||
         (t.inbound_id.startsWith('followup:') ? t.body!=='' || t.status!=='sent' : !t.body.trim() ||
-          t.body==='[Attachment]' || t.body==='[Recruitment and customer enquiry]' || unsafe(t.body))) return false
+          t.body==='[Attachment]' || t.body==='[Recruitment and customer enquiry]' || (!(i===0 && roleException) && unsafe(t.body)))) return false
     if (t.team) {
       if (formIndex!==-1) return false
       formIndex=i

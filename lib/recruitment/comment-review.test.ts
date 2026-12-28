@@ -37,7 +37,8 @@ beforeAll(async () => {
       ad_id text, product text, product_id text, platform text default 'facebook', parent_id text, is_deleted boolean default false,
       is_hidden boolean default false, from_page boolean default false, replied_at timestamptz, updated_at timestamptz default now(),raw jsonb);
     create table page_post_ads(post_id text,ad_id text,product_id text,product text);
-    create table messenger_messages(page_id text,psid text,mid text,created_at timestamptz);
+    create table messenger_messages(page_id text,psid text,mid text primary key,created_at timestamptz,
+      direction text,body text,is_echo boolean default false,app_id text,raw jsonb,attachments jsonb);
     create table agent_activity_events(user_id uuid,kind text,thread_key text,channel text,created_at timestamptz default now());
     create table inbox_thread_marks(thread_key text);
     create table inbox_thread_stars(thread_key text);
@@ -53,7 +54,7 @@ beforeEach(async () => {
   io.post.mockResolvedValue({ id: 'note' })
   io.send.mockResolvedValue({ ok: true, messageId: 'private' })
   await pg.exec(`
-    truncate page_comments,page_post_ads,agent_activity_events,inbox_ai_agent_actions,inbox_reply_audits,
+    truncate page_comments,page_post_ads,messenger_messages,agent_activity_events,inbox_ai_agent_actions,inbox_reply_audits,
       inbox_thread_stars,inbox_thread_marks,inbox_ai_agent_thread_controls,inbox_ai_agent_presence,recruitment.applicants,recruitment.turns;
     update recruitment.control set settings=settings||'{"adIds":["200001"],"mode":"automatic","intake":"open"}'::jsonb,
       mode_since=now()-interval '2 hours';
@@ -115,7 +116,7 @@ it.each([{ from:null },{ can_reply_privately:false },{ comment_count:1 },{ attac
   expect(io.send).not.toHaveBeenCalled()
 })
 
-it.each(['STOP','Job and my order','Not interested','I want a job. Do not message me','Private job call 55551234','Price?'])('rejects ambiguous or sensitive comment %s',async text=>{
+it.each(['Are you hiring or selling??','Hi is part time avaible? Price?', 'I,m interessted in a car','STOP','Job and my order','Not interested','I want a job. Do not message me','Private job call 55551234','Price?'])('rejects ambiguous or sensitive comment %s',async text=>{
   await pg.query('update page_comments set message=$1',[text])
   expect(await run()).toEqual([])
   expect(io.get).not.toHaveBeenCalled()
@@ -197,7 +198,8 @@ async function hold(reason = 'sales_offer_unverified', note = detail, assist: un
 }
 
 it.each(['Hi.please inbox.Have my own car.thanks','Hi there..please inbox your conditions',
-  'I’m interested. I have my own car. Thks','Interesting i have my own car','bonjou r jai ma noto'])(
+  'I’m interested. I have my own car. Thks','Interesting i have my own car','bonjou r jai ma noto',
+  'Hi is part time avaible?', 'I,m interessted'])(
   'converts a confirmed non-send for %s exactly once, retaining the original audit',async text=>{
     await pg.query('update page_comments set message=$1',[text])
     io.get.mockResolvedValue({...native,message:text})
@@ -274,4 +276,117 @@ it('reports blocked counts without logging comments, IDs or provider errors', as
     expect(output.mock.calls.map(call=>call[1].blocked)).toEqual([{graph_read:1},{original:1}])
     for (const value of [message,from,id,identity,'private error']) expect(JSON.stringify(output.mock.calls)).not.toContain(value)
   } finally { output.mockRestore() }
+})
+
+const notice = 'Facebook created this chat because Someone commented on your post.\n\n' +
+  'https://www.facebook.com/permalink.php?story_fbid=pfbid123&id='+page+'&comment_id=300001'
+async function history(mid:string,body:string,offset:number) {
+  const at = new Date(Date.parse(native.created_time)+offset).toISOString()
+  const raw = { _akmez_history:{version:1,source:'meta_graph',attachmentsTruncated:false},
+    message:{id:mid,from:{id:from},message:body,created_time:at,attachments:null} }
+  await pg.query(`insert into messenger_messages(page_id,psid,mid,created_at,direction,body,raw)
+    values($1,$2,$3,$4,'in',$5,$6)`,[page,from,mid,at,body,raw])
+}
+async function pair(opener=notice,copy=message,delay=1000) {
+  await history('notice',opener,10000)
+  await history('mirror',copy,10000+delay)
+}
+
+it('allows only the verified Facebook notice and exact copy, then ignores the matching private receipt once',async()=>{
+  await pair()
+  await hold()
+  io.send.mockImplementationOnce(async (_page,_id,text)=>{
+    await pg.query(`insert into messenger_messages(page_id,psid,mid,created_at,direction,body,is_echo)
+      values($1,$2,'private',now(),'out',$3,true)`,[page,from,text])
+    return {ok:true,messageId:'private'}
+  })
+  expect(await run()).toEqual([{business:'MBM',status:'sent'}])
+  expect(await run()).toEqual([])
+  expect(io.send).toHaveBeenCalledOnce()
+  expect(io.post).toHaveBeenCalledOnce()
+})
+
+it('accepts a matching numeric permalink and Graph timestamp',async()=>{
+  native.created_time=new Date(Math.floor(Date.parse(native.created_time)/1000)*1000).toISOString()
+  await pg.query('update page_comments set created_time=$1',[native.created_time])
+  await pair(notice.replace('pfbid123','200001'))
+  await pg.exec(`update messenger_messages set raw=jsonb_set(raw,'{message,created_time}',
+    to_jsonb(replace(raw#>>'{message,created_time}','.000Z','+0000')))`)
+  expect(await run()).toEqual([{business:'MBM',status:'sent'}])
+})
+
+it.each([
+  [notice.replace('300001','3000010'),message,1000],
+  [notice.replace(page,'888888'),message,1000],
+  [notice.replace('pfbid123','999999'),message,1000],
+  [notice.replace('300001','999999&comment_id=300001'),message,1000],
+  [notice.replace('www.facebook.com','www.facebook.com.example.com'),message,1000],
+  [notice.replace('Facebook created','Someone created'),message,1000],
+  [notice,message+'!',1000],[notice,message,0],[notice,message,-1000],[notice,message,61000],
+])('requires the exact permalink, mirror and timing · %#', async(opener,copy,delay)=>{
+  await pair(opener,copy,delay)
+  expect(await run()).toEqual([])
+  expect(io.get).not.toHaveBeenCalled()
+})
+
+it.each([
+  "delete from messenger_messages where mid='notice'",
+  "delete from messenger_messages where mid='mirror'",
+  "update messenger_messages set direction='out' where mid='notice'",
+  "update messenger_messages set is_echo=true where mid='mirror'",
+  "update messenger_messages set app_id='app'",
+  "update messenger_messages set raw=null",
+  "update messenger_messages set attachments='[{}]'",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,from,id}','\"other\"')",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,attachments}','[{}]')",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,created_time}','\"invalid\"')",
+  "update messenger_messages set raw=jsonb_set(raw,'{message,is_edited}','true')",
+  "update messenger_messages set raw=jsonb_set(raw,'{_akmez_history,source}','\"other\"')",
+  "update messenger_messages set raw=jsonb_set(raw,'{_akmez_history,liveWebhookSeen}','true')",
+  "update messenger_messages set raw=jsonb_set(raw,'{_akmez_history,attachmentsTruncated}','true')",
+  "insert into messenger_messages select page_id,psid,'earlier',now()-interval '25 hours','out','prior' from messenger_messages limit 1",
+  "insert into messenger_messages select page_id,psid,'extra',now(),'in','question' from messenger_messages limit 1",
+  "insert into messenger_messages select page_id,psid,'extra',now(),'out','answered' from messenger_messages limit 1",
+  "insert into recruitment.applicants(business,channel,contact,name) values('MBM','messenger','"+from+"','Example')",
+  "insert into inbox_thread_stars select 'messenger:'||page_id||':'||psid from messenger_messages limit 1",
+])('holds all incomplete, mixed or handled private history · %#',async sql=>{
+  await pair()
+  await pg.exec(sql)
+  expect(await run()).toEqual([])
+  expect(io.get).not.toHaveBeenCalled()
+})
+
+it.each(['delete from messenger_messages','update messenger_messages set body=body'])(
+  'rechecks chat evidence after the native read · %#',async sql=>{
+    await pair()
+    io.get.mockImplementationOnce(async()=>{ await pg.exec(sql); return native })
+    expect(await run()).toEqual([])
+    expect(io.get).toHaveBeenCalledOnce()
+    expect(io.send).not.toHaveBeenCalled()
+  })
+
+it.each(['private','different'])('stops the public note if extra private activity appears · %s',async mid=>{
+  await pair()
+  io.send.mockImplementationOnce(async()=>{
+    await history(mid,'follow up',40000)
+    return {ok:true,messageId:'private'}
+  })
+  expect(await run()).toEqual([{business:'MBM',status:'uncertain'}])
+  expect(io.post).not.toHaveBeenCalled()
+  expect(await run()).toEqual([])
+  expect(io.send).toHaveBeenCalledOnce()
+})
+
+it.each([
+  [{id:null},'native_comment_missing'], [{id:'other'},'native_comment_mismatch'],
+  [{from:null},'native_author_missing'], [{from:{id:'other'}},'native_author_mismatch'],
+] as const)('keeps native identity failures separate without recording identifiers · %#',async(delta,code)=>{
+  const output=vi.spyOn(console,'info').mockImplementation(()=>{})
+  try {
+    io.get.mockResolvedValueOnce({...native,...delta})
+    expect(await run()).toEqual([])
+    expect(new URL(io.get.mock.calls[0][0]).searchParams.get('fields')).toContain('from{id}')
+    expect(output.mock.calls[0][1]).toEqual({checked:1,attempts:0,blocked:{[code]:1}})
+    expect(io.send).not.toHaveBeenCalled()
+  } finally {output.mockRestore()}
 })

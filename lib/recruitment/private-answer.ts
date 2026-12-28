@@ -1,3 +1,4 @@
+import { riderQuestion, riderFaqReply } from './rider-faq'
 import { enquiryAnswer } from './fresh-enquiry'
 import { overlapAnswer } from './overlapping-enquiry'
 import { completesWorkPreference, workApplicationPrompt, workEnquiryReply, workPreferenceReply } from './work-pattern'
@@ -360,11 +361,17 @@ function pickupAfterRate(turns:Turn[],settings:Settings) {
 export function privateAnswer(a:RecordRow,turns:Turn[],c:Control,diary:Slot[],worker=false) {
   const t=turns[0], settings=c.settings, now=Date.now()
   const booked=a.stage==='scheduled' && a.slot_id ? diary.find(s=>s.id===a.slot_id) : undefined
-  if ((!t?.privateProof && !t?.uploadIntake && !t?.routineQuestion && !t?.staffReceipts && !t?.workPair && !t?.shiftExchange && !t?.overlap && !t?.noticeOpening) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
+  if ((!t?.riderFaq && !t?.privateProof && !t?.uploadIntake && !t?.routineQuestion && !t?.staffReceipts && !t?.workPair && !t?.shiftExchange && !t?.overlap && !t?.noticeOpening) || settings.mode!=='automatic' || !settings.collect || settings.intake!=='open' ||
       a.owner_id || a.owner_name || a.details || !a.contact || !['whatsapp','messenger'].includes(a.channel) ||
       (!booked && (a.stage!=='new' || a.slot_id)) || (booked && (!booked.end || Date.parse(booked.end)<=now)) ||
       !(+t.received<=now && now-+t.received<maxWait) || (t.storedReason && t.storedReason!==t.reason) ||
       (worker ? t.reason!==PRIVATE_REVIEW : t.reason!==null && !oldReasons.has(t.reason))) return null
+  if (riderQuestion(turns)) {
+    if (t.status || t.team || t.claimed || t.reply || t.sent_at || t.outbound_id || t.received<=c.mode_since ||
+        turns.some(x=>x.restricted || x.resolved || x.unsafeHistory || x.reviewProof==='failed')) return null
+    const draft=riderFaqReply(turns,settings,booked)
+    return draft && !turns.some(x=>x.reply===draft) ? {draft,count:1,history:turns} : null
+  }
   if (t.uploadIntake) {
     const {count,draft}=t.uploadIntake
     if (booked || !settings.faq || t.status || t.team || turns.slice(0,count).some(x=>x.received<=c.mode_since)) return null

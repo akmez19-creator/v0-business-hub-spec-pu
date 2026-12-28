@@ -52,6 +52,7 @@ function question(c: Comment) {
       !/^(?:i am |am |i m |im )?interested(?: (?:more )?(?:details?|info)| (?:and )?i have my (?:own )?(?:car|van|bike|motorcycle|scooter|motorbike))?$/.test(s) &&
       !/^(?:inbox(?: me)? (?:i )?have (?:my )?own (?:car|van|motorbike|motorcycle|moto|scooter|vehicle|bike)|(?:there )?(?:please |kindly )?inbox (?:me )?(?:your|the) (?:work )?conditions)$/.test(s) &&
       !/^(?:interesting i have my (?:own )?(?:car|motorcycle|motorbike|scooter|van|vehicle|bike)|bonjou ?r j ?ai ma (?:moto|noto))$/.test(s) &&
+      !/^(?:is part time avaible|i m interessted)$/.test(s) &&
       !/^(?:i want to apply(?: for a job)?|how (?:can|do) i apply|(?:is )?(?:part|full) ?time(?: work)?(?: possible| available| only)?)$/.test(s) &&
       !/^(?:mo (?:anvi|le) vinn? (?:enn )?(?:livreur|rider|contractor)|je (?:veux|souhaite) travailler comme livreur)$/.test(s) &&
       !/^(?:(?:i am |i m )?interested (?:for|in)|i want to (?:be|apply as)|can i apply as) (?:a )?(?:delivery )?contractor$/.test(s)) return null
@@ -90,13 +91,58 @@ const untouchedHold = `
           'productName','amount','qty','deliveryDate','notes']='{}'::jsonb)))
   )`
 
+// Business Suite sometimes copies the original comment into a new chat.
+// Only disregard the complete two-row Graph history. A live webhook,
+// another message, or a change to either row invalidates this exception.
+// The confirmed private receipt can appear as an echo during the note check.
+const privateHistory = `
+  with recent as materialized (
+    select m.mid,m.body,m.created_at,m.xmin::text as version,
+      coalesce(m.direction='in' and m.is_echo is false and m.app_id is null
+        and m.mid<>'' and m.mid not like 'local-%'
+        and m.created_at between c.created_time and clock_timestamp()
+        and m.created_at=date_trunc('milliseconds',m.created_at)
+        and m.raw#>>'{_akmez_history,source}'='meta_graph'
+        and coalesce(m.raw#>>'{_akmez_history,liveWebhookSeen}','false')='false'
+        and coalesce(m.raw#>>'{_akmez_history,attachmentsTruncated}','false')='false'
+        and (m.raw-array['_akmez_history','message'])='{}'::jsonb
+        and (m.raw->'message')-array['id','from','message','created_time','attachments']='{}'::jsonb
+        and m.raw#>>'{message,id}'=m.mid and m.raw#>>'{message,from,id}'=c.author_id
+        and m.raw#>>'{message,message}'=m.body
+        and replace(m.raw#>>'{message,created_time}','+0000','Z') in (
+          to_char(m.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+          case when m.created_at=date_trunc('second',m.created_at)
+            then to_char(m.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') end)
+        and coalesce(m.attachments::jsonb,'null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb)
+        and coalesce(m.raw#>'{message,attachments}','null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb),
+        false) as intact
+    from public.messenger_messages m where m.page_id=c.page_id and m.psid=c.author_id
+      and (m.mid=$5::text and m.direction='out' and m.created_at>=c.created_time
+        and m.body=(select reply_text from public.inbox_ai_agent_actions where id=$6 and provider_message_id=$5)) is not true
+    order by m.created_at desc limit 3
+  )
+  select array_agg(mid||':'||version order by mid) as versions,
+    count(*)=0 or (count(created_at)=count(*) and max(created_at)<=clock_timestamp()-interval '24 hours')
+    or (count(*)=2 and bool_and(intact) and exists (
+      select from recent opener join recent mirror on opener.mid<>mirror.mid
+      where mirror.body=c.message and mirror.created_at>opener.created_at
+        and mirror.created_at<=opener.created_at+interval '60 seconds'
+        and opener.body ~ ('^Facebook created this chat because [^[:cntrl:]/?&:]+ commented on your post[.][[:space:]]+'
+          ||'https://(www[.])?facebook[.]com/permalink[.]php[?]story_fbid=(pfbid[A-Za-z0-9]+|[0-9]+)'
+          ||'&id=[0-9]+&comment_id=[0-9]+$')
+        and (opener.body like '%?story_fbid=pfbid%' or
+          substring(opener.body from '[?]story_fbid=([0-9]+)&')=split_part(c.post_id,'_',2))
+        and split_part(opener.body,'&id=',2)=c.page_id||'&comment_id='||split_part(c.comment_id,'_',2)
+    )) as safe
+  from recent`
+
 // Use one set of conditions for selection, reservation and the optional
 // public note. Every failed check has a code-only category for diagnostics.
 const inspected = `
   select s.business,c.comment_id,c.page_id,c.author_id,c.post_id,c.message,c.created_time,c.updated_at,
     coalesce(c.ad_id,ad.ad_id) as ad_id,coalesce(c.product,ad.product) as product,ad.ad_id as linked_ad,
     r.settings->'adIds' as ad_ids,r.mode_since,g.updated_at as config_at,
-    h.id::text as prior_id,h.xmin::text as prior_version,
+    h.id::text as prior_id,h.xmin::text as prior_version,history.versions as private_versions,
     case
       when not exists (select from public.profiles where id=$3 and approved is true and role='marketing_agent' and email=$4)
         then 'identity'
@@ -117,8 +163,7 @@ const inspected = `
         or exists (select from public.page_comments q where q.page_id=c.page_id and q.author_id=c.author_id
           and q.comment_id<>c.comment_id and q.created_time>clock_timestamp()-interval '24 hours') then 'other_comment'
       when exists (select from recruitment.applicants where channel='messenger' and business=s.business and contact=c.author_id)
-        or exists (select from public.messenger_messages where page_id=c.page_id and psid=c.author_id
-          and created_at>clock_timestamp()-interval '24 hours' and mid is distinct from $5::text) then 'private_thread'
+        or history.safe is not true then 'private_thread'
       when exists (select from public.inbox_ai_agent_thread_controls where thread_key=any(k.keys) and paused)
         or exists (select from public.inbox_thread_marks where thread_key=any(k.keys))
         or exists (select from public.inbox_thread_stars where thread_key=any(k.keys))
@@ -140,6 +185,7 @@ const inspected = `
   left join public.page_post_ads ad on ad.post_id=c.post_id
   left join public.inbox_ai_agent_actions h on $6::bigint is null
     and h.thread_key='comment:'||c.comment_id and h.inbound_message_id=c.comment_id
+  cross join lateral (${privateHistory}) history
   cross join lateral (select array['comment:'||c.comment_id,'messenger:'||c.page_id||':'||c.author_id] as keys) k
   where ($2::text is null or c.comment_id=$2)
     and c.created_time>=clock_timestamp()-interval '24 hours' and c.platform='facebook'
@@ -168,10 +214,13 @@ type Native = {
   parent?: unknown, attachment?: unknown, can_reply_privately?: boolean, comment_count?: number
 }
 async function nativeBlock(page: FbPage, c: Comment, privateStep: boolean) {
-  const fields = 'id,message,from,created_time,is_hidden,parent,attachment,can_reply_privately,comment_count'
+  const fields = 'id,message,from{id},created_time,is_hidden,parent,attachment,can_reply_privately,comment_count'
   const data = await fbGet<Native>(GRAPH + '/' + c.comment_id + '?' + new URLSearchParams({ fields, access_token: page.access_token }),
     { cacheTtl: 0, staleWhenLimited: false, timeoutMs: 5000 })
-  if (data.id !== c.comment_id || data.from?.id !== c.author_id) return 'native_identity'
+  if (!data.id) return 'native_comment_missing'
+  if (data.id !== c.comment_id) return 'native_comment_mismatch'
+  if (!data.from?.id) return 'native_author_missing'
+  if (data.from.id !== c.author_id) return 'native_author_mismatch'
   if (data.message !== c.message || Date.parse(data.created_time ?? '') !== c.created_time.getTime()) return 'native_changed'
   if (data.is_hidden !== false || data.parent != null || data.attachment != null || data.comment_count !== 0) return 'native_context'
   return privateStep && data.can_reply_privately !== true ? 'private_unavailable' : null
