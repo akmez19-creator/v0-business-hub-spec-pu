@@ -81,7 +81,7 @@ async function originalOpening(c: Candidate, message: LeadMessage, actionId: num
 
 // The model must already be asking for the missing product. Never turn an
 // unverified offer into a support answer or copy text from another chat.
-export async function eligibleProductQuestion(c: Candidate, messages: LeadMessage[], assist: AssistResponse): Promise<boolean> {
+export function productQuestionDraft(c: Candidate, messages: LeadMessage[], assist: AssistResponse): boolean {
   const { thread } = c
   const { channel } = thread
   const message = messages[0]
@@ -108,7 +108,14 @@ export async function eligibleProductQuestion(c: Candidate, messages: LeadMessag
   } else if (order.contact1) return false
   const draft = assist.reply?.trim() ?? ''
   if (!/^(?:(?:hi|hello)[!,]? )?(?:which|what) (?:product|item) (?:would you like(?: to (?:order|buy))?|do you (?:want|mean)|are you (?:asking about|interested in))(?: please)?\?$/i.test(draft)) return false
-  const text = message.text.trim()
+  return true
+}
+
+// This check handles only static rules. Opted-in held phrases require a separate lock.
+export async function eligibleProductQuestion(c: Candidate, messages: LeadMessage[], assist: AssistResponse): Promise<boolean> {
+  const channel = c.thread.channel
+  if (channel === 'comment' || !productQuestionDraft(c, messages, assist)) return false
+  const text = messages[0].text.trim()
   return quantityRequest(text) || (staffQuestionCandidate(text) && await staffProductQuestion(c.business.code,channel,text))
 }
 

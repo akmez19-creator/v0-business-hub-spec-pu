@@ -7,7 +7,7 @@ import { holdKey } from './provider-retry'
 
 const io = vi.hoisted(() => ({
   record: vi.fn(), amend: vi.fn(), draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
-  verifyFirst: vi.fn(), heads: vi.fn(), fresh: vi.fn(), released: vi.fn(), manual: vi.fn(),
+  liveRule: vi.fn(), reserve: vi.fn(), verifyFirst: vi.fn(), heads: vi.fn(), fresh: vi.fn(), released: vi.fn(), manual: vi.fn(),
   read: vi.fn(), markRead: vi.fn(), release: vi.fn(),
   forbidden: vi.fn(() => { throw new Error('No network, fresh orders or unrelated business operations in recovery checks') }),
 }))
@@ -15,6 +15,7 @@ const io = vi.hoisted(() => ({
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/recruitment/lookup', () => ({ recruitmentSignal: async () => false }))
 vi.mock('@/lib/messenger/pg', () => ({ connectInboxDatabase: async () => ({query:io.verifyFirst,end:async()=>{}}) }))
+vi.mock('./live-product-question',()=>({liveProductRule:io.liveRule,reserveLiveQuestion:io.reserve}))
 vi.mock('./queue-heads', () => ({ readQueueHeads: io.heads }))
 vi.mock('./identity', () => ({ ensureAiAgentUser: async () => ({ userId: 'agent', email: 'agent@example.invalid' }) }))
 vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ userId: 'agent', cookieHeader: '' }) }))
@@ -89,6 +90,8 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-21T05:00:00Z'))
   vi.resetAllMocks()
   vi.stubGlobal('fetch', io.forbidden)
+  io.liveRule.mockResolvedValue(null)
+  io.reserve.mockImplementation(io.forbidden)
   io.verifyFirst.mockImplementation(io.forbidden)
   io.fresh.mockImplementation(io.forbidden)
   io.released.mockResolvedValue([])
@@ -522,4 +525,51 @@ it('leaves provider recovery in charge of a due provider hold even with producti
   expect(io.claim).toHaveBeenCalledTimes(1)
   expect(io.verifyFirst).not.toHaveBeenCalled()
   expect(io.send).not.toHaveBeenCalled()
+})
+
+it.each([true,false])('requires a final reservation for an approved phrase, without order effects (%s)',async allowed=>{
+  const item=quantityOpening()
+  item.row.snippet=item.messages[0].text='Can I buy one?'
+  io.liveRule.mockResolvedValue({id:'approval',phrase:'can i buy one',area:'sales',activatedAt:ago(10)})
+  io.reserve.mockResolvedValue(allowed)
+  const result=await pass()
+  expect(io.reserve).toHaveBeenCalledTimes(1)
+  expect(result.sent).toBe(allowed?1:0)
+  expect(result.held).toBe(allowed?0:1)
+  expect(io.record).not.toHaveBeenCalled()
+  expect(io.amend).not.toHaveBeenCalled()
+  if(allowed){
+    expect(io.send).toHaveBeenCalledExactlyOnceWith(expect.anything(),expect.objectContaining({
+      body:expect.objectContaining({text:'Which product would you like? You can send the name or a photo.',
+        audit:expect.objectContaining({orderAction:'none',aiOrder:null,sentOrder:null})}),
+    }))
+    expect(io.settle).toHaveBeenCalledWith(101,expect.objectContaining({decision:'sent',order:null,deliveryId:null,
+      assist:expect.objectContaining({liveWordingId:'approval'})}))
+  } else {
+    expect(io.send).not.toHaveBeenCalled()
+    expect(io.settle).not.toHaveBeenCalled()
+  }
+})
+it('never checks live wording for a provider retry',async()=>{
+  const item=quantityOpening()
+  item.row.snippet=item.messages[0].text='Can I buy one?'
+  item.hold.inboundMessageId='unclaimed'
+  item.hold.decidedAt=ago(12)
+  item.provider=true
+  expect((await pass()).held).toBe(1)
+  expect(io.liveRule).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('keeps the reservation as a visible hold when an approved reply has uncertain delivery',async()=>{
+  const item=quantityOpening()
+  item.row.snippet=item.messages[0].text='Can I buy one?'
+  io.liveRule.mockResolvedValue({id:'approval',phrase:'can i buy one',area:'sales',activatedAt:ago(10)})
+  io.reserve.mockResolvedValue(true)
+  io.send.mockResolvedValue({ok:true,body:{success:true,savedLocally:false}})
+  expect((await pass()).held).toBe(1)
+  expect(io.send).toHaveBeenCalledTimes(1)
+  expect(io.settle).not.toHaveBeenCalled()
+  expect(io.release).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
 })

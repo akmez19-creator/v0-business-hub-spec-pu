@@ -5,6 +5,10 @@ import type { Client } from 'pg'
 export const HOURLY_REPLY_LIMIT = 240
 export const PERSONAL_BASE = 5
 // Only explicitly deferred, unattempted turns can return to the worker.
+// A rule-bound turn keeps its own durable marker until the claim. A
+// queued reply must never fall through to the generic recovery reader.
+export const LIVE_OPENING='Queued for a verified recruitment clarification.'
+export const LIVE_HELD='No clarification sent. Check the original enquiry and approved wording.'
 export const WAITING = 'Recruitment reply queued. Waiting for sending capacity.'
 export const RECHECK = 'Queued for a fresh Recruitment AI check.'
 export const RECHECK_QUOTE = 'Queued for a verified Recruitment question check.'
@@ -48,7 +52,7 @@ export async function pendingReplies(db:Client) {
     join recruitment.turns t on t.applicant_id=a.id
     cross join recruitment.control c
     where c.singleton and c.settings->>'mode'='automatic' and a.owner_id is null
-    and (t.reason=$1 or (t.reason in ($5,$6,$7,$8,$9) and t.reply is null and
+    and (t.reason in ($1,$10) or (t.reason in ($5,$6,$7,$8,$9) and t.reply is null and
       ((a.stage='new' and a.slot_id is null) or (t.reason in ($7,$9) and a.stage='scheduled' and a.slot_id is not null))
       and (select count(*) from recruitment.turns p where p.applicant_id=a.id and p.claimed>now()-interval '1 hour')<$3
       and c.settings->>'intake'='open' and c.settings->>'collect'='true'))
@@ -59,7 +63,7 @@ export async function pendingReplies(db:Client) {
       and not (t.reason=$9 and ${workPairCandidateSql}))
     and (select count(*) from recruitment.turns where claimed>now()-interval '1 hour')<$2
     order by limited, t.received, t.inbound_id
-    limit $4`,[WAITING,HOURLY_REPLY_LIMIT,PERSONAL_BASE,queueBatch+Math.floor(HOURLY_REPLY_LIMIT/PERSONAL_BASE),RECHECK,RECHECK_QUOTE,FOLLOWUP,CHANNEL_REVIEW,PRIVATE_REVIEW])
+    limit $4`,[WAITING,HOURLY_REPLY_LIMIT,PERSONAL_BASE,queueBatch+Math.floor(HOURLY_REPLY_LIMIT/PERSONAL_BASE),RECHECK,RECHECK_QUOTE,FOLLOWUP,CHANNEL_REVIEW,PRIVATE_REVIEW,LIVE_OPENING])
   return pendingBatch(rows.rows, Math.floor(Date.now()/60000))
 }
 

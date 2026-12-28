@@ -7,7 +7,7 @@ import { bookable } from './contract'
 import { planRecruitmentReply } from './routing'
 import { explainReview, INTAKE_RECEIPTS } from './application'
 import { applicantFacts, conversation } from './conversation'
-import { workPairCandidateSql, PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
+import { workPairCandidateSql, LIVE_OPENING, PRIVATE_REVIEW, PRIVATE_HELD, CHANNEL_REVIEW, CHANNEL_HELD, attachmentHold, CHECKED, FOLLOWUP, FOLLOWUP_HELD, HOURLY_REPLY_LIMIT, PERSONAL_BASE, RECHECK, RECHECK_QUOTE, WAITING, maxWait, reviewing } from './pending'
 import { verifiedClosing } from './verified-closings'
 import { licenceContinuation } from './licence-continuation'
 import { privateAnswer, isTentativeVisit, isLaterInterviewRequest } from './private-answer'
@@ -281,6 +281,7 @@ export async function readDesk(db:Client, actor:Actor):Promise<Desk> {
     let reason=finished || staffAnswered ? null : verified==='failed'
       ? 'WhatsApp reported a failed send. Check the original conversation.'
       : p.reason===CHECKED ? 'Automatic review ended without a verified reply.' : p.reason
+    if (reason===LIVE_OPENING) reason=WAITING
     if (reason===WAITING || reviewing(reason)) {
       const age=Date.now()-last.received.getTime()
       if (c.settings.mode==='automatic' && !a.owner_id && !last.status && !last.restricted && !last.claimed &&

@@ -29,13 +29,15 @@ function existingJob(text:string) {
   return classifyRecruitment({text,recentJob:false})!=='other'||topicCandidate(text)
 }
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex')
-export function replay(sample:Sample,until:Date) {
+export function replay(sample:Sample,until:Date,active:readonly {phrase:string}[]=[]) {
+  // Exact rules do not overlap. Never offer a paid review for an active phrase.
+  const live=new Set(active.map(r=>r.phrase))
   const rows=[...sample.sales,...sample.rider].map(row=>({...row,canonical:normalizeWording(row.text),before:result(row.text,approved)}))
   const found=discover(rows.filter(r=>r.held).map(r=>r.canonical))
   const candidates=[...suggestions,...found].flatMap(({id,area,title,phrases})=>{
     const other:Area=area==='sales'?'rider':'sales'
     // Never re-propose phrases already covered by the current handler.
-    const possible=phrases.filter(text=>!existingJob(text) && !result(text,approved)[area] && !result(text,approved)[other])
+    const possible=phrases.filter(text=>!live.has(text) && !existingJob(text) && !result(text,approved)[area] && !result(text,approved)[other])
     if (!possible.length) return []
     const evidence=rows.filter(r=>r.held && possible.includes(r.canonical) && (area!=='sales'||r.source==='sales'))
     const independent=new Map<string,Set<string>>()

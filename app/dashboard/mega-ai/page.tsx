@@ -64,14 +64,19 @@ async function viewContent(userId:string,params:Params) {
       console.error('[mega-ai] Case review unavailable',typeof code==='string' && /^[0-9A-Z]{5}$/.test(code)?code:'unknown')
       return null
     })
-    return <CaseReview report={report} key={report?.at}/>
+    // Local comparison only. Never start a paid review from a page load.
+    const fixes=report?.channelChecks ? await runReplay(userId)
+      .then(r=>r.candidates.filter(p=>p.supported && !p.regressions).map(({id,title,area,threads,scenarios})=>
+        ({id,title,area,threads,scenarios}))).catch(()=>null) : null
+    return <CaseReview report={report} fixes={fixes} key={report?.at}/>
   }
   if (params.view==='fixes') {
     const [report,access]=await Promise.all([
       runReplay(userId).catch(()=>null),
       params.check==='access'?checkModelAccess():null,
     ])
-    return <ReviewPanel key={report?.version} report={report} access={access}/>
+    const initialId=typeof params.proposal==='string'?params.proposal:undefined
+    return <ReviewPanel key={report?.version} initialId={initialId} report={report} access={access}/>
   }
   const snapshot=await loadSnapshot(userId).catch(()=>{
     console.error('[mega-ai] Read-only summary unavailable')

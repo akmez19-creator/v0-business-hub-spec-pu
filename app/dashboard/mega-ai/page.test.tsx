@@ -93,3 +93,21 @@ it('does not check provider access on routine views, reports limited access hone
   views.replay.mockRejectedValueOnce(Error('offline'))
   expect(renderToStaticMarkup(await page('fixes',{tab:'wording'}))).toContain('No tests ran')
 })
+it('only offers review links for tested supported proposals, with no provider requests or transcript exposure',async()=>{
+  const at='2026-12-27T10:00:00Z'
+  views.cases.mockResolvedValue({at,until:at,channelChecks:true,sales:1,applicants:0,threads:1,rows:[],plans:[],recovery:null,jobs:null})
+  const fix={id:'buy-one-or-two',title:'Ask about the exact product',area:'sales',threads:3,scenarios:31,
+    supported:true,regressions:0,patch:'private-check'}
+  views.replay.mockResolvedValueOnce({candidates:[fix,{...fix,id:'unsafe',regressions:1},{...fix,id:'unsupported',supported:false}]})
+  const result=renderToStaticMarkup(await page('fixes'))
+  expect(result).toContain('Review fix')
+  expect(result).toContain('tab=wording&amp;proposal=buy-one-or-two')
+  expect(result).toContain('3 separate chats')
+  expect(result).not.toMatch(/private-check|unsafe|unsupported/)
+  expect(views.access).not.toHaveBeenCalled()
+  views.replay.mockRejectedValueOnce(new Error('timeout'))
+  const failed=renderToStaticMarkup(await page('fixes'))
+  expect(failed).toContain('Case review')
+  expect(failed).toContain('comparison is unavailable')
+  expect(failed).not.toContain('Review fix')
+})

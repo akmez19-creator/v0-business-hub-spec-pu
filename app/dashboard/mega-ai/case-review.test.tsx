@@ -89,7 +89,7 @@ it('uses admin-only read transactions, surfaces incomplete coverage, and accepts
   expect(m.sales).toHaveBeenLastCalledWith(expect.anything(),new Date(at))
   const html=renderToStaticMarkup(<CaseReview report={report}/>)
   for(const str of ['2 cases','Sales holds','Recruitment reviews','4 sent','1 without a verified send','1 pending or uncertain','?hold=1',
-    '?view=case&amp;action=1','?applicant='+person.id,'Test wording changes']) expect(html).toContain(str)
+    '?view=case&amp;action=1','?applicant='+person.id,'Check for fixes']) expect(html).toContain(str)
   expect(html).not.toMatch(/opaque-no-export|Private Person|Private text|secret details/)
 })
 it('keeps the holds visible on channel failure and never reports missing evidence as no reply',async()=>{

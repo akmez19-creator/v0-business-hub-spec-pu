@@ -51,8 +51,11 @@ export async function freshJobClue(input: {
     if (rows.length!==1) return false
     const row=rows[0]
     const {verifiedOpening}=await import('./verified-opening')
-    return await verifiedOpening(db as import('pg').Client,{channel:input.channel,owner:String(row.owner),
-      contact:String(row.contact),id:input.inboundId,body:input.text,created_at:row.created_at as Date})
+    const original={channel:input.channel,owner:String(row.owner),contact:String(row.contact),id:input.inboundId,
+      body:input.text,created_at:row.created_at as Date}
+    if (await verifiedOpening(db as import('pg').Client,original)) return true
+    const {salesOpening}=await import('./live-opening')
+    return await salesOpening(db as import('pg').Client,original)
   } catch { return false }
   finally { await owned?.end().catch(()=>{}) }
 }

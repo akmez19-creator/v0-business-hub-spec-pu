@@ -2,16 +2,17 @@ import 'server-only'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { panelSecret } from '@/lib/admin-account-panel/context'
 import { actorFor, transaction } from '@/lib/recruitment/store'
+import { ruleState } from './rule-store'
 import { readHistory } from './history'
 import { replay, type Replay, type Proposal } from './replay'
 import { assessFixes, MEGA_MODEL } from './openai-review'
 
 export async function runReplay(userId:string, until=new Date()) {
-  const sample=await transaction(async db=>{
+  const {sample,active}=await transaction(async db=>{
     if ((await actorFor(db,userId)).role!=='admin') throw Error('Admin required')
-    return readHistory(db,until)
+    return {sample:await readHistory(db,until),active:(await ruleState(db)).active}
   },true)
-  return replay(sample,until)
+  return replay(sample,until,active)
 }
 
 function sign(purpose:'recommend'|'approve', payload:unknown) {
@@ -42,13 +43,20 @@ export async function reviewChanges(userId:string, report:Replay) {
 
 export type Reviews=Awaited<ReturnType<typeof reviewChanges>>
 
-// A signed download records a decision about a specific patch only. No
-// source or account updates, no queue writes, and no deployment authority.
-export function approveChange(userId:string,report:Replay,id:string,proof:string) {
+export function verifiedRecommendation(userId:string,report:Replay,id:string,proof:string) {
   const p=report.candidates.find(p=>p.id===id && p.supported)
   if (!p || !/^[a-f0-9]{64}$/.test(proof)) return null
   const context=scope(userId,report,p)
   if (!timingSafeEqual(Buffer.from(proof), Buffer.from(sign('recommend',context)))) return null
+  return {p,context}
+}
+
+// A signed download records a decision about a specific patch only. No
+// source or account updates, no queue writes, and no deployment authority.
+export function approveChange(userId:string,report:Replay,id:string,proof:string) {
+  const verified=verifiedRecommendation(userId,report,id,proof)
+  if (!verified) return null
+  const {p,context}=verified
   const decision={...context,approvedAt:new Date().toISOString(),decision:'approved for separate release review',
     threads:p.threads,occurrences:p.occurrences,scenarios:p.scenarios,regressions:p.regressions}
   return {decision,signature:sign('approve',decision),patch:p.patch}
