@@ -7,6 +7,9 @@ import { hasCancellationClaim, isCancellationRequest } from '@/lib/inbox/cancell
 import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { classifyRecruitment, isDirectRiderApplication, isRecruitmentApplyPrompt, recruitmentGreetingLanguage } from './routing'
 import { verifiedAdTextSql } from './ad-text'
+import { jobReceiptOpeningSql } from './job-source-check'
+import { INTAKE_RECEIPTS } from './application'
+import { intakeRegionAnswer, workRegionLanguage } from './work-regions'
 import { isStaffForm, staffFormFacts } from './staff-form'
 import { endsRecruitmentExchange, isRecruitmentThanks } from './closing'
 import { reviewAfterReply } from './follow-up-replies'
@@ -21,12 +24,13 @@ import { protectedInput } from './protected-input'
 import { zoneForLocality } from '../ads-region-zones'
 
 type Channel = 'messenger' | 'whatsapp'
-type Summary = { lastFromCustomer?: boolean } & (
+type Summary = { lastFromCustomer?: boolean; productId?:string|null; product?:string|null;
+  orderOnFileAt?:string|null; latestAdAt?:string|null; latestAdId?:string|null; lastOutboundText?:string|null } & (
   { pageId: string; customer: { id: string } | null; updatedTime: string; snippet: string; snapshotMid?: string } |
   { phoneNumberId: string; waId: string; lastMessageAt: string | null; lastSnippet: string | null }
 )
 type Event = {
-  display_app?: string
+  display_app?: string; receipt_opening?:boolean; taken_over?:boolean; application_file?:boolean
   receipt_ok?: boolean; pending_delivery?: boolean
   source?: string; reviewable?: boolean; review_target?: string; edit_text?: string; blocked?: boolean
   kind: string; application_event: boolean
@@ -46,6 +50,12 @@ const scanWindow = `greatest(c.installed_at, now()-interval '2 minutes')`
 function ownershipQuery(channel: Channel) {
   const messages = channel === 'whatsapp' ? `
     select id, direction, body, created_at, ad_id, m.type as kind,
+      (${jobReceiptOpeningSql}) as receipt_opening,
+      (m.type='document' and m.raw->>'type'='document' and m.raw->>'id'=m.id and m.raw->>'from'=m.wa_id
+        and m.raw#>>'{_inbox,contentSource}'='webhook' and m.raw#>>'{document,filename}'=m.body
+        and m.body ~* '^delivery driver applicant profile [^/]{1,160}[.]pdf$'
+        and m.raw#>'{document,caption}' is null and m.raw->'context' is null
+        and coalesce(m.raw->>'imported','false')='false') as application_file,
       (status in ('delivered','read') and raw#>'{_inbox,receipts,failed}' is null) as receipt_ok,
       (raw->>'id'=id and raw->>'from'=wa_id and raw#>>'{_inbox,contentSource}'='webhook'
         and coalesce(raw#>>'{_inbox,receiptOnly}','false')='false'
@@ -109,7 +119,7 @@ function ownershipQuery(channel: Channel) {
   return `
     select p.idx, m.id, m.direction, m.body, m.created_at, m.kind, m.plain, m.original, m.provider_confirmed,
       m.ad_id as source, t.status in ('sending','unknown','failed') as pending_delivery, m.reviewable, m.review_target,
-      ${channel==='whatsapp' ? 'm.receipt_ok, m.edit_text,' : ''}
+      ${channel==='whatsapp' ? 'm.receipt_ok, m.edit_text, m.receipt_opening, m.application_file, (a.owner_id is not null or a.owner_name is not null) as taken_over,' : ''}
         (t.inbound_id is not null and (t.restricted or t.resolved or t.applicant_id is distinct from a.id
           or t.received<>date_trunc('milliseconds',m.created_at)
           or t.body<>coalesce(nullif(left(m.body,4000),''),'[Attachment]'))) as blocked,
@@ -454,6 +464,90 @@ function privateOpeningHint(row:Summary, events:Event[]) {
   if (registered) return {jobAdReview:true as const}
 }
 
+// The original referral and the messages after the most recent reply are
+// separate evidence. A click on an old ad or the contact's name cannot move
+// a customer. This fallback is only for the visible Job ad checks list.
+function applySource(row:Summary) {
+  if (!('waId' in row) || !row.lastFromCustomer || row.productId || row.orderOnFileAt ||
+      !row.latestAdId || !row.latestAdAt || !row.lastMessageAt || !/^apply now$/i.test(row.product?.trim()??'')) return false
+  const age=Date.parse(row.lastMessageAt)-Date.parse(row.latestAdAt)
+  return age>=0 && age<86_400_000
+}
+
+const vehicleLater=/^(?:but )?i (?:prefer|want|need) to (?:buy|get) my (?:own )?(?:car|vehicle|motorcycle) first(?:,? (?:then|before) (?:we can )?(?:fix(?:ed)?|make|book|schedule|arrange) (?:an? |the )?(?:appointment|interview))?(?: please)?[.!]*$/i
+const staffReceipt=/^(?:noted[.,! ]+)?will get back to you[.!]*$|^full[ -]?time(?:rs)? only[.!]*$/i
+
+function areaPreference(text:string) {
+  if (intakeRegionAnswer(text)) return true
+  const name=text.trim().toLowerCase().replace(/\s+/g,' ').replace(/[.!]+$/,'')
+  return /^(?:if possible(?: issible)?|plaines? wilhems|rose hill quatre bornes|eben|ebene)$/.test(name) ||
+    (/^[a-zÀ-ž '-]{3,50}$/i.test(name) && !!zoneForLocality(name))
+}
+
+function applyReview(row:Summary, events:Event[]) {
+  if (!('waId' in row) || !applySource(row)) return false
+  const first=events[0]
+  if (!first || first.direction!=='in' || first.taken_over ||
+      +first.created_at!==Date.parse(row.lastMessageAt!) ||
+      row.lastSnippet!==(first.body?.slice(0,200).replace(/[\ud800-\udbff]$/, '\ufffd') || '['+first.kind+']')) return false
+  const boundary=events.findIndex(e=>e.direction==='out')
+  const burst=boundary===-1 ? events : events.slice(0,boundary)
+  const source=events.find(e=>e.source)
+  const ad=source?.direction==='in' && source.registered_ad && source.source===row.latestAdId &&
+    +source.created_at===Date.parse(row.latestAdAt!) && (source.original && source.reviewable || source.receipt_opening)
+  const prompt=events[boundary], request=boundary<0 ? undefined : events[boundary+1]
+  const previous=prompt?.body?.trim()??''
+  if (burst.length===depth || prompt && (!previous || !prompt.plain || !prompt.provider_confirmed ||
+        row.lastOutboundText!==prompt.body || notice.test(previous) || prompt.id.startsWith('local-') ||
+        +first.created_at-+prompt.created_at>=86_400_000)) return false
+
+  const exact=prompt && request?.direction==='in' && request.application_event && !request.other_ad &&
+    request.outbound_id===prompt.id && request.sent_reply===prompt.body && request.created_at<prompt.created_at
+  const currentAd=ad && burst.includes(source!)
+  // A fresh job ad can follow yesterday's product enquiry. Only the new
+  // original greeting can establish the switch, never a prior product answer.
+  if (currentAd && burst.length===1 && recruitmentGreetingLanguage(first.body??'') &&
+      !first.blocked && !first.review_target && (!prompt || prompt.created_at<first.created_at)) return true
+  if (!ad && !exact) return false
+  if (!prompt || currentAd || !prompt.receipt_ok || (source && !ad)) return false
+  const region=!!workRegionLanguage(previous)
+  const receipt=INTAKE_RECEIPTS.some(line=>previous===line || previous.startsWith(line+'\n'))
+  const form=isStaffForm(previous)
+  const staff=staffReceipt.test(previous)
+  const intake=isIntakePrompt(previous) || clearStaffReply(previous) || previous===legacyReceipt
+  const pay=burst.length===2 && isRiderPayPair(burst[1].body??'',(first.body??'').replace(/[\r\n]+/g,' '),previous)
+  if (!(exact || ad && (form || staff || intake || region || receipt || pay))) return false
+  if (/\b(?:order|product|purchase|refund|commande|prix|delivery date)\b/i.test(previous)) return false
+  const seen=new Map<string,Event>()
+  for (let i=boundary-1;i>=0;--i) {
+    const m=events[i]
+    if (!m.id || seen.has(m.id) || m.blocked || m.other_ad || m.source ||
+        +m.created_at<=+events[i+1].created_at) return false
+    seen.set(m.id,m)
+    // Keep a labelled application file visible without reading its contents.
+    if (m.kind==='document' && form && m.application_event && m.application_file) continue
+    if (!m.reviewable) return false
+    if (m.kind==='reaction') {
+      if (m.review_target!==prompt.id) return false
+      continue
+    }
+    if (m.kind==='revoke' || m.kind==='edit') {
+      const target=seen.get(m.review_target??'')
+      if (!target?.plain || target.created_at>=m.created_at) return false
+      if (m.kind==='revoke') continue
+    } else if (!m.plain || (m.review_target ? m.review_target!==prompt.id : !m.original)) return false
+    const text=(m.kind==='edit'?m.edit_text:m.body)?.trim()
+    if (!text || possiblePurchase(text) || isCancellationRequest(text) || isAfterSalesMessage(text)) return false
+    if (receipt && vehicleLater.test(text)) continue
+    if (pay) continue
+    if (region && areaPreference(text)) continue
+    if (form && staffFormFacts(text)) continue
+    if (/^(?:ahh? ok|ok,? thank u|ok(?:ay)? i will let you know|let me know if i can start as soon as possible|yes \d{1,2} years? plus)[!.]*$/i.test(text)) continue
+    if (!jobAnswer(text) || protectedInput(text)) return false
+  }
+  return true
+}
+
 // A product campaign is never proof of an application. Only a complete,
 // original, unambiguous application can supersede a cached product label.
 function explicitJobHint(row:Summary, events:Event[]) {
@@ -648,7 +742,7 @@ export async function withRecruitmentOwnership<T extends Summary>(
     const business = businesses.find(b => (whatsapp ? b.phoneNumberId : b.pageId) === owner_id)
     const at = whatsapp ? row.lastMessageAt : row.updatedTime
     const incoming_at = row.lastFromCustomer && at && Number.isFinite(new Date(at).getTime()) ? at : null
-    const inspect_opening=!!incoming_at && !!openingCue((whatsapp ? row.lastSnippet : row.snippet) ?? '')
+    const inspect_opening=!!incoming_at && (applySource(row) || !!openingCue((whatsapp ? row.lastSnippet : row.snippet) ?? ''))
     return business && contact && /^\d{5,30}$/.test(contact)
       ? [{ idx, business: business.code, owner_id, contact, incoming_at, inspect_opening }] : []
   })
@@ -693,7 +787,10 @@ export async function withRecruitmentOwnership<T extends Summary>(
         const list = latestJobExchange(row, history)
         if (list === 'followup') return {...visible, jobAdFollowup:true as const}
         if (list === 'review') return {...visible, jobAdReview:true as const}
-        if (!jobAdReview(row,history)) return {...visible,...(opening ?? capturedJobHint(row,history))}
+        if (!jobAdReview(row,history)) {
+          if (applyReview(row,history)) return {...visible,jobAdReview:true as const}
+          return {...visible,...(opening ?? capturedJobHint(row,history))}
+        }
         const last=history[0]
         return last.application_event && last.kind==='text' && last.original && clearJobFollowup(last.body??'')
           ? {...visible,jobAdFollowup:true as const} : {...visible,jobAdReview:true as const}

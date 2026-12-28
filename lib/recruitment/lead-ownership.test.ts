@@ -1207,3 +1207,83 @@ it('keeps an untouched older application eligible for its display hint, never an
     expect(privateRecruitmentWaiting(await read())).toBe(true)
   }
 })
+
+const applicationReceiptText='Thanks, we’ve received your application here in the chat. I’ve noted that you’re looking for full-time work.\n\nYou’re invited to a rider interview on Tuesday.'
+const areasPrompt='Thanks, your rider interview is confirmed for Tuesday, 29 December 2026, 10:00–12:00.\nOffice\n\nWhere would you prefer to work? If you like, choose one or more of the following areas – North, Centre, West, South or East.'
+const afterAd={product:'APPLY NOW',productId:null,latestAdId:'111',latestAdAt:when(1)}
+async function jobReplies(previous:string,messages:string[]) {
+  await adReviewFixture()
+  await wa(2,previous,'out','text','read')
+  let row=whatsapp()
+  for(const [i,body] of messages.entries()) {
+    if (body==='[revoke]') row=await reviewMessage('','revoke',{revoke:{original_message_id:String(i+2)}},i+3)
+    else row=await reviewMessage(body,'text',{},i+3)
+  }
+  return {...row,...afterAd,lastOutboundText:previous}
+}
+const carFirst='But I prefer to buy my car first then we can fixed an appointment please'
+it.each<[string,string[]]>([
+  [applicationReceiptText,['Ok I will let you know',carFirst]],
+  [areasPrompt,['Plaine Wilhems','Rose Hill Quatre Bornes','Eben','If possible issible','[revoke]','If possible']],
+  [areasPrompt,['Central','[revoke]','Centre']],
+  ['Will get back to you',['Okay']],
+  ['Will get back to you',['Let me know if i can start as soon as possible']],
+  ['Full timers only',['Ok, thank u']],
+  ['Full time only',['Ahh ok']],
+  ['Thanks for the details. Do you have a valid driving licence?',['Yes 10 years plus']],
+  ['I’m sorry you had to ask twice. Working hours and the number of days per week haven’t been confirmed yet. Which days and hours would work for you?',
+    ['From 17h to 21h monday to friday?', 'Rs 75 per colis delivered? Or Rs 75 for all colis received to deliver per day']],
+])('keeps an ad follow-up waiting in job checks without inventing a reply or consent · %#',async(previous,body)=>{
+  const row=await jobReplies(previous,body)
+  const snapshot=await result(row)
+  expect(snapshot).toEqual({...row,jobAdReview:true})
+  const thread=fromWhatsApp(snapshot)
+  expect(newestConversations([thread],'job-review',Date.parse(when(20)))).toEqual([thread])
+  expect(leadWaiting24h(thread,Date.parse(when(20)))).toBe(false)
+  expect((await pg.query('select * from recruitment.turns')).rows).toHaveLength(0)
+})
+it.each<[string,string[]]>([
+  [applicationReceiptText,[carFirst+' and a wallet']],
+  [applicationReceiptText,['Where is my order?',carFirst]],
+  [applicationReceiptText,['I want to buy a fan','[revoke]',carFirst]],
+  [areasPrompt,['Please deliver to my workplace','Centre']],
+  [areasPrompt,['I want two','If possible']],
+  [areasPrompt,['Stop','If possible']],
+  [areasPrompt,['I want to cancel', 'Plaine Wilhems']],
+  ['Would you like to order one?',['If possible']],
+  ['Your order is confirmed for tomorrow.',['?']],
+  ['Will get back to you',['I want my money back','Okay']],
+  ['Yes',['Ok']],
+  ['Full time only',['Where is my parcel?']],
+])('a customer request anywhere in the current exchange stays visible · %#',async(previous,body)=>{
+  const row=await jobReplies(previous,body)
+  expect(await result(row)).toEqual(row)
+})
+it('requires current original source evidence, exact reply and no takeover for the extra review path',async()=>{
+  const row=await jobReplies(applicationReceiptText,[carFirst])
+  for (const edit of [{latestAdId:'other'}, {latestAdAt:when(0)}, {latestAdAt:when(4)}, {product:'Fan'}, {productId:'sku'},
+    {lastOutboundText:'Your order is ready'}, {orderOnFileAt:when(2)}, {lastSnippet:'If possible'}]){
+    const input={...row,...edit}
+    expect(await result(input)).toEqual(input)
+  }
+  await pg.exec("update recruitment.applicants set owner_name='Agent'")
+  try { expect(await result(row)).toEqual(row) }
+  finally { await pg.exec("update recruitment.applicants set owner_name=null") }
+  await pg.exec("update whatsapp_messages set raw=raw-'referral' where id='1'")
+  expect(await result(row)).toEqual(row)
+})
+it('a new registered greeting after an old product offer needs a check even on a merged placeholder',async()=>{
+  const body='Hello! Can I get more info on this?'
+  const previous='Would you like to order the fan?'
+  await wa(1,previous,'out','text','read')
+  await pg.exec('update recruitment.control set settings=\'{"adIds":["111"]}\'')
+  const raw={type:'unsupported',id:'2',from:person,text:{body},timestamp:String(Date.parse(when(2))/1000),
+    _inbox:{contentSource:'webhook',provisionalTimestamp:false,receiptOnly:false},
+    unsupported:{type:'unknown',raw_type:'unknown'},errors:[{code:131060}],referral:{source_type:'post',source_id:'111'}}
+  await wa(2,body,'in','unsupported')
+  await pg.query("update whatsapp_messages set status=null,ad_id='111',raw=$1 where id='2'",[raw])
+  const row={...whatsapp(body,2),...afterAd,latestAdAt:when(2),lastOutboundText:previous}
+  expect(await result(row)).toEqual({...row,jobAdReview:true})
+  await pg.exec("update whatsapp_messages set raw=raw-'text' where id='2'")
+  expect(await result(row)).toEqual(row)
+})

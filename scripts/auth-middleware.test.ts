@@ -73,7 +73,7 @@ describe('middleware route boundaries', () => {
   it.each([
     '/auth/login', '/auth/sign-up', '/auth/sign-up-success', '/auth/error', '/auth/callback',
     '/shop', '/shop/products', '/api/shop/media', '/api/webhooks/messenger',
-    '/api/cron/inbox-reconcile',
+    '/api/cron/inbox-reconcile', '/api/cron/mega-order-review',
     '/api/cron/inbox-autopilot', '/api/cron/inbox-followups', '/api/cron/ad-intelligence',
   ])('%s does not refresh an expired staff cookie', async path => {
     const { fetcher } = stalledFetch()
@@ -83,6 +83,16 @@ describe('middleware route boundaries', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('passes every configured schedule to its own handler without a staff login', async () => {
+    const { default: config } = await import('../vercel.json')
+    const { fetcher } = stalledFetch()
+    for (const { path } of config.crons) {
+      const response = await middleware(request(path, { anonymous: true, bearer: 'Bearer test-only-token' }))
+      expect(response.headers.get('x-middleware-next'), path).toBe('1')
+    }
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
   it('leaves a bearer-authenticated extension request to its own handler', async () => {
     const { fetcher } = stalledFetch()
     const response = await middleware(request('/api/extension/orders', { expired: true, bearer: 'Bearer test-only-token' }))
@@ -90,7 +100,7 @@ describe('middleware route boundaries', () => {
     expect(fetcher).not.toHaveBeenCalled()
   })
 
-  it.each(['/api/private', '/api/cron/inbox-followups/extra', '/api/cron/ad-intelligence/extra', '/api/ad-intelligence', '/api/extension-other'])('does not exempt %s from the session gate', async path => {
+  it.each(['/api/private', '/api/cron/inbox-followups/extra', '/api/cron/ad-intelligence/extra', '/api/cron/mega-order-review/extra', '/api/cron/mega-order-reviews', '/api/ad-intelligence', '/api/extension-other'])('does not exempt %s from the session gate', async path => {
     const { fetcher } = stalledFetch()
     const response = await middleware(request(path, { anonymous: true, bearer: 'Bearer not-a-session' }))
     expect(response.status).toBe(401)
