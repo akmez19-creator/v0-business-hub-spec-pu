@@ -1,6 +1,7 @@
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
 import { recruitmentSignal, freshJobClue } from './lookup'
 import { explicitRiderEnquiry, jobInterestClue } from './rider-intent'
+import { liveCandidate } from './live-opening'
 import { topicCandidate } from './topic-candidate'
 
 type Message = {
@@ -52,7 +53,7 @@ export async function jobReply(input: Parameters<typeof recruitmentSignal>[0] & 
   // Explicit applications and mixed requests do not depend on an ad lookup or
   // the next recruitment scan. Only ambiguous short replies need that context.
   const text = input.text ?? ''
-  if ((input.channel==='whatsapp' || input.channel==='messenger') && jobInterestClue(text)) {
+  if ((input.channel==='whatsapp' || input.channel==='messenger') && (jobInterestClue(text) || liveCandidate(text))) {
     if (explicitRiderEnquiry(text)) return true
     if (!input.adId && !input.adName && !input.campaignName && !input.outboundId &&
         await freshJobClue(input)) return true

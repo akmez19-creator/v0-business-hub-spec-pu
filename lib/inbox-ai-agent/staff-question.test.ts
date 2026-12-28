@@ -192,3 +192,16 @@ it('fails closed on database errors, releases the connection and never logs the 
     expect(log).not.toHaveBeenCalled()
   } finally {log.mockRestore()}
 })
+
+it('scopes just the exact live phrase to its own evidence without changing baseline or other businesses',async()=>{
+  await sample(1,1)
+  await sample(2,2)
+  await sample(3,2,{request:'I need three'})
+  await sample(4,1,{request:'Can I have 3?',answer:'Confirmed'})
+  expect(await staffEvidence(db,'MBM','whatsapp','i need three')).toEqual(ready)
+  expect(await staffEvidence(db,'MBM','whatsapp','can i have 3')).toEqual({...ready,conflicts:1,ready:false})
+  expect(await staffEvidence(db,'DBM','whatsapp','i need three')).toEqual(none)
+  expect(await staffEvidence(db,'MBM','messenger','i need three')).toEqual(none)
+  expect(await evidence()).toEqual({examples:2,agents:2,conflicts:0,ready:false})
+  expect(await staffProductQuestion('MBM','whatsapp','i need three')).toBe(false)
+})

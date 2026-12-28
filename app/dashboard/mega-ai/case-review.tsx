@@ -21,7 +21,8 @@ export function filterCases(rows:Check[],area:Area,state:string,plan:string,sear
     (!q||[r.id,r.business,r.channel,r.reason,r.detail,labels[r.state]].some(value=>value.toLowerCase().includes(q))))
 }
 
-export function CaseReview({report}:{report:CaseReport|null}) {
+type FixOption={id:string,title:string,area:'sales'|'rider',threads:number,scenarios:number}
+export function CaseReview({report,fixes}:{report:CaseReport|null,fixes?:FixOption[]|null}) {
   const [area,setArea]=useState<Area>('All')
   const [state,setState]=useState('')
   const [plan,setPlan]=useState('')
@@ -89,7 +90,25 @@ export function CaseReview({report}:{report:CaseReport|null}) {
         <p className="mt-1 text-sm font-medium">{report.jobs?'Job clarification on linked WhatsApp holds · '+report.jobs.sent+' sent · '+report.jobs.other+' without a verified send':'Recruitment clarification totals unavailable'}</p>
         <p className="mt-1 text-sm font-medium">{recovery?'Sales product clarifications on recent holds · '+recovery.sent+' sent · '+recovery.other+' pending or uncertain':'Sales clarification totals unavailable'}</p>
       </div>
-      <a href={base+'&tab=wording'} className={button+' hover:border-teal-600'}><FlaskConical size={16}/>Test wording changes</a>
+    </section>
+    <section className={panel}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-64">
+          <h2 className="font-semibold">Wording fixes</h2>
+          <p className={quiet}>{!fixes?'The comparison is unavailable. Check again before activating a fix.':
+            fixes.length?'These changes passed the seven-day comparison. Each needs an AI review and a separate admin decision.':
+            'No repeated phrase passed all checks in the seven-day sample. Individual cases still have next steps below.'}</p>
+        </div>
+        <a href={base+'&tab=wording'} className={button+' border-teal-800 bg-teal-800 text-white hover:bg-teal-900'}><FlaskConical size={16}/>Check for fixes</a>
+      </div>
+      {fixes?.map(fix=><div key={fix.id} className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+        <div className="min-w-0 flex-1 basis-64">
+          <p className="text-sm font-semibold">{fix.title}</p>
+          <p className={quiet}>{fix.area==='sales'?'Sales':'Recruitment'} · {fix.threads} separate chats · {fix.scenarios} test cases</p>
+        </div>
+        <a className={button+' bg-teal-800 text-white hover:bg-teal-900'} href={base+'&tab=wording&proposal='+encodeURIComponent(fix.id)}>Review fix<ArrowUpRight size={16}/></a>
+      </div>)}
+      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">An admin can activate one tested phrase or undo it. The existing Sales and Recruitment checks still decide whether a reply can go out.</p>
     </section>
     <div className="flex flex-wrap gap-2" aria-label="Teams">
       {filters.map(label=><button key={label} type="button" className={button+(area===label?' border-teal-800 bg-teal-800 text-white':' bg-card')}

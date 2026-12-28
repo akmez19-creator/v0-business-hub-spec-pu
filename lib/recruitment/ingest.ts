@@ -14,6 +14,7 @@ import { classifyRecruitment, isRecruitmentAdName } from './routing'
 import { correctionScope, salesCorrections, verifiedCorrection } from './work-correction'
 import { verifiedOpening } from './verified-opening'
 import { explicitRiderEnquiry, jobInterestClue, newRoutingTurn } from './rider-intent'
+import { liveCandidate, stageOpening, queueHeldOpenings } from './live-opening'
 import { topicCandidate } from './topic-candidate'
 
 const businesses = Object.values(AUTOPILOT_BUSINESSES)
@@ -287,7 +288,17 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>},t
     const fresh=!history && kind==='other' && m.plain && !m.filename && !m.quoted &&
       newRoutingTurn(m.created_at) && m.created_at>c.mode_since && now.getTime()-m.created_at.getTime()<=600000 &&
       c.settings.intake==='open' && c.settings.collect && c.settings.mode==='automatic'
-    const opening=fresh && !m.previous_id && !m.ad && !m.ad_name && jobInterestClue(m.body)
+    const isolated=fresh && !m.previous_id && !m.ad && !m.ad_name
+    if (isolated && !recentJob && !recentSales && c.settings.faq && liveCandidate(m.body)) {
+      const name=m.name?.trim().slice(0,100)||'Applicant · '+m.contact.slice(-4)
+      const id=await correctionScope(db,null,()=>stageOpening(db,m,business.code,name))
+      if (id) {
+        latest.set(id,m.id)
+        await audit(db,null,name+' · New recruitment enquiry for clarification',id)
+      }
+      continue
+    }
+    const opening=isolated && jobInterestClue(m.body)
     const correction=fresh && explicitRiderEnquiry(m.body) && (!m.previous_id || m.prev_direction==='out' &&
       !/\b(?:cancel\w*|refund\w*|order|commande|complaint|delivery date|confirm\w*|ak[ -]?\d{5,})\b/i.test(m.previous??''))
     if (kind==='other' && !payQuestion && !afterReceipt && !((opening || correction) && await verifiedOpening(db,m))) {
@@ -337,6 +348,12 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>},t
       await audit(db,null,name+' · Work enquiry from Sales queued for verification',row.id)
     }
   })
+  // A separate admin opt-in only rechecks held rows. It cannot import old
+  // contacts, change the scan cursor or bypass the normal sending queue.
+  if (c.settings.mode==='automatic' && c.settings.intake==='open' && c.settings.collect && c.settings.faq) {
+    const queued=await correctionScope(db,0,()=>queueHeldOpenings(db))
+    if (queued) await audit(db,null,`Approved wording · ${queued} existing enquiries queued for verification`)
+  }
   const failures=await db.query(`update recruitment.turns t set status='failed',resolved=false,
     reason='WhatsApp reported a failed send. Check the original conversation before following up.'
     from recruitment.applicants a,public.whatsapp_messages w where t.applicant_id=a.id and t.channel='whatsapp'

@@ -5,6 +5,9 @@ import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
 import { confirmCorrection, correctionScope, isWorkCorrection } from './work-correction'
 import { clarifyRider } from './rider-intent'
+import { boundRule } from '@/lib/mega-ai/live-wording'
+import { confirmOpening, liveCandidate } from './live-opening'
+import { LIVE_OPENING, LIVE_HELD } from './pending'
 import { verifiedOpening } from './verified-opening'
 import { isDirectRiderPayQuestion } from './role-questions'
 import { captureSql } from './capture-notice'
@@ -169,6 +172,13 @@ function backgroundSource(a:RecordRow,c:Control) {
   return JSON.stringify([a.id,a.business,a.channel,a.contact,c.mode_since])
 }
 
+// The rule ID remains immutable if a different queue ever replaces its
+// marker. Do not let that turn fall back to a model, invitation or booking.
+async function hasOpeningBinding(db:Client,a:RecordRow,t:Turn|undefined) {
+  if (!t || t.status || a.channel==='manual' || !liveCandidate(t.body) || process.env.VERCEL_ENV!=='production') return false
+  return correctionScope(db,true,async()=>!!await boundRule(db,a.channel,t.inbound_id,a.id))
+}
+
 // Generate outside the database transaction. Re-read the application, the
 // original channel, admin switches and booking availability under lock later.
 async function readingWork(db:Client,id:string,inbound:string) {
@@ -177,7 +187,8 @@ async function readingWork(db:Client,id:string,inbound:string) {
   const a=await byId(db,id)
   if (a.stage!=='new'||a.owner_id||!a.contact||a.channel==='manual') return null
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
-  if (t?.reason===PRIVATE_REVIEW) return null
+  if (t?.storedReason===LIVE_OPENING || t?.storedReason===LIVE_HELD || t?.reason===PRIVATE_REVIEW ||
+      await hasOpeningBinding(db,a,t)) return null
   if (t?.reason===CHANNEL_REVIEW) {
     if (t.inbound_id!==inbound) return null
     const diary=await slots(db)
@@ -236,6 +247,17 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   const a=await byId(db,id)
   const turns=(await recentTurns(db,id)).get(id)??[], t=turns[0]
   const automatic='inbound' in request
+  // A rule can authorize only a first-turn clarification. Recheck the
+  // immutable binding, live rule and original under the same claim lock.
+  if (automatic && (t?.storedReason===LIVE_OPENING || t?.storedReason===LIVE_HELD)) {
+    if (turns.length!==1 || t.inbound_id!==request.inbound || request.channel || request.background ||
+        request.interpretation || request.followup || request.review || t.storedReason!==LIVE_OPENING ||
+        !await correctionScope(db,false,async()=>await confirmOpening(db,a,t,ownerOf(a),preview) &&
+          await sameExchange(db,a,turns,true))) return null
+    return {actor:null,applicant:a,inbound:t.inbound_id,text:clarifyRider,booking:null,
+      personalLimit:PERSONAL_BASE,liveOpening:true}
+  }
+  if (automatic && await hasOpeningBinding(db,a,t)) return null
   if (automatic && t?.reason===PRIVATE_REVIEW) {
     if (t.inbound_id!==request.inbound || request.channel || request.background || request.interpretation ||
         request.followup || request.review) return null
@@ -404,11 +426,11 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
   const next=await proposal(db,id,request,false)
   if (!next) {
     if ('inbound' in request) await db.query(`update recruitment.turns t set reply=null,
-      reason=case when reason=$11 then $12 when reason=$9 then $10 when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
-      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9,$11) and status is null and claimed is null and not resolved
+      reason=case when reason=$13 then $14 when reason=$11 then $12 when reason=$9 then $10 when reason=$7 then $8 when reason in ($4,$6) then $5 else 'Review this conversation before replying.' end
+      where applicant_id=$1 and inbound_id=$2 and reason in ($3,$4,$6,$7,$9,$11,$13) and status is null and claimed is null and not resolved
         and (reason<>$11 or not exists(select from recruitment.turns n where n.applicant_id=t.applicant_id
           and n.inbound_id<>t.inbound_id and n.received>=t.received and not ${workPairCandidateSql}))`,
-      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD,PRIVATE_REVIEW,PRIVATE_HELD])
+      [id,request.inbound,WAITING,RECHECK,CHECKED,RECHECK_QUOTE,FOLLOWUP,FOLLOWUP_HELD,CHANNEL_REVIEW,CHANNEL_HELD,PRIVATE_REVIEW,PRIVATE_HELD,LIVE_OPENING,LIVE_HELD])
     return null
   }
   const {actor,applicant:a,inbound,text,booking,personalLimit}=next
@@ -418,7 +440,8 @@ export async function reserve(db:Client,id:string,request:Manual|Automatic):Prom
     // Five regular replies. A window opened after intake can still get one
     // invitation and its explicit acceptance, both within the shared cap.
     if (counts.hourly>=HOURLY_REPLY_LIMIT || counts.personal>=personalLimit) {
-      await waitForCapacity(db,id,inbound,text)
+      // Live openings are already queued with their non-transferable marker.
+      if (!('liveOpening' in next)) await waitForCapacity(db,id,inbound,text)
       return null
     }
   }

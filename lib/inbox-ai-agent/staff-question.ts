@@ -24,11 +24,11 @@ function asksProduct(answer:string) {
 
 // One vote per conversation. A conflicting answer suspends the extension
 // until it leaves the recent sample. The normal Sales rules remain in force.
-export function questionEvidence(rows:Example[]) {
+export function questionEvidence(rows:Example[], rules:Wording=approved) {
   const threads=new Set<string>(), staff=new Set<string>()
   const conflicts=new Set<string>()
   for (const row of rows) {
-    if (!staffQuestionCandidate(row.request)) continue
+    if (!staffQuestionCandidate(row.request,rules)) continue
     if (threads.size>=10 && !threads.has(row.thread)) continue
     if (!row.simple || !asksProduct(row.answer)) conflicts.add(row.thread)
     else if (!threads.has(row.thread)) staff.add(row.agent)
@@ -37,13 +37,16 @@ export function questionEvidence(rows:Example[]) {
   return {examples:threads.size, agents:staff.size, conflicts:conflicts.size, ready:threads.size>=3 && staff.size>=2 && conflicts.size===0}
 }
 
-export async function staffEvidence(db:Client,business:BusinessCode,channel:Channel) {
+export async function staffEvidence(db:Client,business:BusinessCode,channel:Channel, extraPhrase?:string) {
+  // A single additional phrase can contribute evidence only for its own
+  // decision. Never widen the sample for baseline Sales or held recoveries.
+  const rules = extraPhrase ? {...approved, sales:[...approved.sales,extraPhrase]} : approved
   const source=AI_AGENT_BUSINESSES.find(b=>b.code===business)
   if (!source || (channel!=='messenger' && channel!=='whatsapp')) return questionEvidence([])
   const prefix=channel+':'+(channel==='messenger'?source.pageId:source.phoneNumberId)+':%'
   // Preserve the original 250-row sample until a three-item request is
   // approved. The SQL prefilter never substitutes for the exact check.
-  const quantities=approved.sales.some(text=>/\b(?:three|3)\b/.test(text))
+  const quantities=rules.sales.some(text=>/\b(?:three|3)\b/.test(text))
     ? '\\m(one|two|three|1|2|3)\\M' : '\\m(one|two|1|2)\\M'
   // Bind an approved staff send to a single matching Sales hold on that
   // same private thread. Skip ambiguous joins and automated sends.
@@ -61,7 +64,7 @@ export async function staffEvidence(db:Client,business:BusinessCode,channel:Chan
         from public.inbox_ai_agent_actions a where a.thread_key=r.thread_key
           and a.created_at between r.created_at-interval '30 minutes' and r.created_at)
     order by r.created_at desc, r.id desc limit 250`,[channel,prefix,business,AI_AGENT_EMAIL,quantities])
-  return questionEvidence(result.rows)
+  return questionEvidence(result.rows,rules)
 }
 
 export async function staffProductQuestion(business:BusinessCode,channel:Channel,text:string):Promise<boolean> {

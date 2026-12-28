@@ -30,8 +30,10 @@ import { queueThreads, selectCandidates, type Candidate } from './candidates'
 import { readQueueHeads, type QueueHead } from './queue-heads'
 import { assistContextChanged, decide, type AddOnTarget } from './gate'
 import { verifySalesOffer } from './sales-offers'
-import { productQuestion } from './product-question'
-import { possibleClarification, recoverProductQuestion } from './product-recovery'
+import { productQuestion, QUESTION } from './product-question'
+import { liveProductRule, reserveLiveQuestion } from './live-product-question'
+import { candidatePhrase } from '@/lib/mega-ai/live-wording'
+import { possibleClarification, recoveryCandidates, recoverProductQuestion } from './product-recovery'
 import { checkSalesAction } from './sales-policy'
 import { updateFollowups } from './followups'
 import { awaitProbe, holdKey, newProviderState, retryableHolds, scheduleProviderRecovery, servedByMainModel, takeProbe, type ProviderHold, type ProviderState } from './provider-retry'
@@ -203,7 +205,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
         const tally = summary.businesses[c.business.code]!
         const cfg = configs[c.business.code]
         try {
-          await handleCandidate({ c, expectedId: currentIds.get(c.key), releaseOnly: !queuedKeys.has(c.key), cfg, tally, http, identity: identity.userId, today, regions, previousReply: previousReplies.get(c.key) ?? null, decided, remaining, retries, provider })
+          await handleCandidate({ c, liveWordingAllowed: session.userId === identity.userId && !errors.length, expectedId: currentIds.get(c.key), releaseOnly: !queuedKeys.has(c.key), cfg, tally, http, identity: identity.userId, today, regions, previousReply: previousReplies.get(c.key) ?? null, decided, remaining, retries, provider })
         } catch (error) {
           console.error('[ai-agent] thread failed', c.key, error instanceof Error ? error.message : error)
           tally.failed++
@@ -216,13 +218,13 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
     // action before this pass. A release or provider retry always owns it.
     if (trigger === 'cron' && options.recoverProductQuestions && process.env.VERCEL_ENV === 'production' &&
         session.userId === identity.userId && spare > 0 && !errors.length && !queue.length) {
-      const eligible = selectCandidates({
+      const eligible = await recoveryCandidates(selectCandidates({
         candidates: queued.filter(c => {
           const h = heads.get(c.key)
           return h?.incoming && h.decided && !previousReplies.has(c.key) && !releasedByKey.has(c.key) &&
-            !retries.has(holdKey(c.key, h.id)) && configs[c.business.code].mode === 'live' && possibleClarification(c)
+            !retries.has(holdKey(c.key, h.id)) && configs[c.business.code].mode === 'live' && possibleClarification(c,true)
         }), configs, pausedKeys: paused, presence, decided: new Set(), inboundIdOf: () => null, limit: queued.length,
-      }).draft
+      }).draft)
       // Rotate bounded checks so a protected conversation cannot strand the rest.
       const offset = Math.floor(Date.now() / 60_000) % Math.max(1, eligible.length)
       for (const c of [...eligible.slice(offset), ...eligible.slice(0, offset)].slice(0, spare)) {
@@ -262,6 +264,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
 }
 
 type HandleArgs = {
+  liveWordingAllowed: boolean
   expectedId?: string
   releaseOnly: boolean
   c: Candidate
@@ -281,7 +284,7 @@ type HandleArgs = {
   provider: ProviderState
 }
 
-async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, identity, today, regions, previousReply, decided, remaining, retries, provider }: HandleArgs): Promise<void> {
+async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly, cfg, tally, http, identity, today, regions, previousReply, decided, remaining, retries, provider }: HandleArgs): Promise<void> {
   const skip = (reason: SkipReason) => { tally.skipped[reason] = (tally.skipped[reason] ?? 0) + 1 }
   const thread = c.thread
   // Meta is refusing this app: a Messenger or comment reply cannot go out. On 15 Nov each such turn was
@@ -326,6 +329,8 @@ async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, i
 
   // A failed claim says nothing about the provider. Release its probe slot
   // so another waiting customer can test recovery during this pass.
+  const sinceClick = Date.parse(inbound.at ?? '') - Date.parse(thread.adClickedAt ?? '')
+  const freshAd = sinceClick >= -60_000 && sinceClick <= 10 * 60_000
   let contextVersion: number | undefined
   let assist: AssistResponse
   let attempted = false
@@ -345,8 +350,6 @@ async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, i
     }
     // Check the latest topic before drafting, on retries as well as on new turns.
     const sales = salesView(transcript.messages)
-    const sinceClick = Date.parse(inbound.at ?? '') - Date.parse(thread.adClickedAt ?? '')
-    const freshAd = sinceClick >= -60_000 && sinceClick <= 10 * 60_000
     if (sales.held || (thread.channel === 'comment' && salesView([{ text: inbound.text }]).held) || await jobReply({
       channel: thread.channel, inboundId: inbound.id, text: inbound.text,
       outboundId: previousReplyId(transcript.messages),
@@ -420,9 +423,12 @@ async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, i
   let verdict = decide({ ...gate, assist })
   // Only a fresh first contact, after the ordinary reply gate has passed.
   // Never reclassify an offer or reuse a model's proposed order fields.
-  const question = verdict.kind === 'send' && !verdict.order && !retryOf && !gate.previousOutbound &&
+  const canAsk = verdict.kind === 'send' && !verdict.order && !retryOf && !gate.previousOutbound &&
     expectedId === inbound.id && assist.salesScope?.kind === 'review'
-    ? await productQuestion(c, originalMessages, assist, actionId).catch(() => null) : null
+  const ordinary = canAsk ? await productQuestion(c, originalMessages, assist, actionId).catch(() => null) : null
+  const liveRule = liveWordingAllowed && canAsk && !ordinary && cfg.mode === 'live'
+    ? await liveProductRule(c, originalMessages, assist).catch(() => null) : null
+  const question = ordinary ?? (liveRule ? QUESTION : null)
   if (question) {
     assist = { ...assist, reply: question, order: undefined, salesScope: { kind: 'support' } }
     verdict = decide({ ...gate, ordersEnabled: false, assist })
@@ -508,6 +514,11 @@ async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, i
     // draft after a change to the request or the surrounding customer run.
     if (!latest || latest.id !== inbound.id || latest.text !== inbound.text ||
         latestRunRequestsCancellation(again.messages) || salesView(again.messages).held ||
+        (candidatePhrase('rider',latest.text ?? '') && await jobReply({
+          channel: thread.channel, inboundId: latest.id, text: latest.text,
+          outboundId: previousReplyId(again.messages),
+          ...(freshAd ? { adId: thread.adId, adName: thread.adName, campaignName: thread.campaignName } : {}),
+        })) ||
         (question && (again.messages.length !== 1 || again.messages[0].attachments.length || again.messages[0].edited))) {
       await releaseClaim(actionId)
       skip('context_changed')
@@ -535,6 +546,11 @@ async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, i
     }
   }
 
+  if (liveRule && (verdict.reply !== QUESTION || verdict.order || assist.order || amendPlan)) {
+    await settleAction(actionId, { decision:'held', reason:'sales_offer_unverified', reasonDetail:'The action is outside the approved product question.' })
+    tally.held++
+    return
+  }
   let deliveryId: string | null = null
   if (verdict.order) {
     let scope: Parameters<typeof extensionBody>[2]
@@ -600,7 +616,21 @@ async function handleCandidate({ c, expectedId, releaseOnly, cfg, tally, http, i
     tally.held++
     return
   }
+  if (liveRule) {
+    if (!await reserveLiveQuestion(c, originalMessages[0], actionId, liveRule, identity).catch(() => false)) {
+      tally.held++
+      return
+    }
+    snapshot.liveWordingId = liveRule.id
+  }
   const sent = await sendReply(http, request)
+  if (liveRule && (!sent.ok || sent.body?.success !== true || sent.body.warning || sent.body.error ||
+      sent.body.savedLocally === false || sent.body.usedHumanAgentTag || sent.body.viaPrivateReply)) {
+    // Keep the non-retryable reservation visible. An ambiguous response
+    // cannot establish that a message was delivered or should be repeated.
+    tally.held++
+    return
+  }
   if (!sent.ok || !sent.body?.success) {
     await settleAction(actionId, { decision: 'failed', reasonDetail: `${sent.body?.error ?? `HTTP ${sent.status}`}${deliveryId ? ` - order ${deliveryId} was created and the customer was NOT told` : ''}`, replyText: verdict.reply, assist: snapshot, order: verdict.order, deliveryId })
     tally.failed++

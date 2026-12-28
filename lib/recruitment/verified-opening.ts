@@ -1,5 +1,6 @@
 import 'server-only'
 import type { Client } from 'pg'
+import type { LiveRule } from '@/lib/mega-ai/live-wording'
 import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { explicitRiderEnquiry, jobInterestClue, newRoutingTurn } from './rider-intent'
 
@@ -47,18 +48,22 @@ export const whatsappOpeningSql = `
 // The live scanner and the sender must see the identical original opening.
 // A short licence/vehicle clue needs an empty context. An explicit correction
 // may follow a mistaken product reply, never a complaint or order update.
-export async function verifiedOpening(db:Pick<Client,'query'>,m:Opening):Promise<boolean> {
+export async function verifiedOpening(db:Pick<Client,'query'>,m:Opening,rule?:LiveRule):Promise<boolean> {
   const wa=m.channel==='whatsapp'
+  // Only the separate, server-verified held-turn grant may predate this
+  // build. A normal approval never changes the opening time boundary.
+  const held=rule?.area==='rider' && rule.includeHeld===true && +m.created_at<Date.parse(rule.activatedAt)
+  const rules=rule?.area==='rider'?{sales:[],rider:[rule.phrase]}:undefined
   if ((!wa && m.channel!=='messenger') || !m.id || m.id.startsWith('local-') || !/^\d{5,30}$/.test(m.contact) ||
       !Object.values(AUTOPILOT_BUSINESSES).some(b=>(wa?b.phoneNumberId:b.pageId)===m.owner) ||
-      !newRoutingTurn(m.created_at) || !jobInterestClue(m.body)) return false
+      (!held && !newRoutingTurn(m.created_at)) || !jobInterestClue(m.body,rules)) return false
   const {rows}=await db.query(`${wa?whatsappOpeningSql:messenger}
     and m.created_at>=$3::timestamptz-interval '7 days'
     order by m.created_at desc limit 3`,[m.owner,m.contact,m.created_at])
   const [latest,prior,earlier]=rows
   if (!latest?.original || latest.id!==m.id || latest.direction!=='in' || latest.body!==m.body ||
       +latest.created_at!==+m.created_at) return false
-  if (!explicitRiderEnquiry(m.body)) return !prior && latest.ad===false
+  if (rule || !explicitRiderEnquiry(m.body)) return !prior && latest.ad===false
   if (!prior) return true
   if (prior.direction!=='out' || !prior.intact || !prior.body || prior.created_at>=latest.created_at ||
       (earlier && (earlier.created_at>=prior.created_at || !earlier.intact || !earlier.body))) return false

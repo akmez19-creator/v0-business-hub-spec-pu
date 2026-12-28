@@ -2,7 +2,7 @@ import 'server-only'
 import { randomBytes } from 'node:crypto'
 import type { Client } from 'pg'
 import { AI_AGENT_BUSINESSES } from '@/lib/inbox-ai-agent/contract'
-import { CHANNEL_REVIEW, FOLLOWUP, PRIVATE_REVIEW, RECHECK, RECHECK_QUOTE, WAITING, attachmentHold } from '@/lib/recruitment/pending'
+import { CHANNEL_REVIEW, FOLLOWUP, LIVE_OPENING, PRIVATE_REVIEW, RECHECK, RECHECK_QUOTE, WAITING, attachmentHold } from '@/lib/recruitment/pending'
 
 export type HistoryRow={key:string,text:string,source:'sales'|'rider',held:boolean}
 const limit=2000
@@ -120,7 +120,7 @@ const historySql=String.raw`
 export async function readHistory(db:Client,until:Date) {
   const from=new Date(until.getTime()-7*86400000)
   const {rows}=await db.query<HistoryRow>(historySql,[from,until,JSON.stringify(scopes),[...new Set(vocabulary),''],
-    salt,[CHANNEL_REVIEW,FOLLOWUP,PRIVATE_REVIEW,RECHECK,RECHECK_QUOTE,WAITING,attachmentHold],limit+1])
+    salt,[CHANNEL_REVIEW,FOLLOWUP,LIVE_OPENING,PRIVATE_REVIEW,RECHECK,RECHECK_QUOTE,WAITING,attachmentHold],limit+1])
   const sales=rows.filter(r=>r.source==='sales'),rider=rows.filter(r=>r.source==='rider')
   return {sales:sales.slice(0,limit),rider:rider.slice(0,limit),salesLimited:sales.length>limit,riderLimited:rider.length>limit}
 }

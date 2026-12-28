@@ -12,6 +12,7 @@ vi.mock('@/lib/supabase/server',()=>({createClient:async()=>({
   auth:{getUser:m.user},from:()=>({select:()=>({eq:()=>({single:m.profile})})}),
 })}))
 vi.mock('@/lib/recruitment/store',()=>({actorFor:m.actor,transaction:m.db}))
+vi.mock('@/lib/mega-ai/rule-store',()=>({ruleState:async()=>({active:[]})}))
 vi.mock('@/lib/mega-ai/history',()=>({readHistory:m.read}))
 vi.mock('@/lib/mega-ai/openai-review',async original=>({
   ...await original<typeof import('@/lib/mega-ai/openai-review')>(),assessFixes:m.model,

@@ -127,3 +127,11 @@ it('preserves clipping flags and counts, with stable results across input order'
   expect(check(...repeated).candidates[0].patchId).toBe(report.candidates[0].patchId)
   expect(JSON.stringify(report)).not.toMatch(/key-a|key-b|thread-x|CAN I BUY ONE/)
 })
+
+it('excludes active phrases from new reviews while leaving unapproved phrases eligible',()=>{
+  const sample={sales:[...repeated,sales('c','Can I buy two?'),sales('d','Can I buy two?')],rider:[],salesLimited:false,riderLimited:false}
+  const live=replay(sample,until,[{phrase:'can i buy one'}])
+  expect(live.candidates.flatMap(c=>c.phrases)).not.toContain('can i buy one')
+  expect(live.candidates.filter(c=>c.supported).flatMap(c=>c.phrases)).toContain('can i buy two')
+  expect(live.version).not.toBe(replay(sample,until).version)
+})

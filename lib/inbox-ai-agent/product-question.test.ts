@@ -5,16 +5,25 @@ import { fromMessenger, fromWhatsApp } from '@/lib/inbox/unified'
 import { AI_AGENT_BUSINESSES, AI_AGENT_EMAIL } from './contract'
 import type { AssistResponse } from './client'
 import { MISSING_PRODUCT, productQuestion } from './product-question'
-import { recoverProductQuestion } from './product-recovery'
+import { liveProductRule, reserveLiveQuestion } from './live-product-question'
+import { possibleClarification, recoveryCandidates, recoverProductQuestion } from './product-recovery'
 import { readQueueHeads } from './queue-heads'
 
 const pg = new PGlite()
+const beforeTransaction = vi.hoisted(()=>vi.fn())
 vi.mock('@/lib/messenger/pg', () => ({
-  connectInboxDatabase: async () => ({ query: (sql:string,args?:unknown[]) => pg.query(sql,args), end: async () => {} }),
+  connectInboxDatabase: async () => ({
+    query: async (sql:string,args?:unknown[]) => {
+      if (sql === 'begin') await beforeTransaction()
+      return pg.query(sql,args)
+    },
+    end: async () => {},
+  }),
 }))
 const learned = vi.hoisted(()=>vi.fn())
+const staff = vi.hoisted(()=>vi.fn())
 vi.mock('./staff-question', async original => ({
-  ...await original<typeof import('./staff-question')>(), staffProductQuestion:learned,
+  ...await original<typeof import('./staff-question')>(), staffProductQuestion:learned, staffEvidence:staff,
 }))
 
 const send = vi.hoisted(() => vi.fn())
@@ -50,6 +59,7 @@ beforeAll(async()=>{
   await pg.query('insert into whatsapp_conversations values($1,$2)',[phoneNumberId,person])
 },30000)
 beforeEach(async()=>{
+  beforeTransaction.mockReset()
   learned.mockReset().mockResolvedValue(false)
   await pg.exec('truncate messenger_messages, whatsapp_messages, inbox_ai_agent_actions, inbox_reply_audits, deliveries, messenger_ad_refs, inbox_ad_clicks, inbox_thread_marks, inbox_thread_stars, inbox_ai_agent_thread_controls, recruitment.turns, recruitment.applicants')
 })
@@ -195,7 +205,7 @@ describe('one-off held product question with a real conditional SQL reservation'
       [when,wa?{timestamp:String(Date.parse(when)/1000),_inbox:{contentSource:'webhook',receiptOnly:false,provisionalTimestamp:false}}:{timestamp:Date.parse(when)}])
     await pg.query(`update ${wa?'whatsapp':'messenger'}_conversations set last_message_at=$1,last_snippet=$2 ${wa?',last_inbound_at=$1':''}`,[when,text])
     const args={c,messages:[msg],expectedId:msg.id,http,identity,today:when.slice(0,10)}
-    return {ask, args, recover:()=>recoverProductQuestion(args)}
+    return {ask, args, assist, recover:()=>recoverProductQuestion(args)}
   }
   it.each([false,true])('sends once on concurrent prior-build recovery, retains history and links audit (WA %s)',async wa=>{
     const {ask,recover}=await held(wa)
@@ -278,5 +288,204 @@ describe('one-off held product question with a real conditional SQL reservation'
     await pg.query('update inbox_ai_agent_actions set inbound_at=$1',[args.messages[0].createdAt])
     expect(await recover()).toBe('skip')
     expect(send).not.toHaveBeenCalled()
+  })
+
+  describe('live approvals for new messages and separate optional rechecks',()=>{
+    const phrase='can i buy one'
+    const approvedAt = new Date(Date.parse(when)-10_000).toISOString()
+    beforeAll(async()=>{
+      await pg.exec(`
+        create schema mbm_mega_wording;
+        create table mbm_mega_wording.approvals(id text, area text, phrase text, activated_at timestamptz,
+          revoked_at timestamptz, rule_version integer, include_held boolean not null default false);`)
+      vi.stubEnv('BUILD_AT',approvedAt)
+      vi.stubEnv('VERCEL_ENV','production')
+    })
+    beforeEach(async()=>{
+      staff.mockReset().mockResolvedValue({ready:true})
+      await pg.exec('truncate mbm_mega_wording.approvals')
+      await pg.query("insert into mbm_mega_wording.approvals values ('approved','sales',$1,$2,null,1)",[phrase,approvedAt])
+    })
+    async function fresh(wa=false, text='Can I buy one?'){
+      const {args,assist}=await held(wa,text)
+      await pg.exec(`update inbox_ai_agent_actions set decision='pending',decided_at=null,reason=null,
+        reason_detail=null,reply_text=null,assist=null`)
+      const lookup=()=>liveProductRule(args.c,args.messages,assist)
+      const reserve=async()=>{
+        const rule=await lookup()
+        if(!rule) throw Error('Expected an initial approval')
+        return ()=>reserveLiveQuestion(args.c,args.messages[0],1,rule,identity)
+      }
+      return {lookup,reserve,args,assist}
+    }
+    it.each([false,true])('locks and consumes only the exact pending action once (WA %s)',async wa=>{
+      const {reserve}=await fresh(wa)
+      const claim=await reserve()
+      expect(await claim()).toBe(true)
+      expect(staff).toHaveBeenCalledTimes(2)
+      expect(staff).toHaveBeenLastCalledWith(expect.anything(),business.code,wa?'whatsapp':'messenger',phrase)
+      expect(await claim()).toBe(false)
+      expect((await pg.query('select decision,reason,assist from inbox_ai_agent_actions')).rows[0])
+        .toEqual({decision:'held',reason:'send_unavailable',assist:{liveWordingId:'approved'}})
+    })
+    const activatedAfterHold = new Date(Date.parse(decision)+60_000).toISOString()
+    async function optIn() {
+      await pg.query("update mbm_mega_wording.approvals set activated_at=$1, include_held=true",[activatedAfterHold])
+    }
+    it('keeps earlier holds out of the spare queue unless separately opted in',async()=>{
+      const {args,recover}=await held(false,'Can I buy one?')
+      await pg.query("update mbm_mega_wording.approvals set activated_at=$1",[activatedAfterHold])
+      expect(possibleClarification(args.c)).toBe(false)
+      expect(possibleClarification(args.c,true)).toBe(true)
+      expect(await recoveryCandidates([args.c])).toEqual([])
+      expect(await recover()).toBe('skip')
+      expect(staff).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+    it.each([false,true])('recovers a matching prior hold exactly once and preserves its original reason and approval ID (WA %s)',async wa=>{
+      const {args,recover}=await held(wa,'Can I buy one?')
+      await optIn()
+      expect(await recoveryCandidates([args.c])).toEqual([args.c])
+      expect(await recover()).toBe('sent')
+      expect(await recover()).toBe('skip')
+      expect(staff).toHaveBeenCalledExactlyOnceWith(expect.anything(),business.code,wa?'whatsapp':'messenger',phrase)
+      expect(send).toHaveBeenCalledExactlyOnceWith(http,expect.objectContaining({
+        body:expect.objectContaining({[wa?'message':'text']:answer,audit:expect.objectContaining({orderAction:'none',aiOrder:null,sentOrder:null})}),
+      }))
+      expect((await pg.query('select decision,assist from inbox_ai_agent_actions')).rows[0]).toMatchObject({
+        decision:'sent',assist:{liveWordingId:'approved',productClarification:{originalReason:'sales_offer_unverified'}},
+      })
+    })
+    it.each(["id='replacement'","activated_at=now()","include_held=false","revoked_at=now()"])('checks the same activation again under lock after %s',async change=>{
+      const {recover}=await held(false,'Can I buy one?')
+      await optIn()
+      beforeTransaction.mockImplementationOnce(()=>pg.exec('update mbm_mega_wording.approvals set '+change))
+      expect(await recover()).toBe('skip')
+      expect(beforeTransaction).toHaveBeenCalledOnce()
+      expect(staff).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+    it('skips an opted-in matching hold once the safe reply window has closed',async()=>{
+      const {args,recover}=await held(true,'Can I buy one?')
+      await optIn()
+      const old = new Date(Math.floor(Date.now()/1000-23*3600-51*60)*1000)
+      args.c.thread.updatedAt=args.messages[0].createdAt=old.toISOString()
+      await pg.query('update inbox_ai_agent_actions set inbound_at=$1',[old])
+      await pg.query('update whatsapp_messages set created_at=$1,raw=raw||$2::jsonb',[old,{timestamp:String(+old/1000)}])
+      await pg.query('update whatsapp_conversations set last_message_at=$1,last_inbound_at=$1',[old])
+      expect(await recover()).toBe('skip')
+      expect(staff).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+    it('never retries an uncertain send after an opted-in hold',async()=>{
+      const {recover}=await held(true,'Can I buy one?')
+      await optIn()
+      send.mockRejectedValueOnce(Error('timeout'))
+      expect(await recover()).toBe('uncertain')
+      expect(await recover()).toBe('skip')
+      expect(send).toHaveBeenCalledTimes(1)
+      expect((await pg.query("select reason,assist->>'liveWordingId' as approval from inbox_ai_agent_actions")).rows[0])
+        .toEqual({reason:'send_unavailable',approval:'approved'})
+    })
+    it('does not let a new opt-in resurrect an earlier revoked approval',async()=>{
+      const {recover}=await held(false,'Can I buy one?')
+      await optIn()
+      await pg.exec(`insert into mbm_mega_wording.approvals select 'old',area,phrase,activated_at-interval '50 seconds',
+        activated_at-interval '1 second',rule_version,true from mbm_mega_wording.approvals`)
+      expect(await recover()).toBe('skip')
+      expect(send).not.toHaveBeenCalled()
+    })
+    it('requires the prior hold strictly before activation, and current staff consensus',async()=>{
+      const {recover}=await held(false,'Can I buy one?')
+      await optIn()
+      for (const date of [approvedAt,when,decision]) {
+        await pg.query('update mbm_mega_wording.approvals set activated_at=$1',[date])
+        expect(await recover()).toBe('skip')
+      }
+      expect(staff).not.toHaveBeenCalled()
+      await optIn()
+      staff.mockResolvedValueOnce({ready:false})
+      expect(await recover()).toBe('skip')
+      expect(send).not.toHaveBeenCalled()
+    })
+    it.each([
+      "update mbm_mega_wording.approvals set revoked_at=clock_timestamp()",
+      "update mbm_mega_wording.approvals set phrase='can i buy two'",
+      "update mbm_mega_wording.approvals set area='rider'",
+      "update inbox_ai_agent_actions set reason='standby_model'",
+      "update inbox_ai_agent_actions set reason_detail='Unverified product'",
+      "update inbox_ai_agent_actions set reply_text='Your order is confirmed.'",
+      "update inbox_ai_agent_actions set retry_requested_at=now()",
+      "insert into inbox_ai_agent_presence select thread_key,now() from inbox_ai_agent_actions",
+      "insert into recruitment.turns select channel,inbound_message_id from inbox_ai_agent_actions",
+      "insert into messenger_messages select page_id,psid,'staff','out','Answered' from messenger_messages",
+      "update messenger_messages set attachments='[{}]'",
+      "update messenger_conversations set ad_id='ad'",
+      "update inbox_ai_agent_config set mode='off'",
+      "insert into deliveries values('pending','50000000',null)",
+    ])('keeps protected holds untouched even after opt-in for %s',async sql=>{
+      const {recover}=await held(/deliveries/.test(sql),'Can I buy one?')
+      await optIn()
+      await pg.exec(sql)
+      expect(await recover()).toBe('skip')
+      expect(send).not.toHaveBeenCalled()
+      expect((await pg.query("select decision,assist ? 'liveWordingId' as used from inbox_ai_agent_actions")).rows[0])
+        .toEqual({decision:'held',used:false})
+    })
+    it.each(['No im asking for the work application','Can I buy one? I want to be a rider','Can I buy one bike?'])('skips job corrections and other sales text %s',async text=>{
+      const {recover}=await held(true,text)
+      await optIn()
+      expect(await recover()).toBe('skip')
+      expect(staff).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+    it.each(['I want 2','Can I get one?','Can I buy two?','Can I buy one fan?','Can I buy one? Job','How do I become a courier?'])('rejects static, other or mixed phrase %s',async text=>{
+      const {lookup}=await fresh(false,text)
+      expect(await lookup()).toBeNull()
+      expect(staff).not.toHaveBeenCalled()
+    })
+    it('requires the exact verified draft, no product or ad, and a turn strictly after activation',async()=>{
+      const {lookup,args,assist}=await fresh()
+      args.c.thread.adId='ad'
+      expect(await lookup()).toBeNull()
+      args.c.thread.adId=null
+      const draft=assist.reply
+      assist.reply='What item do you want? It is Rs 35.'
+      expect(await lookup()).toBeNull()
+      assist.reply=draft
+      await pg.query('update mbm_mega_wording.approvals set activated_at=$1',[when])
+      expect(await lookup()).toBeNull()
+      expect(staff).not.toHaveBeenCalled()
+    })
+    it('requires current staff evidence both initially and at send time',async()=>{
+      const {lookup,reserve}=await fresh(true)
+      staff.mockResolvedValueOnce({ready:false})
+      expect(await lookup()).toBeNull()
+      const claim=await reserve()
+      staff.mockResolvedValueOnce({ready:false})
+      expect(await claim()).toBe(false)
+    })
+    it.each([
+      "update mbm_mega_wording.approvals set revoked_at=now()",
+      "update mbm_mega_wording.approvals set id='reactivated'",
+      "update mbm_mega_wording.approvals set activated_at=now()",
+      "update inbox_ai_agent_config set mode='off'",
+      "update profiles set approved=false",
+      "insert into inbox_ai_agent_presence select thread_key,now() from inbox_ai_agent_actions",
+      "insert into recruitment.turns select channel,inbound_message_id from inbox_ai_agent_actions",
+      `update messenger_messages set raw=raw||'{"referral":{}}'`,
+      "update messenger_messages set attachments='[{}]'",
+      "insert into messenger_messages select page_id,psid,'other','out','Reply' from messenger_messages",
+      `update whatsapp_messages set raw=raw||'{"context":{}}'`,
+      "insert into deliveries values('pending','50000000',null)",
+      "update inbox_ai_agent_actions set retry_requested_at=now()",
+    ])('prevents an approved reply after %s',async sql=>{
+      const {reserve}=await fresh(/whatsapp|deliveries/.test(sql))
+      const claim=await reserve()
+      await pg.exec(sql)
+      expect(await claim()).toBe(false)
+      expect((await pg.query('select decision,reason from inbox_ai_agent_actions')).rows[0])
+        .toEqual({decision:'held',reason:'sales_offer_unverified'})
+    })
   })
 })
