@@ -44,6 +44,22 @@ it('accounts for all 367 decisions and 60 flagged applications without counting 
   expect(()=>classify([sample,sample],desk([]))).toThrow('Duplicate')
 })
 
+it('prioritises customer corrections over an old product or locality recommendation without assuming a send',()=>{
+  const signals=['job','declined','mixed','support','stop'] as const
+  const r=classify(signals.map((signal,i)=>({...sample,signal,id:String(i),state:'protected',reason:i?'locality_unmatched':'product_unmatched'})),desk([]))
+  expect(r.rows.map(row=>row.plan)).toEqual(signals.map(key=>'wording-'+key))
+  expect(r.rows.every(row=>row.state==='protected' && row.detail.includes('Original hold'))).toBe(true)
+  expect(r.rows[0].reason).toContain('job enquiry')
+  expect(r.rows[1].reason).toContain('Stop the sales')
+  expect(r.plans.map(plan=>plan.next).join(' ')).not.toMatch(/doorstep|exact item|clarification/)
+  const html=renderToStaticMarkup(<CaseReview report={{...r,at,until:at,recovery:null,jobs:null,channelChecks:true}}/>)
+  expect(html).toContain('Where the original hold could mislead Sales')
+  expect(html).toContain('Keep the job enquiry out of Sales')
+  expect(html).toContain('Stop the sales follow-up')
+  expect(html).not.toMatch(/doorstep|exact item|opaque-no-export/)
+  const later=classify([{...sample,state:'later_reply',signal:'job'}],desk([]))
+  expect(later.rows[0].plan).toBe('sales-later_reply')
+})
 it('retains a distinct next step per reason and gives later activity and safety blocks priority',()=>{
   const states=['uncertain','later_reply','newer','unverified','protected','closed','waiting'] as const
   const r=classify(states.map((state,i)=>({...sample,id:String(i),state})),desk([
@@ -72,7 +88,7 @@ it('uses admin-only read transactions, surfaces incomplete coverage, and accepts
   expect(m.transaction.mock.calls.every(c=>c[1]===true)).toBe(true)
   expect(m.sales).toHaveBeenLastCalledWith(expect.anything(),new Date(at))
   const html=renderToStaticMarkup(<CaseReview report={report}/>)
-  for(const str of ['2 cases','Sales holds','Recruitment reviews','4 sent','1 pending or uncertain','?hold=1',
+  for(const str of ['2 cases','Sales holds','Recruitment reviews','4 sent','1 without a verified send','1 pending or uncertain','?hold=1',
     '?view=case&amp;action=1','?applicant='+person.id,'Test wording changes']) expect(html).toContain(str)
   expect(html).not.toMatch(/opaque-no-export|Private Person|Private text|secret details/)
 })

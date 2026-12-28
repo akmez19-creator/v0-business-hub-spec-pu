@@ -49,6 +49,7 @@ export function CaseReview({report}:{report:CaseReport|null}) {
   }
   const shownPlans=plans.filter(p=>area==='All'||p.area===area)
   const focus=byPlan.get(plan)
+  const corrections=shownPlans.filter(group=>group.key.startsWith('wording-'))
   const previous=count('newer')+count('later_reply')
   return <main className="space-y-4 pb-10">
     <header className="space-y-4 rounded-2xl bg-gradient-to-br from-[#102e30] to-[#154d48] p-5 text-white">
@@ -85,6 +86,7 @@ export function CaseReview({report}:{report:CaseReport|null}) {
       <div className="min-w-0 flex-1 basis-72">
         <h2 className="font-semibold">Automatic follow-up</h2>
         <p className={quiet}>Sales and Recruitment recheck eligible private messages before replying. Opening this list never sends a reply.</p>
+        <p className="mt-1 text-sm font-medium">{report.jobs?'Job clarification on linked WhatsApp holds · '+report.jobs.sent+' sent · '+report.jobs.other+' without a verified send':'Recruitment clarification totals unavailable'}</p>
         <p className="mt-1 text-sm font-medium">{recovery?'Sales product clarifications on recent holds · '+recovery.sent+' sent · '+recovery.other+' pending or uncertain':'Sales clarification totals unavailable'}</p>
       </div>
       <a href={base+'&tab=wording'} className={button+' hover:border-teal-600'}><FlaskConical size={16}/>Test wording changes</a>
@@ -93,6 +95,17 @@ export function CaseReview({report}:{report:CaseReport|null}) {
       {filters.map(label=><button key={label} type="button" className={button+(area===label?' border-teal-800 bg-teal-800 text-white':' bg-card')}
         onClick={()=>reset(label)} aria-pressed={area===label}>{label} · {label==='All'?rows.length:label==='Sales'?sales:applicants}</button>)}
     </div>
+    {corrections.length>0 && <section className={panel+' border-amber-500/40'}>
+      <h2 className="font-semibold">Where the original hold could mislead Sales</h2>
+      <p className={quiet}>The latest message changes the recommended action. Choose a group to compare it with the original hold.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {corrections.map(group=><button type="button" key={group.key} aria-pressed={plan===group.key}
+          onClick={()=>reset(area,plan===group.key?'':group.key)}
+          className={button+(plan===group.key?' border-teal-800 bg-teal-800 text-white':' hover:border-teal-600')}>
+          {group.title} · {group.total}
+        </button>)}
+      </div>
+    </section>}
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(250px,0.75fr)_minmax(0,1.6fr)]">
       <section className={panel}>
         <h2 className="font-semibold">Suggested next steps</h2>

@@ -34,6 +34,14 @@ export function fold(text: string): string {
     .trim()
 }
 
+// A decision to walk away from a purchase blocks private sales automation.
+// It is not proof of an existing booking. Never apply this signal to stock,
+// dispatch, or the cancellation status of a customer order.
+export function declinesPurchase(text: string | null | undefined): boolean {
+  if (!text || text.length > 180 || !/^[a-z\s!.,'’\-]+$/i.test(text)) return false
+  return /^(?:sorry |no |no thanks )?i (?:will not|wont) (?:go ahead|proceed) with (?:the|my|this) order(?: (?:thank you|thanks)(?: anyways?| though)?)?$/.test(fold(text).replace(/'/g, '').replace(/[^a-z0-9]+/g, ' ').trim())
+}
+
 /** A Mauritian mobile written anywhere in the text: the customer is answering our question. */
 const PHONE = /(?<!\d)5\d(?:[\s.-]?\d){6}(?!\d)/
 
@@ -98,7 +106,7 @@ export function confirmationHold(latestCustomerText: string | null | undefined, 
   // "buy 1 get 1" is an offer name, not the verb "get".
   const t = fold(raw).replace(/\bbuy ?(1|one) ?get ?(1|one)( free)?\b/g, 'b1g1')
 
-  if (CANCEL.test(t)) return 'cancel'
+  if (CANCEL.test(t) || declinesPurchase(raw)) return 'cancel'
   if (WAITING.test(t)) return 'delivery_status'
   if (context.hasOpenOrder && (TIMING.test(t) || /\b(?:when|wen|quand|kan|ki (?:zour|jour))\b[^.!?]{0,48}\b(?:receiv\w*|recevr\w*|recoi\w*|gagn\w*|ggne|get it|get (?:my|the) order|(?:my order|mon colis|ma commande) (?:will |va )?(?:arriv\w*|be delivered))\b/.test(t))) return 'delivery_status'
   if (DISPUTE.test(t)) return 'dispute'

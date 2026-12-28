@@ -1,6 +1,6 @@
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
 import { recruitmentSignal, freshJobClue } from './lookup'
-import { explicitRiderEnquiry, jobInterestClue, newRoutingTurn } from './rider-intent'
+import { explicitRiderEnquiry, jobInterestClue } from './rider-intent'
 import { topicCandidate } from './topic-candidate'
 
 type Message = {
@@ -33,10 +33,11 @@ export function salesView<T extends Message>(messages: readonly T[]) {
     const out = m.fromBusiness || m.direction === 'out' || m.from === 'business' || m.from === 'agent' || m.from === 'out'
     if (!(out && held)) {
       const text = typeof m.text === 'string' ? m.text : ''
-      // While a new applicant's topic check is pending, withhold sales
-      // automation. This does not mark the chat as a verified application.
-      held = classifyRecruitment({ text, recentJob: held }) !== 'other' || (!out && (topicCandidate(text) ||
-        (newRoutingTurn(new Date(time(m))) && explicitRiderEnquiry(text))))
+      // A deployment cannot turn an application back into a sale. This
+      // only protects the Sales context. Recruitment still verifies dates,
+      // eligibility and channel evidence independently before any send.
+      held = classifyRecruitment({ text, recentJob: held }) !== 'other' ||
+        (!out && (topicCandidate(text) || explicitRiderEnquiry(text)))
     }
     if (!held) sales.push(m)
   }

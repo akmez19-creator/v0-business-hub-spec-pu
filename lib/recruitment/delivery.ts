@@ -3,6 +3,8 @@ import type { Client } from 'pg'
 import { actorFor, audit, byId, conflict, control, plan, recentTurns, slots, transaction, type Actor, type RecordRow } from './store'
 import { RecruitmentError } from './validation'
 import { ownerOf, verifiedRiderPayQuestions } from './ingest'
+import { confirmCorrection, correctionScope, isWorkCorrection } from './work-correction'
+import { clarifyRider } from './rider-intent'
 import { verifiedOpening } from './verified-opening'
 import { isDirectRiderPayQuestion } from './role-questions'
 import { captureSql } from './capture-notice'
@@ -237,6 +239,12 @@ async function proposal(db:Client,id:string, request:Manual|Automatic, preview:b
   if (automatic && t?.reason===PRIVATE_REVIEW) {
     if (t.inbound_id!==request.inbound || request.channel || request.background || request.interpretation ||
         request.followup || request.review) return null
+    if (a.channel==='whatsapp' && turns.length===1 && isWorkCorrection(t.body)) {
+      const verified=await correctionScope(db,false,async()=>await confirmCorrection(db,a,t,ownerOf(a),!preview) &&
+        await sameExchange(db,a,turns,true))
+      if (!verified) return null
+      return {actor:null,applicant:a,inbound:t.inbound_id,text:clarifyRider,booking:null,personalLimit:PERSONAL_BASE}
+    }
     const windows=await slots(db)
     const action=privateAnswer(a,turns,c,windows,true)
     const proof=t.privateProof==='file' && t.body==='[Attachment]'?'attachment':'plain'

@@ -1,6 +1,11 @@
 import 'server-only'
 import { randomBytes } from 'node:crypto'
 import type { Client } from 'pg'
+import { declinesPurchase, isCancellationRequest } from '@/lib/inbox/cancellation-review'
+import { fold } from '@/lib/inbox/confirmation-gate'
+import { isAfterSalesMessage, reportsFault } from '@/lib/inbox/after-sales'
+import { explicitRiderEnquiry } from '@/lib/recruitment/rider-intent'
+import { classifyRecruitment, isDirectRiderApplication } from '@/lib/recruitment/routing'
 import { AI_AGENT_BUSINESSES, HOLD_REASONS, PRESENCE_WINDOW_MS } from '@/lib/inbox-ai-agent/contract'
 
 export type SalesCase = {
@@ -8,6 +13,7 @@ export type SalesCase = {
   thread: string
   reason: string
   issue?: string
+  signal?: 'job' | 'declined' | 'stop' | 'mixed' | 'support'
   channel: 'messenger' | 'whatsapp'
   business: string
   at: string
@@ -60,8 +66,42 @@ const findings = {
   waiting: ['waiting', 'Latest verified inbound with no later reply recorded. Review before taking action.'],
 } as const satisfies Record<string, readonly [SalesCase['state'], string]>
 
-type Result = Omit<SalesCase, 'state' | 'detail' | 'at' | 'issue'> & {
-  code: keyof typeof findings; at: Date; issue: string | null
+type Signal = NonNullable<SalesCase['signal']>
+const protection = {
+  job: 'The latest message asks about recruitment. Check the application before any follow-up.',
+  declined: 'The customer appears to decline or request cancellation. Check any existing order. Cancellation is not confirmed.',
+  stop: 'The customer asks to stop contact. Keep further outreach on hold.',
+  mixed: 'The latest message combines recruitment and customer concerns. Review both before any follow-up.',
+  support: 'The message concerns a possible delivery or product issue. Check the existing order first.',
+} as const satisfies Record<Signal, string>
+
+// Read-only evidence for an otherwise waiting turn. No booking, ownership,
+// opt-out, cancellation or other business state is changed by this report.
+function wordingSignal(text: string): Signal | undefined {
+  const s = fold(text).replace(/'/g, '').replace(/[.,!:;]+/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/^(?:hi |hello |bonjour |sorry )?(?:please |kindly |svp )?/, '')
+  const request = s.replace(/ (?:please|svp|merci|thanks?|thank you)(?: anyways?)?$/, '')
+  if (/^(?:stop|unsubscribe(?: me)?|opt out|stop (?:contacting|messaging|texting|calling) me)$/.test(request) ||
+      /^(?:do not|dont) (?:contact|message|text|call) me(?: again| anymore)?$/.test(request) ||
+      /^(?:remove me from (?:your|the) (?:mailing )?list|ne me contactez plus|pa kontakte mwa ankor)$/.test(request)) return 'stop'
+
+  const route = classifyRecruitment({ text, recentJob: false })
+  const job = explicitRiderEnquiry(text) || isDirectRiderApplication(text)
+  const support = reportsFault(text) || (isAfterSalesMessage(text) &&
+    /\b(?:refund|complaint|remboursement|wrong (?:item|product)|my (?:order|product)|received|delivered)\b/.test(s)) ||
+    /\b(?:where is my (?:order|delivery|parcel|rider)|no delivery yet|(?:driver|rider) (?:did not|didnt) deliver|not (?:yet )?received my order|kot mo (?:komann|colis))\b/.test(s)
+  const cancel = declinesPurchase(text) || isCancellationRequest(text)
+  const work = job || route === 'job' || /\b(?:work|job|rider|driver|contractor) application\b/.test(s)
+  const shopping = /\b(?:orders?|products?|parcel|buy|price|purchase|i (?:want|need) (?:one|two|\d+))\b/.test(s)
+  if (route === 'mixed' || (work && (cancel || support || shopping))) return 'mixed'
+  if (job) return 'job'
+  if (support) return 'support'
+  if (cancel || /^(?:no (?:thanks?|thank you)|non merci)$/.test(s) ||
+      /^(?:(?:i am |im )?(?:not|no longer) interested|pas interesse[es]?|mo pa interese)$/.test(request)) return 'declined'
+}
+
+type Result = Omit<SalesCase, 'state' | 'detail' | 'at' | 'issue' | 'signal'> & {
+  code: keyof typeof findings; at: Date; issue: string | null; wording: string | null
 }
 
 // Freeze the cohort by creation time, exactly as in salesSummary. Evidence
@@ -180,40 +220,45 @@ const sql = String.raw`
   ), audits as materialized (
     select t.thread_key,max(a.created_at) as last_at from targets t join public.inbox_reply_audits a
       on a.thread_key=t.thread_key and a.channel=t.channel and a.created_at>=t.since group by t.thread_key
+  ), assessed as materialized (
+    select h.id,h.customer_text,encode(sha256(convert_to($5 || h.thread_key,'UTF8')),'hex') as thread,
+      h.reason,h.issue,h.channel,coalesce(h.business,'other') as business,h.created_at as at,
+      case
+        when h.mid=any(s.changes) then 'changed'
+        when h.owner is null or h.inbound_at>h.created_at or p.matched is not true then 'original'
+        when s.outgoing=h.inbound_at or s.doubtful>=greatest(h.inbound_at,s.outgoing) then 'send'
+        when s.outgoing>h.inbound_at and s.latest=s.outgoing and s.incoming<s.outgoing
+          and s.incomplete is distinct from s.outgoing then 'outbound'
+        when s.incoming>h.inbound_at and s.latest=s.incoming and s.outgoing is distinct from s.incoming
+          and s.incomplete is distinct from s.incoming then 'incoming'
+        when s.outgoing>h.inbound_at or s.doubtful>=h.inbound_at or h.pending or a.send_at>=h.inbound_at then 'send'
+        when r.last_at>=h.inbound_at then 'audit'
+        when s.latest<>h.inbound_at or s.incomplete>=h.inbound_at or a.newest>h.inbound_at
+          or c.last_message_at is distinct from h.inbound_at or c.incoming is not true
+          or p.tied then 'context'
+        when h.inbound_at<=now()-interval '24 hours' then 'expired'
+        when c.available is not true then 'channel'
+        when c.done_at>=date_trunc('second',h.inbound_at) or a.flagged
+          or exists(select from public.inbox_ai_agent_thread_controls x where x.thread_key=h.thread_key and x.paused)
+          or exists(select from public.inbox_ai_agent_presence x where x.thread_key=h.thread_key and x.seen_at>=now()-$6*interval '1 millisecond')
+          or exists(select from public.inbox_thread_marks x where x.thread_key=h.thread_key and x.marked_at>=date_trunc('second',h.inbound_at))
+          or exists(select from public.inbox_thread_stars x where x.thread_key=h.thread_key) then 'staff'
+        when exists(select from recruitment.turns x where x.channel=h.channel and x.inbound_id=h.mid)
+          or exists(select from recruitment.applicants x where x.business=h.business and x.channel=h.channel and x.contact=h.contact)
+          then 'job'
+        when h.order_guard or h.reason in ('other','agent_has_it','complaint_or_after_sales','open_order_change','attachment_unread',
+          'orders_off','order_create_failed','order_amend_failed','paused_by_agent','window_closed','send_unavailable')
+          then 'hold'
+        else 'waiting'
+      end as code
+    from held h left join proof p using(id) left join signals s using(thread_key)
+      left join heads c using(thread_key) left join actions a using(thread_key) left join audits r using(thread_key)
   )
-  select h.id::text,encode(sha256(convert_to($5 || h.thread_key,'UTF8')),'hex') as thread,
-    h.reason,h.issue,h.channel,coalesce(h.business,'other') as business,h.created_at as at,
-    case
-      when h.mid=any(s.changes) then 'changed'
-      when h.owner is null or h.inbound_at>h.created_at or p.matched is not true then 'original'
-      when s.outgoing=h.inbound_at or s.doubtful>=greatest(h.inbound_at,s.outgoing) then 'send'
-      when s.outgoing>h.inbound_at and s.latest=s.outgoing and s.incoming<s.outgoing
-        and s.incomplete is distinct from s.outgoing then 'outbound'
-      when s.incoming>h.inbound_at and s.latest=s.incoming and s.outgoing is distinct from s.incoming
-        and s.incomplete is distinct from s.incoming then 'incoming'
-      when s.outgoing>h.inbound_at or s.doubtful>=h.inbound_at or h.pending or a.send_at>=h.inbound_at then 'send'
-      when r.last_at>=h.inbound_at then 'audit'
-      when s.latest<>h.inbound_at or s.incomplete>=h.inbound_at or a.newest>h.inbound_at
-        or c.last_message_at is distinct from h.inbound_at or c.incoming is not true
-        or p.tied then 'context'
-      when h.inbound_at<=now()-interval '24 hours' then 'expired'
-      when c.available is not true then 'channel'
-      when c.done_at>=date_trunc('second',h.inbound_at) or a.flagged
-        or exists(select from public.inbox_ai_agent_thread_controls x where x.thread_key=h.thread_key and x.paused)
-        or exists(select from public.inbox_ai_agent_presence x where x.thread_key=h.thread_key and x.seen_at>=now()-$6*interval '1 millisecond')
-        or exists(select from public.inbox_thread_marks x where x.thread_key=h.thread_key and x.marked_at>=date_trunc('second',h.inbound_at))
-        or exists(select from public.inbox_thread_stars x where x.thread_key=h.thread_key) then 'staff'
-      when exists(select from recruitment.turns x where x.channel=h.channel and x.inbound_id=h.mid)
-        or exists(select from recruitment.applicants x where x.business=h.business and x.channel=h.channel and x.contact=h.contact)
-        then 'job'
-      when h.order_guard or h.reason in ('other','agent_has_it','complaint_or_after_sales','open_order_change','attachment_unread',
-        'orders_off','order_create_failed','order_amend_failed','paused_by_agent','window_closed','send_unavailable')
-        then 'hold'
-      else 'waiting'
-    end as code
-  from held h left join proof p using(id) left join signals s using(thread_key)
-    left join heads c using(thread_key) left join actions a using(thread_key) left join audits r using(thread_key)
-  order by h.created_at desc,h.id desc`
+  -- Only a verified current turn with matching original text and no stronger
+  -- protection needs wording analysis in this server-only function.
+  select id::text,thread,reason,issue,channel,business,at,code,
+    case when code='waiting' then customer_text end as wording
+  from assessed order by at desc,assessed.id desc`
 
 // Degraded mode retains every ledger row if a channel read fails. Never
 // infer that the absence of channel evidence permits a reply.
@@ -235,8 +280,11 @@ export async function ledgerOnly(db: Client, windowEnd?: Date): Promise<SalesCas
 export async function salesCases(db: Client, windowEnd?: Date): Promise<SalesCase[]> {
   const { rows } = await db.query<Result>(sql, [windowEnd ?? null, JSON.stringify(scopes), HOLD_REASONS,
     JSON.stringify(issues), salt, PRESENCE_WINDOW_MS])
-  return rows.map(({ code, issue, at, ...entry }) => {
+  return rows.map(({ code, issue, at, id, thread, reason, channel, business, wording }) => {
+    const entry = { id, thread, reason, channel, business, ...(issue ? { issue } : {}), at: at.toISOString() }
+    const signal = code === 'waiting' && wording ? wordingSignal(wording) : undefined
+    if (signal) return { ...entry, state: 'protected', signal, detail: protection[signal] }
     const [state, detail] = findings[code]
-    return { ...entry, ...(issue ? { issue } : {}), at: at.toISOString(), state, detail }
+    return { ...entry, state, detail }
   })
 }

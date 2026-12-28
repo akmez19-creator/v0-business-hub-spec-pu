@@ -4,13 +4,14 @@ import { AUTOPILOT_BUSINESSES } from '@/lib/inbox-autopilot/contract'
 import { audit, control, slots, type RecordRow } from './store'
 import { acceptedWindow } from './invitations'
 import { verifiedAdTextSql } from './ad-text'
-import { maxWait, pendingReplies, WAITING } from './pending'
+import { maxWait, pendingReplies, PRIVATE_REVIEW, WAITING } from './pending'
 import { staffEnquiry } from './fresh-enquiry'
 import { isStaffForm } from './staff-form'
 import { isDirectRiderPayQuestion, isRiderPayPair } from './role-questions'
 import { intakeFacts, isIntakePrompt, isPositiveLicenceAnswer } from './intake'
 import type { Slot } from './contract'
 import { classifyRecruitment, isRecruitmentAdName } from './routing'
+import { correctionScope, salesCorrections, verifiedCorrection } from './work-correction'
 import { verifiedOpening } from './verified-opening'
 import { explicitRiderEnquiry, jobInterestClue, newRoutingTurn } from './rider-intent'
 import { topicCandidate } from './topic-candidate'
@@ -256,11 +257,14 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>},t
   const from = history ? new Date(Math.max(c.installed_at.getTime(),history.since.getTime(),now.getTime()-2*86400000))
     : new Date(Math.max(c.installed_at.getTime(),c.last_scan.getTime()-600000,now.getTime()-86400000))
   const rows=(await db.query(incoming,[from,now,businesses.map(b=>b.pageId),businesses.map(b=>b.phoneNumberId)])).rows
+  const corrections=history ? [] : await salesCorrections(db,c)
+  const fromSales=new Set(corrections.map(m=>m.owner+':'+m.contact+':'+m.id))
   const seen=new Set<string>()
   const latest=new Map<string,string>()
   let diary:Slot[]|undefined
   for (const m of rows) {
     if (history && !history.ids.has(m.channel+':'+m.id)) continue
+    if (m.channel==='whatsapp' && fromSales.has(m.owner+':'+m.contact+':'+m.id)) continue
     const business=businesses.find(b=>(m.channel==='messenger'?b.pageId:b.phoneNumberId)===m.owner)
     if (!business || !/^\d{5,30}$/.test(m.contact)) continue
     const jobAd= (!!m.ad && c.settings.adIds.includes(m.ad)) || isRecruitmentAdName(m.ad_name)
@@ -318,6 +322,21 @@ async function collect(db:Client,history?:{since:Date,ids:ReadonlySet<string>},t
     await audit(db,null,name+' · '+(mixed?'Mixed enquiry for review':'New '+m.channel+' enquiry'),a.id)
   }
   if (history) return []
+  // The held Sales action is evidence, never a draft to release. Stage a
+  // single private check without changing an existing application or order.
+  if (corrections.length) await correctionScope(db,undefined,async()=>{
+    for (const m of corrections) {
+      const original=await verifiedCorrection(db,m)
+      if (!original) continue
+      const name=original.name?.trim().slice(0,100)||'Applicant · '+m.contact.slice(-4)
+      const row=(await db.query(`insert into recruitment.applicants(channel,business,contact,name)
+        values('whatsapp',$1,$2,$3) on conflict do nothing returning id`,[m.business,m.contact,name])).rows[0]
+      if (!row) continue
+      await db.query(`insert into recruitment.turns(channel,inbound_id,applicant_id,received,body,reason)
+        values('whatsapp',$1,$2,$3,$4,$5)`,[m.id,row.id,m.created_at,m.body,PRIVATE_REVIEW])
+      await audit(db,null,name+' · Work enquiry from Sales queued for verification',row.id)
+    }
+  })
   const failures=await db.query(`update recruitment.turns t set status='failed',resolved=false,
     reason='WhatsApp reported a failed send. Check the original conversation before following up.'
     from recruitment.applicants a,public.whatsapp_messages w where t.applicant_id=a.id and t.channel='whatsapp'

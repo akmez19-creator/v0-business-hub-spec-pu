@@ -122,6 +122,16 @@ async function pass() {
   return summary.businesses.MBM!
 }
 
+it.each(['I will not go ahead with the order\nThanks anyways','No im asking for the work application'])(
+  'stops a draft if the original message changes in place to %s', async text => {
+    io.read.mockResolvedValueOnce(turns[0].messages)
+      .mockResolvedValueOnce([{ ...turns[0].messages[0], text }])
+    const result=await pass()
+    expect(result.sent).toBe(0)
+    expect(io.draft).toHaveBeenCalledOnce()
+    expect(io.release).toHaveBeenCalledOnce()
+    expect(io.send).not.toHaveBeenCalled()
+  })
 it('reaches a due provider hold behind more than 40 already-decided recent Messenger turns', async () => {
   const older = customer(100, 90)
   turns = [...Array.from({ length: 45 }, (_, i) => customer(i + 1, i + 2, false)), older]

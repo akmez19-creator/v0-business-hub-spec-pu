@@ -159,6 +159,21 @@ describe('Private rider openings before the first recruitment scan',()=>{
     expect(await jobReply({channel:'comment',inboundId:'note',text:'Interested I have a van'})).toBe(false)
     expect(freshJobClue).not.toHaveBeenCalled()
   })
+  it('keeps job corrections separate across a release without claiming the next sale',()=>{
+    const text='No im asking for the work application'
+    const now=Date.now()
+    vi.stubEnv('BUILD_AT',new Date(now-60_000).toISOString())
+    try {
+      const prior=ours('Which product are you asking about?')
+      const sale=incoming('I want to buy the glue now')
+      for (const job of [incoming(text),{...incoming(text),at:now-5*3600000}]) {
+        const pending=[prior,job,incoming('Curepipe')]
+        expect(salesView(pending)).toEqual({held:true,messages:[prior]})
+        expect(salesView([...pending,sale])).toEqual({held:false,messages:[prior,sale]})
+      }
+      expect(salesView([ours(text)]).held).toBe(false)
+    } finally {vi.unstubAllEnvs()}
+  })
   it.each(['No im asking for the work application','No, I’ve seen the post for delivery driver!',
     'I have a van how much do you pay per parcel?'])(
     'separates an explicit correction despite the product ad and returns the next standalone sale · %s',async text=>{

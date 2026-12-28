@@ -26,7 +26,7 @@ const messenger = `
     (coalesce(m.raw->>'imported','false')='false' and m.raw#>'{message,is_deleted}' is null) as intact
   from public.messenger_messages m where m.page_id=$1 and m.psid=$2`
 
-const whatsapp = `
+export const whatsappOpeningSql = `
   select m.id, m.direction, m.created_at, m.body,
     (m.type='text' and m.status is null and to_jsonb(m)->>'media_id' is null and
       to_jsonb(m)->>'error' is null and m.raw->>'type'='text' and m.raw->>'id'=m.id and
@@ -52,7 +52,7 @@ export async function verifiedOpening(db:Pick<Client,'query'>,m:Opening):Promise
   if ((!wa && m.channel!=='messenger') || !m.id || m.id.startsWith('local-') || !/^\d{5,30}$/.test(m.contact) ||
       !Object.values(AUTOPILOT_BUSINESSES).some(b=>(wa?b.phoneNumberId:b.pageId)===m.owner) ||
       !newRoutingTurn(m.created_at) || !jobInterestClue(m.body)) return false
-  const {rows}=await db.query(`${wa?whatsapp:messenger}
+  const {rows}=await db.query(`${wa?whatsappOpeningSql:messenger}
     and m.created_at>=$3::timestamptz-interval '7 days'
     order by m.created_at desc limit 3`,[m.owner,m.contact,m.created_at])
   const [latest,prior,earlier]=rows
