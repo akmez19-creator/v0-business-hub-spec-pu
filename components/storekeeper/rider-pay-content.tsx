@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, HandCoins } from 'lucide-react'
 import type { ContractorPay, PayWeekDue } from '@/lib/rider-pay'
 import { cn } from '@/lib/utils'
+import { RiderPayExport } from './rider-pay-export'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -114,12 +115,13 @@ function RiderCard({ c, week }: { c: ContractorPay; week: string }) {
           <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden="true" />
         </summary>
         <div className="space-y-4 border-t border-border px-3 pb-3 pt-3">
-          {w && (
-            <section aria-label={`Days of the week ${weekLabel(week)}`} className="space-y-1">
+          <section aria-label={`Days of the week ${weekLabel(week)}`} className="space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">Week {weekLabel(week)}</h3>
-              <WeekDays c={c} w={w} />
-            </section>
-          )}
+              <RiderPayExport key={week} contractor={{ contractorId: c.contractorId, name: c.name }} week={week} />
+            </div>
+            {w && <WeekDays c={c} w={w} />}
+          </section>
           <section aria-label="Every week" className="space-y-1">
             <h3 className="text-sm font-semibold">Every week since the start</h3>
             <AllWeeks c={c} week={week} />
@@ -196,6 +198,9 @@ export function RiderPayContent({ contractors, weeks, week, currentMonday, liveF
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             {count(unattributed, 'delivered order has', 'delivered orders have')} no rider or contractor and {unattributed === 1 ? 'is' : 'are'} not counted here.
           </p>
+        )}
+        {shown.length > 0 && (
+          <RiderPayExport key={week} week={week} contractors={shown.map(({ contractorId, name }) => ({ contractorId, name }))} />
         )}
       </header>
 

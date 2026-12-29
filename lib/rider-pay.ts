@@ -21,7 +21,17 @@ export const STANDARD_RATE = 90
 
 const NOT_PAID_LABEL: Record<string, string> = { exchange: 'exchange', trade_in: 'trade-in', drop_off: 'drop-off', refund: 'refund', free_item: 'free item' }
 
-export type PayOrder = { id: string; rider_id: string | null; contractor_id: string | null; customer_name: string | null; contact_1: string | null; active_date: string | null; sales_type: string | null }
+export type PayOrder = { id: string; order_code?: string | null; rider_id: string | null; contractor_id: string | null; customer_name: string | null; contact_1: string | null; active_date: string | null; sales_type: string | null }
+/** The export receives only the decision made by the existing count. Customer identity stays here. */
+export type PayOrderLine = {
+  contractorId: string; rider: string; day: string; reference: string; type: string
+  result: 'Counted' | 'Same client and rider that day' | 'Excluded type'
+}
+export type PayTransaction = {
+  contractorId: string; id: string; created_at: string; reference_date: string | null
+  amount: number; status: string | null; processed_by: string | null
+}
+export type RiderPayDetail = { orders: PayOrderLine[]; payouts: PayTransaction[] }
 export type PayContractor = { id: string; name: string; rate_per_delivery: number | string | null; monthly_salary: number | string | null; is_active?: boolean | null }
 export type PayRider = { id: string; name: string; contractor_id: string | null }
 
@@ -104,6 +114,7 @@ export function summariseRiderPay(input: {
   /** Money already paid out, per contractor id. */
   paidOut?: Record<string, number>
   liveFrom?: string
+  onOrder?: (line: PayOrderLine) => void
 }): { contractors: ContractorPay[]; unattributed: number; lastDay: string | null } {
   const liveFrom = input.liveFrom ?? SYSTEM_LIVE_FROM
   const riderOf = new Map(input.riders.map((r) => [r.id, r]))
@@ -126,9 +137,15 @@ export function summariseRiderPay(input: {
     if (!d) { d = { day, orders: 0, deliveries: 0 }; t.days.set(day, d) }
     t.orders++
     d.orders++
+    const record = (result: PayOrderLine['result']) => input.onOrder?.({
+      contractorId, day, reference: o.order_code || o.id,
+      rider: o.rider_id ? riderOf.get(o.rider_id)?.name || 'Unknown rider' : 'No rider recorded',
+      type: NOT_PAID_LABEL[normalizeSalesType(o.sales_type)] ?? normalizeSalesType(o.sales_type), result,
+    })
     if (!isPayoutEligible(o.sales_type)) {
       const type = normalizeSalesType(o.sales_type)
       t.notPaid.set(type, (t.notPaid.get(type) ?? 0) + 1)
+      record('Excluded type')
       continue
     }
     t.eligible++
@@ -136,8 +153,9 @@ export function summariseRiderPay(input: {
     const phone = (o.contact_1 ?? '').trim()
     // Nothing to recognise the client by: never fold two such orders into one delivery.
     const key = name || phone ? `${o.rider_id ?? ''}|${day}|${name}|${phone}` : `order:${o.id}`
-    if (t.keys.has(key)) continue
+    if (t.keys.has(key)) { record('Same client and rider that day'); continue }
     t.keys.add(key)
+    record('Counted')
     d.deliveries++
     if (o.rider_id) t.riders.set(o.rider_id, (t.riders.get(o.rider_id) ?? 0) + 1)
   }
@@ -251,21 +269,34 @@ async function readAll<T>(what: string, page: (from: number, to: number) => Page
   return out
 }
 
-type PayoutRow = { amount: number | string | null; wallets: { owner_type: string; owner_id: string } | { owner_type: string; owner_id: string }[] | null }
+type PayoutRow = Omit<PayTransaction, 'contractorId' | 'amount'> & { amount: number | string | null; wallets: { owner_type: string; owner_id: string } | { owner_type: string; owner_id: string }[] | null }
 
 /** Deliveries since the live date, the contractors' pay terms, and every payout recorded on a contractor's wallet. */
-export async function loadRiderPay(db: SupabaseClient): Promise<ReturnType<typeof summariseRiderPay> & { liveFrom: string }> {
+export async function loadRiderPay(db: SupabaseClient, detail?: RiderPayDetail): Promise<ReturnType<typeof summariseRiderPay> & { liveFrom: string }> {
+  const orderFields = 'id, rider_id, contractor_id, customer_name, contact_1, active_date, sales_type'
+  const payoutFields = 'amount, wallets (owner_type, owner_id)'
   const [contractors, riders, orders, payouts] = await Promise.all([
     readAll<PayContractor>('contractors', (a, b) => db.from('contractors').select('id, name, rate_per_delivery, monthly_salary, is_active').order('id').range(a, b)),
     readAll<PayRider>('riders', (a, b) => db.from('riders').select('id, name, contractor_id').order('id').range(a, b)),
-    readAll<PayOrder>('delivered orders', (a, b) => db.from('deliveries').select('id, rider_id, contractor_id, customer_name, contact_1, active_date, sales_type').eq('status', 'delivered').gte('active_date', SYSTEM_LIVE_FROM).order('id').range(a, b)),
-    readAll<PayoutRow>('payouts', (a, b) => db.from('payment_transactions').select('amount, wallets (owner_type, owner_id)').eq('transaction_type', 'payout').order('id').range(a, b)),
+    readAll<PayOrder>('delivered orders', (a, b) => db.from('deliveries').select(detail ? orderFields + ', order_code' : orderFields).eq('status', 'delivered').gte('active_date', SYSTEM_LIVE_FROM).order('id').range(a, b)),
+    readAll<PayoutRow>('payouts', (a, b) => db.from('payment_transactions').select(detail ? payoutFields + ', id, created_at, reference_date, status, processed_by' : payoutFields).eq('transaction_type', 'payout').order('id').range(a, b)),
   ])
   const paidOut: Record<string, number> = {}
   for (const p of payouts) {
     const wallet = Array.isArray(p.wallets) ? p.wallets[0] : p.wallets
     if (wallet?.owner_type !== 'contractor') continue
-    paidOut[wallet.owner_id] = (paidOut[wallet.owner_id] ?? 0) + Math.abs(Number(p.amount) || 0)
+    const value = Math.abs(Number(p.amount) || 0)
+    paidOut[wallet.owner_id] = (paidOut[wallet.owner_id] ?? 0) + value
+    detail?.payouts.push({ contractorId: wallet.owner_id, id: p.id, created_at: p.created_at,
+      reference_date: p.reference_date, status: p.status, processed_by: p.processed_by, amount: value })
   }
-  return { ...summariseRiderPay({ orders, contractors, riders, paidOut }), liveFrom: SYSTEM_LIVE_FROM }
+  return { ...summariseRiderPay({ orders, contractors, riders, paidOut, onOrder: detail ? row => detail.orders.push(row) : undefined }), liveFrom: SYSTEM_LIVE_FROM }
+}
+
+/** The running week is payable too. Fixed monthly salaries stay in Finance. */
+export function handoverAmounts(c: ContractorPay, throughMonday: string, due: number) {
+  const owed = c.salary > 0 ? 0 : c.payWeeks.filter(w => w.monday <= throughMonday).reduce((n, w) => n + w.toPay, 0)
+  const running = c.salary > 0 ? 0 : c.payWeeks.filter(w => w.monday > throughMonday).reduce((n, w) => n + w.toPay, 0)
+  const deducted = Math.min(due, owed)
+  return { owed, running, deducted, handOver: owed - deducted, left: due - deducted }
 }
