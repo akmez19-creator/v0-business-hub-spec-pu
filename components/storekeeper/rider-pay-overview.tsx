@@ -1,8 +1,9 @@
 import Link from 'next/link'
 import { AlertTriangle, HandCoins } from 'lucide-react'
-import { monthPay, type ContractorPay } from '@/lib/rider-pay'
+import { handoverAmounts, monthPay, type ContractorPay } from '@/lib/rider-pay'
 import { cn } from '@/lib/utils'
 import { PaySettleButton } from './pay-settle-button'
+import { RiderPayExport } from './rider-pay-export'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const rs = (n: number) => `Rs ${Math.round(n).toLocaleString('en-US')}`
@@ -25,11 +26,8 @@ export function RiderPayOverview({ contractors, dues, throughMonday, throughLabe
   const throughLabel = label ?? `Sat ${shortDate(saturday(throughMonday))}`
   const nextMonday = new Date(utc(throughMonday).getTime() + 7 * 86400000).toISOString().slice(0, 10)
   const rows = contractors.map((c) => {
-    const owed = c.salary > 0 ? 0 : c.payWeeks.filter((w) => w.monday <= throughMonday).reduce((n, w) => n + w.toPay, 0)
-    const running = c.salary > 0 ? 0 : c.payWeeks.filter((w) => w.monday > throughMonday).reduce((n, w) => n + w.toPay, 0)
     const d = dues[c.contractorId] ?? { cash: 0, juice: 0, settled: 0, due: 0 }
-    const deducted = Math.min(d.due, owed)
-    return { c, owed, running, d, deducted, handOver: owed - deducted, left: d.due - deducted }
+    return { c, d, ...handoverAmounts(c, throughMonday, d.due) }
   }).filter((r) => r.owed > 0 || r.running > 0 || r.d.due > 0)
     .sort((a, b) => b.handOver - a.handOver || b.d.due - a.d.due || a.c.name.localeCompare(b.c.name))
   const total = (pick: (r: (typeof rows)[number]) => number) => rows.reduce((n, r) => n + pick(r), 0)
@@ -61,6 +59,9 @@ export function RiderPayOverview({ contractors, dues, throughMonday, throughLabe
             <dd className={cn('text-lg font-semibold tabular-nums', total((r) => r.left) > 0 && 'text-red-500')}>{rs(total((r) => r.left))}</dd>
           </div>
         </dl>
+        {contractors.length > 0 && (
+          <RiderPayExport contractors={contractors.map(({ contractorId, name }) => ({ contractorId, name }))} />
+        )}
       </section>
 
       {rows.length === 0 ? (
@@ -105,8 +106,9 @@ export function RiderPayOverview({ contractors, dues, throughMonday, throughLabe
                   {owed > 0 ? `${rs(left)} of shortages is more than his pay and stays due.` : `No pay owed up to ${throughLabel}: ${rs(left)} stays due.`}
                 </p>
               )}
-              <div className="flex items-center justify-between gap-2">
-                {d.due > 0 ? <Link href={`/dashboard/storekeeper/shortages?c=${c.contractorId}`} className="text-xs text-red-500 underline">See his shortage days</Link> : <span />}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <RiderPayExport contractor={{ contractorId: c.contractorId, name: c.name }} />
+                {d.due > 0 && <Link href={`/dashboard/storekeeper/shortages?c=${c.contractorId}`} className="text-xs text-red-500 underline">See his shortage days</Link>}
                 {c.salary > 0 ? null : <PaySettleButton contractorId={c.contractorId} name={c.name} throughMonday={throughMonday} throughLabel={throughLabel} gross={owed} due={d.due} />}
               </div>
             </li>
