@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { mapsPointFromText } from '@/lib/maps-link-parse'
 import { submitClientReply } from '@/lib/delivery-actions'
 import { MapPin, Send, CheckCircle, Package, Navigation, Loader2, FileText, Crosshair, AlertTriangle, Phone, MessageSquare, Clock, X, ChevronRight } from 'lucide-react'
 import { createPortal } from 'react-dom'
@@ -47,6 +48,7 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
   const [gettingLocation, setGettingLocation] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitted, setSubmitted] = useState(false)
+  const [pinSaved, setPinSaved] = useState(false)
   const [error, setError] = useState('')
   const [showInvoice, setShowInvoice] = useState(false)
   const [outsideRegion, setOutsideRegion] = useState(false)
@@ -204,8 +206,7 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
     console.log('[v0] Getting GPS location...')
     
     const handlePosition = (position: GeolocationPosition) => {
-      const { latitude, longitude, accuracy } = position.coords
-      console.log('[v0] GPS success:', latitude, longitude, 'accuracy:', accuracy)
+      const { latitude, longitude } = position.coords
       const url = `https://www.google.com/maps?q=${latitude},${longitude}`
       setLocationUrl(url)
       setRawCoords({ lat: latitude, lng: longitude })
@@ -253,7 +254,6 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
   }
 
   async function handleSubmit() {
-    console.log('[v0] handleSubmit called', { reply, locationUrl, rawCoords, locationMode })
     if (!reply.trim() && !locationUrl) {
       setError('Please type a reply or share your location.')
       return
@@ -262,14 +262,14 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
     setError('')
 
     const source = locationMode === 'gps' ? 'gps' : locationMode === 'pin' ? 'pin' : 'manual'
-    console.log('[v0] Calling submitClientReply with:', { token, reply, locationUrl, rawCoords, source })
-    const result = await submitClientReply(token, reply, locationUrl, rawCoords ?? undefined, source as any, regionCenter)
-    console.log('[v0] submitClientReply result:', result)
+    const result = await submitClientReply(token, reply, locationUrl, rawCoords ?? undefined, source, regionCenter)
 
     if (result.error) {
       setError(result.error)
       setSubmitting(false)
     } else {
+      setPinSaved(result.pinSaved === true)
+      if (result.flagged) setOutsideRegion(true)
       setSubmitted(true)
     }
   }
@@ -294,7 +294,7 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
           {locationUrl && (
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm">
               <Navigation className="w-4 h-4" />
-              <span>Location shared successfully</span>
+              <span>{pinSaved ? 'Delivery pin saved' : 'Location sent for review. The delivery pin was not changed.'}</span>
             </div>
           )}
           {outsideRegion && (
@@ -446,12 +446,11 @@ export function ReplyForm({ delivery, token, company, regionCenter, mapboxToken 
                         if (url?.trim()) {
                           setLocationUrl(url.trim())
                           setLocationMode('manual')
-                          const match = url.match(/[?&@]q?=?(-?\d+\.?\d*),(-?\d+\.?\d*)/) || url.match(/@(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-                          if (match) {
-                            const coords = { lat: parseFloat(match[1]), lng: parseFloat(match[2]) }
-                            setRawCoords(coords)
-                            checkRegionDistance(coords.lat, coords.lng)
-                          }
+                          // The server resolves this link. Never promote the camera centre to GPS.
+                          setRawCoords(null)
+                          const preview = mapsPointFromText(url)
+                          if (preview && !preview.approximate) checkRegionDistance(preview.lat, preview.lng)
+                          else setOutsideRegion(false)
                         }
                       }}
                       className="flex flex-col items-center gap-1.5 p-3 rounded-xl bg-muted/30 border border-border/50 hover:border-border transition-all"

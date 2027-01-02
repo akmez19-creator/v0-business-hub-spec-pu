@@ -8,6 +8,7 @@ import { revalidatePath } from 'next/cache'
 import type { DeliveryStatus } from './types'
 import { createRegionResolver } from './region-resolver'
 import { resolveMapsLink } from '@/lib/maps-link'
+import { pinCaution } from '@/lib/pin-caution'
 import { syncContractorStock, getContractorIdFromDelivery } from '@/lib/stock-actions'
 import { canonicalMethod, splitForMethod } from '@/lib/payment-method'
 import { deliveryEditSelect, deliveryEditGuardFields, readDeliveryEditSnapshot, sameDeliveryEditSnapshot, validateDeliveryEditPatch, dateMovesAsReschedule, type DeliveryEditPatch, type DeliveryEditSnapshot } from './delivery-edit'
@@ -1246,6 +1247,9 @@ export async function createCredentialsForRider(
 export async function updateDeliveryLocation(deliveryId: string, latitude: number, longitude: number, locationSource?: string) {
   'use server'
   if (!validDeliveryCoordinates(latitude, longitude)) return { error: 'Use a valid location pin.' }
+  if (locationSource === 'approximate' || locationSource === 'shared') {
+    return { error: 'Review the exact spot on the map and confirm the pin.' }
+  }
   const supabase = await createClient()
 
   const { error } = await supabase
@@ -1396,57 +1400,50 @@ function createAnonClient() {
 
   if (!fullResponse) return { error: 'Please enter a reply or share your location.' }
 
-  // Save lat/lng so the pin appears on the map immediately
-  const updateData: Record<string, unknown> = {
-    client_response: fullResponse,
-    updated_at: new Date().toISOString()
-  }
-
-  // Determine final coordinates
-  let finalLat: number | null = null
-  let finalLng: number | null = null
-  let approximate = false
-
-  if (rawCoords) {
-    finalLat = rawCoords.lat
-    finalLng = rawCoords.lng
-  } else if (locationUrl?.trim()) {
-    const coords = await resolveMapsLink(locationUrl.trim())
-    if (!('error' in coords)) {
-      finalLat = coords.lat
-      finalLng = coords.lng
-      approximate = coords.approximate
+  const reply = { client_response: fullResponse, updated_at: new Date().toISOString() }
+  const link = locationUrl?.trim()
+  const uncertain = pinCaution(response) || (link && (pinCaution(link) || /https?:\/\//i.test(response)))
+  let point: { lat: number; lng: number } | null = null
+  if (!uncertain && link) {
+    // Old forms can send a map's @camera as rawCoords. Re-read the actual
+    // target, and never let a stale browser value override a different point.
+    const resolved = await resolveMapsLink(link)
+    if (!('error' in resolved) && !resolved.approximate) {
+      if (!rawCoords || (rawCoords.lat === resolved.lat && rawCoords.lng === resolved.lng)) point = resolved
+      else reply.client_response += '\n[Location needs verification]'
     }
+  } else if (!uncertain && rawCoords && (locationSource === 'gps' || locationSource === 'pin')) {
+    point = rawCoords
   }
 
-  if (finalLat !== null && finalLng !== null && validDeliveryCoordinates(finalLat, finalLng)) {
-    updateData.latitude = finalLat
-    updateData.longitude = finalLng
-    if (!approximate) {
-      updateData.client_lat = finalLat
-      updateData.client_lng = finalLng
-      updateData.location_source = locationSource || 'gps'
+  const validSince = new Date(Date.now() - 7 * 86400_000).toISOString()
+  const expired = 'This link has expired or the reply could not be saved. Ask the delivery team for a fresh link.'
+  if (point && validDeliveryCoordinates(point.lat, point.lng)) {
+    const { lat, lng } = point
+    const short = typeof token === 'string' && /^[a-z0-9]{8}$/.test(token)
+    const update = {
+      ...reply, latitude: lat, longitude: lng, client_lat: lat, client_lng: lng,
+      location_source: locationSource || 'gps',
+      ...(regionCenter ? { location_flagged: haversineDistance(lat, lng, regionCenter.lat, regionCenter.lng) > 5000 } : {}),
+      ...(short ? { address_pin_recheck: false } : {}),
     }
-
-    // Check if location is outside the delivery region (>5km from region center)
-    if (regionCenter) {
-      const dist = haversineDistance(finalLat, finalLng, regionCenter.lat, regionCenter.lng)
-      updateData.location_flagged = dist > 5000 // 5km threshold
-    }
+    // Compare in the UPDATE itself. A rider may have confirmed a pin since
+    // this page opened. Keep that pin and save just the reply in that case.
+    const write = (short ? createAdminClient() : supabase).from('deliveries').update(update)
+      .eq('reply_token', token).is('client_lat', null).is('client_lng', null)
+      .gte('reply_token_created_at', validSince)
+    const { data, error } = await write.select('id').maybeSingle()
+    if (error) return { error: expired }
+    if (data) return { success: true, pinSaved: true, flagged: !!update.location_flagged }
   }
 
-  if (updateData.client_lat !== undefined && typeof token === 'string' && /^[a-z0-9]{8}$/.test(token)) {
-    const { data, error } = await createAdminClient().from('deliveries')
-      .update({ ...updateData, address_pin_recheck: false })
-      .eq('reply_token', token)
-      .gte('reply_token_created_at', new Date(Date.now() - 7 * 86400_000).toISOString())
-      .select('id').maybeSingle()
-    if (error || !data) return { error: 'This link has expired or the pin could not be saved. Ask the delivery team for a fresh link.' }
-    return { success: true, flagged: !!updateData.location_flagged }
-  }
-  const { error } = await supabase.from('deliveries').update(updateData).eq('reply_token', token)
-  if (error) return { error: 'Could not save your response.' }
-  return { success: true, flagged: !!updateData.location_flagged }
+  // Approximate, rejected and conflicting points remain in the original
+  // response. Do not touch either coordinate pair or clear a rider's flags.
+  const note = supabase.from('deliveries').update(reply).eq('reply_token', token)
+    .gte('reply_token_created_at', validSince)
+  const { data, error } = await note.select('id').maybeSingle()
+  if (error || !data) return { error: expired }
+  return { success: true, pinSaved: false, flagged: false }
 }
 
 /** Update the juice_policy setting for a rider (contractor can set this) */

@@ -6,16 +6,17 @@ import { metaRecentlyPaused } from '@/lib/facebook/rate-pause'
 import { latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
 import type { LeadMessage } from '@/lib/inbox/lead-actions'
 import { classifyReplyOrigin, type ReplyAudit } from '@/lib/inbox/reply-audit'
+import { ENQUIRY_GAP } from '@/lib/inbox/thread-subject'
 import type { UnifiedThread } from '@/lib/inbox/unified'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
-import { priceFor } from '@/lib/orders/quick-order'
+import { checkedPrice } from './checked-price'
 import { jobReply, salesView } from '@/lib/recruitment/sales-guard'
 import { isRecruitmentAdName } from '@/lib/recruitment/routing'
 import { businessOfThread, REPLY_WINDOW_MS, type BusinessCode, type AgentConfig } from './contract'
 import { sendReply, sendRequest, type AgentHttp } from './client'
 import { decide } from './gate'
 import { isProviderHold } from './provider-retry'
-import { directPriceRequest, heldClarification } from './held-clarification'
+import { directPriceRequest, discussed, heldClarification } from './held-clarification'
 import { confirmReview, linkedItem, nextHolds, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
 import type { Candidate } from './candidates'
 import { checkSalesAction, type SalesScope } from './sales-policy'
@@ -55,33 +56,44 @@ function preliminary(t:HeldTurn,opt:ReviewOptions):Finding|null {
   return null
 }
 
-// No model-generated sales prose, fulfilment claims or account changes.
-// Only quote a plain single item when the very same ad and current
-// catalogue amount survive the normal offer check and the final claim.
-function plainPrice(product:LinkedItem) {
-  if (product.is_b1g1 || product.has_variants || product.sold_out || Object.keys(product.bundle_prices??{}).length ||
-      !/^[a-z0-9][a-z0-9 '/().&+-]{1,65}$/i.test(product.name) ||
-      /\b(?:bundle|pack|set|free|b\d|rs|mur|offer|pcs|pair|x\s*\d)\w*\b/i.test(product.name)) return null
-  const amount=priceFor(product,1)
-  return Number.isSafeInteger(amount) && amount>0 && amount===Number(product.price)?amount:null
-}
-
-function cleanBurst(messages:LeadMessage[],t:HeldTurn) {
+function cleanBurst(messages:LeadMessage[],t:HeldTurn,thread:UnifiedThread) {
   const last=messages.at(-1)
+  // Only a complete old price question and its answer can precede a
+  // restarted enquiry. Keep every row for recruitment, audit and claim.
+  const restarted=messages.length===3 && messages[1].fromBusiness &&
+    Date.parse(last?.createdAt??'')-Date.parse(messages[1].createdAt??'')>=ENQUIRY_GAP &&
+    Date.parse(messages[1].createdAt??'')-Date.parse(messages[0].createdAt??'')<=REPLY_WINDOW_MS
   if (!last || last.id!==t.inbound_message_id || last.fromBusiness || !last.createdAt ||
       Date.parse(last.createdAt)!==t.inbound_at?.getTime() || !t.customer_text ||
       (last.text.trim() || (last.attachments.length?'('+last.attachments[0].type+')':''))!==t.customer_text ||
       messages.length>6 || new Set(messages.map(m=>m.id)).size!==messages.length ||
       messages.some((m,i)=>!m.id || /^local[:-]/i.test(m.id) || m.deleted || m.unavailable || m.edited || m.reaction ||
         !Number.isFinite(Date.parse(m.createdAt??'')) || (i>0 && Date.parse(m.createdAt!)<=Date.parse(messages[i-1].createdAt!)) ||
-        Date.parse(last.createdAt!)-Date.parse(m.createdAt!)>REPLY_WINDOW_MS ||
+        (!restarted && Date.parse(last.createdAt!)-Date.parse(m.createdAt!)>REPLY_WINDOW_MS) ||
         m.attachments.length>1 || (m.attachments.length && (m!==last || !/^(image|audio)(?:\/|$)/i.test(m.attachments[0].type))))) return null
   // The only permitted previous reply is our own verified quote to a
   // simple opening question. Never continue a staff exchange automatically.
   const index=messages.findIndex(m=>m.fromBusiness)
   if (index!==-1 && (index!==1 || messages.slice(2).some(m=>m.fromBusiness) ||
       !directPriceRequest([messages[0].text]))) return null
-  return {prior:messages[index]?.text??null,texts:messages.slice(index+1).map(m=>m.text),attachment:!!last.attachments.length}
+  const previousOutbound=messages[index]?.text??null
+  const textOnlyPrice=t.reason==='attachment_unread' && !last.attachments.length
+  const strictPrice=restarted || textOnlyPrice
+  if (strictPrice) {
+    const assist=t.assist
+    const order=assist?.order as {qty?:number}|null
+    if (!thread.adId || !thread.productId || !thread.product || !thread.adClickedAt ||
+        thread.messageCount!==messages.length || thread.snippet.trim()!==last.text.trim() ||
+        messages.some(m=>m.attachments.length || m.reaction!=null) || !directPriceRequest([last.text]) ||
+        (!restarted && messages.length!==1) || (restarted && (!discussed(thread.product,previousOutbound) ||
+          !/\b(?:rs|mur)\s*[1-9]/i.test(previousOutbound??''))) ||
+        (textOnlyPrice ? assist?.code!=='ATTACHMENT_UNREAD' : !!assist?.code) ||
+        assist?.deliveryPinCheck || assist?.addressReview || (assist?.unmatched as {locality?:unknown}|null)?.locality ||
+        (assist?.intent!=null && !['price_enquiry','other'].includes(String(assist.intent))) ||
+        (order?.qty!=null && order.qty!==1)) return null
+  }
+  return {prior:restarted?null:previousOutbound,previousOutbound,strictPrice,textOnlyPrice,
+    texts:messages.slice(index+1).map(m=>m.text),attachment:!!last.attachments.length}
 }
 
 type Result=Finding|'sent'|'uncertain'
@@ -105,7 +117,7 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   const c={thread,key,business}
   const transcript=await opt.read(c,true)
   const messages=transcript.messages
-  const burst=cleanBurst(messages,t)
+  const burst=cleanBurst(messages,t,thread)
   if (!burst || latestRunRequestsCancellation(messages)) return protect('history')
   const view=salesView(messages)
   if (view.held || view.messages.length!==messages.length || await jobReply({channel:t.channel,text:t.customer_text,
@@ -113,7 +125,7 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
 
   let item:LinkedItem|null=null
   if (thread.adId) {
-    const elapsed=Date.parse(messages[0].createdAt!)-Date.parse(thread.adClickedAt??'')
+    const elapsed=Date.parse((burst.strictPrice?messages.at(-1)!:messages[0]).createdAt!)-Date.parse(thread.adClickedAt??'')
     if (!thread.product || !thread.productId || !Number.isFinite(elapsed) || elapsed < -60_000 || elapsed>600_000 ||
         thread.adHistory?.some(a=>a.adId!==thread.adId || (a.productId && a.productId!==thread.productId))) return protect('history')
     item=await linkedItem(db,thread.adId,business.pageId,thread.productId,thread.product)
@@ -127,16 +139,21 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   let response=heldClarification({...burst,reason:t.reason,product:item?.name??null})
   let scope:SalesScope={kind:'support'}
   if (!response && item && !burst.attachment && !burst.prior && directPriceRequest(burst.texts) &&
-      ['sales_offer_unverified','no_draft','reply_rejected'].includes(t.reason) &&
-      !(t.assist?.unmatched as {product?:string}|undefined)?.product && !t.assist?.notice && !t.assist?.error) {
-    const amount=plainPrice(item)
-    if (!amount) return protect('unsafe')
-    response={kind:'price',text:item.name+' — Rs '+amount.toLocaleString('en-US')+'.'}
-    scope={kind:'offer',productId:item.id,productName:item.name,amount,qty:1,requiredAdId:thread.adId,labels:[]}
+      (burst.textOnlyPrice || ['sales_offer_unverified','no_draft','reply_rejected'].includes(t.reason)) &&
+      !(t.assist?.unmatched as {product?:string}|undefined)?.product && !t.assist?.notice && (burst.textOnlyPrice || !t.assist?.error)) {
+    const verified=checkedPrice(item,thread.adName)
+    if (!verified) return protect('unsafe')
+    response={kind:'price',text:verified.reply}
+    scope={kind:'offer',productId:item.id,productName:item.name,amount:verified.amount,qty:verified.qty,requiredAdId:thread.adId,labels:[]}
   }
-  if (!response) return protect('unsafe')
+  if (!response || (burst.strictPrice && response.kind!=='price')) return protect('unsafe')
   const {text,kind}=response
-  const gate=decide({channel:t.channel,business:t.business,thread,ordersEnabled:false,openOrders:0,previousOutbound:burst.prior,
+  // Recovery for a newly supported offer must come from the original
+  // referral. Never apply this path to a multi-part or mixed request.
+  const referralPrice=kind==='price' && (item?.is_b1g1 || Object.keys(item?.bundle_prices??{}).length>0 ||
+    t.customer_text?.toLowerCase().includes('check the price of a product'))
+  if (referralPrice && !burst.strictPrice && messages.length!==1) return protect('history')
+  const gate=decide({channel:t.channel,business:t.business,thread,ordersEnabled:false,openOrders:0,previousOutbound:burst.previousOutbound,
     today:opt.today,assist:{success:true,reply:text,readyToOrder:false,salesScope:scope}})
   if (gate.kind!=='send' || gate.order || gate.reply!==text) return protect('unsafe')
   if (await checkSalesAction(scope,null,false,offer=>verifySalesOffer(business.pageId,offer))) return wait('verification')
@@ -147,7 +164,7 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   const request=sendRequest(thread,text,audit)
   if ('error' in request || Date.now()+75_000>=opt.deadline) return wait('verification')
   const claim=randomUUID()
-  if (!await reserveReview(db,t,messages,opt.identity,claim,kind,item,thread.adId,business.pageId)) return wait('verification')
+  if (!await reserveReview(db,t,messages,opt.identity,claim,kind,item,thread.adId,business.pageId,burst.strictPrice || !!referralPrice)) return wait('verification')
   try {
     const {ok,body}=await sendReply(opt.http,request)
     if (!ok || body?.success!==true || body.error || body.warning || body.viaPrivateReply || body.usedHumanAgentTag ||

@@ -141,6 +141,40 @@ function nativeHistory(wa:boolean) {
       'and not exists(select from public.messenger_ad_refs where page_id=$1 and sender_id=$2 and ($12::text is null or ad_id is distinct from $12))'}`
 }
 
+// A fresh price question needs its own original ad referral. The only
+// permitted earlier answer must match both the sender and the audited quote.
+function currentPriceProof(wa:boolean) {
+  const rows=wa?'whatsapp_messages':'messenger_messages'
+  const owner=wa?'phone_number_id':'page_id'
+  const customer=wa?'wa_id':'psid'
+  return `
+    and $8::text='price' and $12::text is not null
+    and exists(select from public.${rows} m join public.inbox_ad_clicks k
+      on k.${owner}=m.${owner} and k.customer_id=m.${customer} and k.channel=a.channel
+      where m.${owner}=$1 and m.${customer}=$2 and m.${wa?'id':'mid'}=a.inbound_message_id and k.ad_id=$12
+        and ${wa?`m.ad_id=$12 and m.ad_source_type='ad' and k.clicked_at=m.created_at
+          and m.raw#>>'{referral,source_type}'='ad' and m.raw#>>'{referral,source_id}'=$12`:
+          `coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}')=$12
+          and k.clicked_at between m.created_at-interval '10 minutes' and m.created_at+interval '1 minute'`})
+    and not exists(select from public.${rows} m where m.${owner}=$1 and m.${customer}=$2 and
+      (${wa?`m.type='text' and m.media_id is null and not (m.raw ?| array['image','video','audio','sticker','location','document','contacts','unsupported','errors','edit','revoke','reaction'])
+        and (m.direction='out' or (m.raw->'_inbox' @> '{"contentSource":"webhook","receiptOnly":false,"provisionalTimestamp":false}'::jsonb
+          and m.raw-array['from','from_user_id','id','timestamp','type','text','referral','_inbox']='{}'::jsonb
+          and m.raw->'text' in (jsonb_build_object('body',m.body),jsonb_build_object('body',m.body,'preview_url',false))))`:
+        `coalesce(m.attachments,'null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb)
+        and not (m.raw ?| array['attachments','message_edit','message_reaction','reaction','postback'])
+        and not (coalesce(m.raw->'message','{}'::jsonb) ?| array['attachments','is_unsupported','is_deleted','edit','is_edited','reaction'])`}) is not true)
+    and (jsonb_array_length($7::jsonb)=1 or exists(
+      select from public.inbox_ai_agent_actions x join public.inbox_reply_audits r on r.id=x.audit_id
+      where x.thread_key=$3 and x.inbound_message_id=($7::jsonb#>>'{0,id}') and x.provider_message_id=($7::jsonb#>>'{1,id}')
+        and x.decision='sent' and x.channel=a.channel and x.business=a.business
+        and x.customer_text=trim($7::jsonb#>>'{0,body}') and r.customer_text=x.customer_text
+        and x.inbound_at=($7::jsonb#>>'{0,at}')::timestamptz
+        and r.user_id=$6 and r.origin='ai' and r.order_action='none' and r.thread_key=$3
+        and r.channel=a.channel and r.business=a.business and r.sent_text=($7::jsonb#>>'{1,body}')
+        and r.created_at>=x.inbound_at and r.created_at<a.inbound_at))`
+}
+
 function singleLink(offset=0) {
   const [ad,page,id,name]=[1,2,3,4].map(n=>'$'+(n+offset))
   return `
@@ -153,10 +187,13 @@ function singleLink(offset=0) {
       and other.page_id=l.page_id and other.product_id is distinct from l.product_id)`
 }
 export type LinkedItem = {id:string,name:string,price:number|string|null,bundle_prices:Record<string,number>|null,
-  has_variants:boolean|null,is_b1g1:boolean|null,sold_out:boolean|null}
+  has_variants:boolean|null,is_b1g1:boolean|null,sold_out:boolean|null,
+  ad_name?:string|null,promo_price?:string|null}
 export async function linkedItem(db:Client,ad:string,page:string,id:string,name:string) {
   const {rows}=await db.query<LinkedItem>(`select p.id::text,p.name,p.price,p.bundle_prices,
-    p.has_variants,p.is_b1g1,(to_jsonb(p)->>'sold_out')::boolean as sold_out ${singleLink()} limit 1`,[ad,page,id,name])
+    (p.has_variants or exists(select from public.product_variants v where v.product_id=p.id and v.is_active)) as has_variants,
+    p.is_b1g1,(to_jsonb(p)->>'sold_out')::boolean as sold_out,
+    to_jsonb(p)->>'promo_price' as promo_price,to_jsonb(l)->>'ad_name' as ad_name ${singleLink()} limit 1`,[ad,page,id,name])
   return rows[0]??null
 }
 
@@ -167,7 +204,7 @@ const noAutomation=['controls','jobs','handoff_events','staff_tasks','followups'
 // Commit before the HTTP call. A timeout, process loss, missing audit or
 // competing sender leaves a visible reservation, never a retryable turn.
 export async function reserveReview(db:Client,turn:HeldTurn,messages:LeadMessage[],identity:string,
-  claim:string,kind:string,item:LinkedItem|null,ad:string|null,page:string) {
+  claim:string,kind:string,item:LinkedItem|null,ad:string|null,page:string,strictPrice=false) {
   const [,owner,customer]=turn.thread_key.split(':')
   const events=messages.map(m=>({id:m.id,body:m.text,own:m.fromBusiness,media:!!m.attachments.length,at:m.createdAt}))
   const {rows}=await db.query(`
@@ -204,12 +241,17 @@ export async function reserveReview(db:Client,turn:HeldTurn,messages:LeadMessage
         r.created_at>=a.inbound_at or r.order_action is distinct from 'none' or r.user_id is distinct from $6
         or not exists(select from public.inbox_ai_agent_actions prev where prev.thread_key=$3 and prev.audit_id=r.id)))
       and ($12::text is null or exists(select 1 ${singleLink(11)}
-        and ($8::text<>'price' or (p.price=$16::numeric and not coalesce(p.is_b1g1,false)
-          and not coalesce(p.has_variants,false) and coalesce(p.bundle_prices,'{}'::jsonb)='{}'::jsonb
+        and ($8::text<>'price' or (p.price is not distinct from $16::numeric and coalesce(p.is_b1g1,false)=$17::boolean
+          and not exists(select from public.product_variants v where v.product_id=p.id and v.is_active)
+          and not coalesce(p.has_variants,false) and coalesce(p.bundle_prices,'{}'::jsonb)=$18::jsonb
+          and (to_jsonb(l)->>'ad_name') is not distinct from $19::text
+          and coalesce((to_jsonb(p)->>'promo_price')::numeric,0)=0
           and coalesce((to_jsonb(p)->>'sold_out')::boolean,false)=false))))
       ${nativeHistory(turn.channel==='whatsapp')}
+      ${strictPrice?currentPriceProof(turn.channel==='whatsapp'):''}
     returning a.id`,[owner,customer,turn.thread_key,turn.id,turn.version,identity,JSON.stringify(events),
-      kind,claim,AI_AGENT_EMAIL,PRESENCE_WINDOW_MS,ad,page,item?.id??null,item?.name??null,item?.price??null])
+      kind,claim,AI_AGENT_EMAIL,PRESENCE_WINDOW_MS,ad,page,item?.id??null,item?.name??null,item?.price??null,
+      !!item?.is_b1g1,JSON.stringify(item?.bundle_prices??{}),item?.ad_name??null])
   return rows.length===1
 }
 

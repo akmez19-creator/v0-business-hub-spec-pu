@@ -4,6 +4,7 @@ import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { MAX_QUICK_ORDER_QTY, priceFor, setSize } from '@/lib/orders/quick-order'
 import type { WhatsAppDraftContext } from '@/lib/whatsapp/draft-context'
 import { businessOfThread } from './contract'
+import { checkedPrice } from './checked-price'
 import { linkedItem, type LinkedItem } from './held-review-store'
 import type { SalesScope } from './sales-policy'
 
@@ -22,7 +23,16 @@ export const isWhatsAppAdPriceQuestion = (text: string) => /^can you check the p
 // A named set can itself be one catalogue unit. A set-only bundle instead
 // needs its actual piece count on the offer. Never infer a tier from an ad.
 function priceOnly(item: LinkedItem, adName: string | null, adId: string) {
-  if (item.sold_out || item.is_b1g1 || item.has_variants ||
+  if (item.is_b1g1) {
+    const offer = checkedPrice(item, adName)
+    if (!offer) return null
+    const {qty, amount, reply} = offer
+    const salesScope: SalesScope = {kind:'offer',productId:item.id,productName:item.name,qty,amount,
+      requiredAdId:adId,labels:[],verifiedPriceReply:reply}
+    return {success:true,replyOnly:true,readyToOrder:false,intent:'price_enquiry',salesScope,reply}
+  }
+  if (item.sold_out || item.has_variants || Number(item.promo_price ?? 0) !== 0 ||
+      [adName,item.ad_name].some(label=>/\b(?:b\d+g\d+|free|buy|bundle|pack of|rs|mur|pcs)\b/i.test(label??'')) ||
       !/^[a-z0-9][a-z0-9 '/().&+-]{1,90}$/i.test(item.name) ||
       /\b(?:free|rs|mur|offer|b1g1|pack|bundle|pair|pcs)\b/i.test(item.name)) return null
   const named = /\bset of ([1-9]\d?)\)?$/i.exec(item.name)
@@ -31,8 +41,10 @@ function priceOnly(item: LinkedItem, adName: string | null, adId: string) {
   const pack = setSize(item)
   if (tiers.length && (tiers.length !== 1 || tiers[0] !== String(pack) || pack < 2 || pack > MAX_QUICK_ORDER_QTY ||
       Number(item.price) !== 0 || (named && Number(named[1]) !== pack))) return null
-  const advertised = adName?.match(/\bset of (\d+)\b/i)
-  if (advertised && Number(advertised[1]) !== (pack || Number(named?.[1]))) return null
+  for (const label of [adName, item.ad_name]) {
+    const advertised = label?.match(/\bset of (\d+)\b/i)
+    if (advertised && Number(advertised[1]) !== (pack || Number(named?.[1]))) return null
+  }
   const qty = pack || 1
   const amount = priceFor(item, qty)
   if (!Number.isSafeInteger(amount) || amount <= 0 || amount !== Number(pack ? item.bundle_prices?.[pack] : item.price)) return null

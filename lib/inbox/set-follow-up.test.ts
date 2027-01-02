@@ -1,0 +1,158 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { POST } from '@/app/api/inbox/ai-assist/route'
+import { AI_AGENT_EMAIL } from '@/lib/inbox-ai-agent/contract'
+import { decide } from '@/lib/inbox-ai-agent/gate'
+import { checkSalesAction, salesPriceIssue } from '@/lib/inbox-ai-agent/sales-policy'
+import { isOrderConfirmationMessage } from './assist-prompt'
+import { currentPurchaseConsent, isOrderConfirmation } from './confirmation-gate'
+import { setFollowUp } from './set-follow-up'
+
+const tray = { id: 'ice', name: 'Ice Tray Mold', price: 0, bundle_prices: { 3: '475.00' } }
+const fan = { id: 'fan', name: 'Portable Fan', price: 875, bundle_prices: { 2: '1500.00' } }
+const funnel = { id: 'funnel', name: 'Funnel', price: 475, is_b1g1: true }
+const customer = (text: string) => ({ from: 'customer' as const, text })
+const business = (text: string) => ({ from: 'business' as const, text })
+const invitation = business('Ice Tray Mold (Set of 3) is Rs 475, including free home delivery. Would you like to order one?')
+const check = business('Just to check, you’d like two sets of three ice trays, six trays altogether, correct? Which town or village should we deliver to?')
+const turns = [invitation, customer('I need 3 sets please'), customer('50000000'), customer('2 x sets of 3'),
+  check, customer('Yes, two sets of three.'), customer('Poste lafayette')]
+const input = { turns, product: tray, verified: true, competingProduct: () => false,
+  needsInvitation: true, phone: '50000000', locality: 'Poste Lafayette', day: '2026-12-29', french: false }
+
+it('keeps the latest explicit count, and asks only for the missing fact', () => {
+  for (const text of ['2 x sets of 3', '2 × sets of 3', 'Yes, two sets of three.', '2 sets please']) {
+    const quote = setFollowUp({ ...input, turns: [invitation, customer(text)], locality: null })
+    expect(quote).toMatchObject({ qty: 6, missing: ['locality'], reply: expect.stringMatching(/2 sets of 3 .*6 pieces.*Rs 950.*Where/) })
+  }
+  const quote = setFollowUp({ ...input, phone: null })
+  expect(quote).toMatchObject({ qty: 6, missing: ['phone'], reply: expect.stringMatching(/Rs 950.*Contact number/) })
+  if (!quote || !('reply' in quote)) throw Error('Missing quote')
+  expect(isOrderConfirmationMessage(quote.reply)).toBe(false)
+  expect(quote.reply).not.toMatch(/locality|Tuesday|order one/i)
+})
+
+it('carries only a verified detail through a separate delivery question', () => {
+  const before = [invitation, customer('2 x sets of 3'), business('Which town or village should we deliver to?')]
+  expect(setFollowUp({ ...input, turns: [...before, customer('Poste Lafayette')] })).toMatchObject({ qty: 6 })
+  expect(setFollowUp({ ...input, turns: [...before, customer('A different one')] })).toBeNull()
+  expect(setFollowUp({ ...input, turns: [...before, customer('Yes')] })).toBeNull()
+  expect(setFollowUp({ ...input, turns: [...before, customer('1 set only')] })).toBeNull()
+  expect(setFollowUp({ ...input, turns: [customer('2 sets')], needsInvitation: false })).toBeNull()
+})
+
+it('never prices a mixed request, unclear B1G1, wrong pack size, unsafe tier or later correction as one set', () => {
+  for (const change of [
+    { turns: [customer('2 different products')] }, { competingProduct: () => true },
+    { turns: [customer('I want 2')], product: funnel }, { turns: [customer('two sets of five')] },
+    { turns: [customer('2 sets and one towel')] }, { turns: [customer('20 sets of 3')] },
+    { turns: [...turns, customer('actually 1 only')] }, { product: { ...tray, bundle_prices: { 3: 475, 6: 850 } } },
+    { product: { ...tray, sold_out: true } }, { product: { ...tray, price: 475 } }, { product: null },
+    { product: { ...tray, has_variants: true } }, { verified: false }, { day: undefined },
+  ]) expect(setFollowUp({ ...input, ...change })).toHaveProperty('review')
+})
+
+it('does not copy business quantities or reopen old requests on a new topic or consent', () => {
+  for (const text of ['Yes', '1 set please', 'No thank you', 'Not 2 sets', 'Cancel', 'Can I have a fan instead?']) {
+    expect(setFollowUp({ ...input, turns: [...turns, business('Would you like to order these sets?'), customer(text)] })).toBeNull()
+  }
+})
+
+const fanPitch = business('Portable Fan is Rs 875 with free delivery. Would you like to order one?')
+const fanInput = { ...input, product: fan, turns: [fanPitch, customer('I want two')] }
+it('uses the catalogue multi-buy total for verified unit counts and asks for a missing detail only', () => {
+  for (const text of ['I want two', 'Can I have 2', 'Can I have 2?', '2 please', 'Two units', '2 pcs']) {
+    const quote = setFollowUp({ ...fanInput, turns: [fanPitch, customer(text)], phone: null })
+    expect(quote).toMatchObject({ qty: 2, missing: ['phone'], reply: expect.stringMatching(/2 × Portable Fan.*Rs 1,500.*Contact number/) })
+    if (!quote || !('reply' in quote)) throw Error('Missing quantity quote')
+    expect(quote.reply).not.toMatch(/order one|confirmed|875|1,750/i)
+    expect(isOrderConfirmationMessage(quote.reply)).toBe(false)
+  }
+  expect(setFollowUp({ ...fanInput, turns: [customer('3 please')] })).toMatchObject({ qty: 3, reply: expect.stringContaining('Rs 2,375') })
+  expect(setFollowUp({ ...fanInput, needsInvitation: false, orderQty: 2 })).toBeNull()
+  expect(setFollowUp({ ...fanInput, needsInvitation: false, orderQty: 1 })).toMatchObject({ qty: 2 })
+  expect(setFollowUp({ ...fanInput, turns: [fanPitch, customer('I want 1')] })).toBeNull()
+})
+
+it('cannot turn a pack, free gift, mixed basket, unsafe price or unrelated number into a unit quote', () => {
+  for (const change of [
+    { product: tray }, { product: funnel }, { product: { ...fan, has_variants: true } }, { verified: false },
+    { product: { ...fan, name: 'Portable Fan - Set of 3' } }, { product: { ...fan, price: '875.999' } },
+    { product: { ...fan, bundle_prices: { 2: 'bad' } } }, { turns: [fanPitch, customer('Can I have 2 packs?')] },
+    { turns: [customer('51 please')] }, { turns: [business('What time?'), customer('2 please')] },
+    { turns: [fanPitch, customer('I want two'), customer('And a second product')] }, { competingProduct: () => true },
+  ]) expect(setFollowUp({ ...fanInput, ...change })).toHaveProperty('review')
+})
+
+let linked: typeof fan | typeof tray = tray
+let modelQty = 3
+const clickedAt = '2026-12-28T04:00:00Z'
+const db = {
+  auth: { getUser: async () => ({ data: { user: { email: AI_AGENT_EMAIL } } }) },
+  rpc: async () => ({ data: [] }),
+  from(table: string) {
+    const data = table === 'products' ? [tray, funnel, fan] : table === 'localities' ? [{ name: 'Poste Lafayette' }] :
+      table === 'page_post_ads' ? [{ product_id: linked.id, product: linked.name, match_confidence: 'strong', ad_name: linked.name }] : []
+    return { data, select() { return this }, eq() { return this }, not() { return this }, order() { return this },
+      single() { return { data: {} } }, limit() { return this } }
+  },
+}
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => db, createAdminClient: () => db }))
+vi.mock('@/lib/inbox/ad-post-link', () => ({ getAdPostLink: async () => null }))
+vi.mock('@/lib/inbox/attachment-reader', () => ({ readCustomerAttachments: async (_page: string, turns: object[]) =>
+  ({ turns, latestUnread: 0, latestUnreadable: 0, latestShares: [] }) }))
+vi.mock('@/lib/inbox/draft-recruitment', () => ({ applicantUploads: async () => new Set(), messengerRecruitmentGreeting: async () => false }))
+vi.mock('@/lib/messenger/ad-refs', () => ({ getAdClickHistory: async () => new Map([['654000', [{ adId: '654321', clickedAt }]]]) }))
+vi.mock('@/lib/inbox/product-facts-store', () => ({ loadProductFacts: async () => null }))
+vi.mock('@/lib/ai/standby', () => ({
+  standbyNotice: () => null, standbyTiersOf: () => [], describeProviderFailure: () => '',
+  withStandbyModel: async () => ({ tier: 'test', value: { experimental_output: {
+    productName: linked.name, qty: modelQty, customerRequestedProduct: null, locality: 'Poste Lafayette', readyToOrder: true,
+    reply: linked === tray ? 'ORDER CONFIRMATION\n1 x Ice Tray Mold - Rs 475' : fanPitch.text, intent: 'ready_to_order', missing: [],
+  } } }),
+}))
+
+afterEach(() => {
+  vi.useRealTimers()
+  linked = tray
+  modelQty = 3
+})
+
+async function messenger(conversation: typeof turns) {
+  vi.setSystemTime(new Date('2026-12-28T05:00:00Z'))
+  const messages = [customer('Hello! Can I get more info on this?'), ...conversation]
+    .map((t, i) => ({ ...t, id: 'm' + i, createdAt: new Date(Date.parse(clickedAt) + i * 60_000).toISOString() }))
+  const res = await POST(new Request('https://example.test/api/inbox/ai-assist', { method: 'POST',
+    body: JSON.stringify({ channel: 'messenger', pageId: '123456', adId: '654321', business: 'DBM', customerId: '654000', messages }) }))
+  return res.json()
+}
+
+it('replays a corrected set count in Messenger through the route, price and dispatch gates without an order', async () => {
+  const assist = await messenger(turns)
+  expect(assist).toMatchObject({ success: true, readyToOrder: false, order: null, addition: false, missing: [],
+    salesScope: { kind: 'offer', productId: tray.id, qty: 6, amount: 950, requiredAdId: '654321' } })
+  expect(assist.reply).toMatch(/2 sets of 3 .*6 pieces.*Rs 950.*Poste Lafayette on Tue 29 Dec\?$/)
+  expect(assist.reply).not.toMatch(/confirmed|order one|Rs 475|50000000/i)
+  expect(isOrderConfirmation(assist.reply)).toBe(false)
+  expect(decide({ channel: 'messenger', business: 'DBM', thread: { outsideWindow: false, adId: '654321' },
+    openOrders: 0, today: '2026-12-28', previousOutbound: null, ordersEnabled: true, assist }))
+    .toEqual({ kind: 'send', order: null, reply: assist.reply })
+  expect(await checkSalesAction(assist.salesScope, null, false, async s => salesPriceIssue(tray, s.qty, s.amount))).toBeNull()
+  expect(await checkSalesAction(assist.salesScope, null, false, async () => 'ad unavailable')).toBe('ad unavailable')
+  const later = currentPurchaseConsent([business(assist.reply), customer('Yes')], text => text.includes(tray.name) ? tray.id : null)
+  expect(later).toMatchObject({ consent: true, productId: tray.id })
+})
+
+it('replaces a one-fan pitch without placing an order, preserving an ordinary matching sale', async () => {
+  linked = fan
+  modelQty = 1
+  const result = await messenger([fanPitch, customer('Can I have 2?'), customer('Poste Lafayette')])
+  expect(result).toMatchObject({ success: true, order: null, readyToOrder: false, missing: ['phone'],
+    salesScope: { kind: 'offer', productId: fan.id, qty: 2, amount: 1500 } })
+  expect(result.reply).toMatch(/2 × Portable Fan.*Rs 1,500.*Contact number/)
+  const complete = [fanPitch, customer('I want two'), customer('50000000'), customer('Poste Lafayette')]
+  const wrong = await messenger(complete)
+  expect(wrong).toMatchObject({ order: null, readyToOrder: false, salesScope: { qty: 2, amount: 1500 } })
+  modelQty = 2
+  const matching = await messenger(complete)
+  expect(matching).toMatchObject({ readyToOrder: true, order: { productId: fan.id, qty: 2, amount: 1500 } })
+})
