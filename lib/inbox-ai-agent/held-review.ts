@@ -9,14 +9,14 @@ import { classifyReplyOrigin, type ReplyAudit } from '@/lib/inbox/reply-audit'
 import { ENQUIRY_GAP } from '@/lib/inbox/thread-subject'
 import type { UnifiedThread } from '@/lib/inbox/unified'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
-import { checkedPrice } from './checked-price'
+import { checkedPrice, openingAdQuote } from './checked-price'
 import { jobReply, salesView } from '@/lib/recruitment/sales-guard'
 import { isRecruitmentAdName } from '@/lib/recruitment/routing'
 import { businessOfThread, REPLY_WINDOW_MS, type BusinessCode, type AgentConfig } from './contract'
 import { sendReply, sendRequest, type AgentHttp } from './client'
 import { decide } from './gate'
 import { isProviderHold } from './provider-retry'
-import { directPriceRequest, discussed, heldClarification } from './held-clarification'
+import { directPriceRequest, discussed, heldClarification, openingAdQuestion } from './held-clarification'
 import { confirmReview, linkedItem, nextHolds, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
 import type { Candidate } from './candidates'
 import { checkSalesAction, type SalesScope } from './sales-policy'
@@ -42,6 +42,7 @@ function preliminary(t:HeldTurn,opt:ReviewOptions):Finding|null {
   if (t.reason==='send_unavailable') return protect('uncertain')
   if (t.reason==='agent_has_it' && t.reason_detail?.startsWith('Recruitment enquiry.')) return protect('recruitment')
   if (t.guarded || opt.paused.has(t.thread_key) || ['paused_by_agent','agent_has_it'].includes(t.reason)) return protect('manual')
+  if (!t.reason) return protect('unsafe')
   if (t.reason.includes('order') || t.reason==='confirmation_incomplete' || t.assist?.readyToOrder) return protect('order')
   if (isProviderHold({decision:'held',reason:t.reason,reasonDetail:t.reason_detail})) return wait('verification')
   if (!supported.has(t.reason) || !t.assist || t.assist.afterSales!==false || t.assist.readyToOrder!==false ||
@@ -138,19 +139,27 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
 
   let response=heldClarification({...burst,reason:t.reason,product:item?.name??null})
   let scope:SalesScope={kind:'support'}
-  if (!response && item && !burst.attachment && !burst.prior && directPriceRequest(burst.texts) &&
+  const opening=messages.length===1 && thread.messageCount===1 && thread.snippet.trim()===messages[0].text.trim() &&
+    !t.assist?.code && !t.assist?.deliveryPinCheck && !t.assist?.addressReview &&
+    !(t.assist?.unmatched as {locality?:unknown}|null)?.locality &&
+    (original?.qty==null || original.qty===1) &&
+    (t.assist?.intent==null || ['price_enquiry','other','product_enquiry'].includes(String(t.assist.intent)))
+  const info=opening && openingAdQuestion(burst.texts)
+  if (item && !burst.attachment && !burst.prior && (info || directPriceRequest(burst.texts)) &&
       (burst.textOnlyPrice || ['sales_offer_unverified','no_draft','reply_rejected'].includes(t.reason)) &&
       !(t.assist?.unmatched as {product?:string}|undefined)?.product && !t.assist?.notice && (burst.textOnlyPrice || !t.assist?.error)) {
-    const verified=checkedPrice(item,thread.adName)
-    if (!verified) return protect('unsafe')
-    response={kind:'price',text:verified.reply}
-    scope={kind:'offer',productId:item.id,productName:item.name,amount:verified.amount,qty:verified.qty,requiredAdId:thread.adId,labels:[]}
+    const verified=info ? openingAdQuote(item,thread.adName) :
+      checkedPrice(item,thread.adName) ?? (opening ? openingAdQuote(item,thread.adName) : null)
+    if (verified) {
+      response={kind:'price',text:verified.reply}
+      scope={kind:'offer',productId:item.id,productName:item.name,amount:verified.amount,qty:verified.qty,requiredAdId:thread.adId,labels:[]}
+    } else if (!response) return protect('unsafe')
   }
   if (!response || (burst.strictPrice && response.kind!=='price')) return protect('unsafe')
   const {text,kind}=response
   // Recovery for a newly supported offer must come from the original
   // referral. Never apply this path to a multi-part or mixed request.
-  const referralPrice=kind==='price' && (item?.is_b1g1 || Object.keys(item?.bundle_prices??{}).length>0 ||
+  const referralPrice=kind==='price' && (info || item?.is_b1g1 || Object.keys(item?.bundle_prices??{}).length>0 ||
     t.customer_text?.toLowerCase().includes('check the price of a product'))
   if (referralPrice && !burst.strictPrice && messages.length!==1) return protect('history')
   const gate=decide({channel:t.channel,business:t.business,thread,ordersEnabled:false,openOrders:0,previousOutbound:burst.previousOutbound,
@@ -196,6 +205,12 @@ export async function reviewSalesHolds(opt:ReviewOptions) {
             result=wait('verification')
             console.warn('[ai-agent] Held message verification unavailable.')
           }
+          // A legacy protected finding has one new verification attempt.
+          // Waiting for staff or capacity doesn't spend it, but a failed
+          // native claim must not keep returning every ten minutes.
+          const prior=turn.assist?.heldReview as {status?:string,recheckOf?:unknown}|undefined
+          if (typeof result!=='string' && result.reason==='verification' &&
+              (prior?.status==='protected' || prior?.recheckOf)) result=protect('history')
         }
       }
       if (typeof result==='string') {

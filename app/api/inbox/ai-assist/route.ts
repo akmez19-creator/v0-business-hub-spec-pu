@@ -31,6 +31,7 @@ import { asksForPhoneNumber, buildAssistSystemPrompt, confirmationDayLabel, cont
 import { isClosingAcknowledgement } from '@/lib/inbox/acknowledgement'
 import { acknowledgesColourList, fixedColourDecision, fixedColourReply, readColourExceptions, removeLocalityMentions } from '@/lib/inbox/product-colour-policy'
 import { confirmationHold, currentPurchaseConsent, deliveryTimeAnswer, describeHold, isAddOnInvitation, isOrderConfirmation, missingFactsQuestion, mobileAlsoLine, orderInvitation, prefersFrench, turnsOf, withoutConfirmation, type MissingFact } from '@/lib/inbox/confirmation-gate'
+import { conflictsWithDropDay, openOrderDays } from '@/lib/inbox/open-order-day'
 import { setFollowUp } from '@/lib/inbox/set-follow-up'
 import { dateStatedIn, regionStatedIn } from '@/lib/inbox/order-amendment'
 import { confirmedOnThread, currentEnquiry, decideProduct, enquiryOpenedByAdClick, enquiryTranscript, isAdClickGreeting, pitchedProducts, restateSetCount, setUnits, type DatedTurn } from '@/lib/inbox/thread-subject'
@@ -43,7 +44,7 @@ import { clip, wellFormed } from '@/lib/text/well-formed'
 import { coversTopic, productFactsPrompt, specQuestion, type SpecGap } from '@/lib/inbox/product-facts'
 import { loadProductFacts } from '@/lib/inbox/product-facts-store'
 import { productNamedIn, shortlistForPrompt } from '@/lib/inbox/prompt-catalogue'
-import { amendableOrders, rideableOrders } from '@/lib/inbox/ride-with'
+import { amendableOrders, needsOrderDateReview, rideableOrders } from '@/lib/inbox/ride-with'
 import { mentionsExistingBooking, openOrderChangedInPlace, openOrderChangeReply, requestsExistingOrderChange, saysDetailsAlreadyShared } from '@/lib/inbox/open-order-change'
 import { isAfterSalesMessage, isExchangeThread, requestedDeliveryDay } from '@/lib/inbox/after-sales'
 import { readCustomerAttachments, type AttachmentTurn } from '@/lib/inbox/attachment-reader'
@@ -51,6 +52,7 @@ import { todayInMauritius, mauritiusNow } from '@/lib/business-date'
 import { loadWhatsAppDraftContext, assertWhatsAppDraftContextCurrent, unreadWhatsAppContext, type WhatsAppDraftContext } from '@/lib/whatsapp/draft-context'
 import { ATTACHMENT_MARKER, MISSING_TEXT_MARKER, TRUNCATED_MARKER, UNAVAILABLE_MARKER, WhatsAppDraftBlocked } from '@/lib/whatsapp/draft-policy'
 import { WhatsAppScopeError } from '@/lib/whatsapp/number-scope'
+import { verifiedPinClarification } from '@/lib/inbox-ai-agent/pin-clarification'
 import { askForPinClarification, askForPinLocality } from '@/lib/whatsapp/delivery-pin'
 import { checkWhatsAppDeliveryPin } from '@/lib/whatsapp/delivery-pin-check'
 import {
@@ -349,9 +351,8 @@ export async function POST(request: Request) {
     // Only orders the new item can actually ride with count: delivery day today or
     // later (Mauritius) and the same business. A pending order dated last week, or
     // the other page's order, is a fresh-order situation, not an addition.
-    // Orders whose day has passed are NOT dropped: delivery status still lives in the
-    // Excel panel, so a "pending" row dated last week means the customer has the item.
-    // They go to the model as PAST ORDERS so "it's not working" is read as after-sales.
+    // Older pending rows inform ad history only. A missed day is never proof
+    // that the customer received the item.
     // Looked up under EVERY number the thread carries, not only the one read as
     // the phone: Mamzelle Da typed "59528577/ 57547825", corrected herself to
     // 59428577 six minutes later, and the order was created under the correction
@@ -362,6 +363,7 @@ export async function POST(request: Request) {
       if (!orderPhones.length) return { open: [], past: [], complete: true }
       try {
         const results = await Promise.all(orderPhones.map((p) => supabase.rpc('get_client_open_orders', { p_phone: p })))
+        if (results.some(r => r.error || !Array.isArray(r.data))) return null
         const seen = new Set<string>()
         const rows = results
           .flatMap((r) => (r.data ?? []) as Array<{ id: string | null; products: string | null; qty: number | null; amount: number | string | null; delivery_date: string | null; locality: string | null; medium: string | null }>)
@@ -371,13 +373,21 @@ export async function POST(request: Request) {
             seen.add(key)
             return true
           })
-        const all = rows.map((o) => ({ id: o.id, products: o.products, qty: o.qty, amount: Number(o.amount || 0), deliveryDate: o.delivery_date, locality: o.locality, business: o.medium }))
+        if (!rows.length) return { open: [], past: [], complete: true }
+        const ids = rows.map(o => o.id).filter((id): id is string => Boolean(id))
+        if (ids.length !== rows.length) return null
+        const { data, error } = await supabase.from('deliveries')
+          .select('id, status, delivery_date, active_date, rescheduled_to, reschedule_requested_to, reschedule_validated_at').in('id', ids)
+        const days = !error && openOrderDays(ids, data)
+        if (!days) return null
+        const all = rows.map((o) => ({ id: o.id, products: o.products, qty: o.qty, amount: Number(o.amount || 0), ...days.get(o.id!)!, locality: o.locality, business: o.medium }))
+        if (all.some(needsOrderDateReview)) return null
         const open = rideableOrders(all, todayInMauritius(), typeof body.business === 'string' ? body.business : null)
         const today = todayInMauritius()
         const past = all.filter((o) => o.deliveryDate && o.deliveryDate.slice(0, 10) < today)
-        return { open, past, complete: results.every(r => !r.error && Array.isArray(r.data)) }
+        return { open, past, complete: true }
       } catch {
-        return { open: [], past: [], complete: false }
+        return null
       }
     }
     // A click identifies an ad; a public comment identifies the promoted post.
@@ -412,6 +422,7 @@ export async function POST(request: Request) {
       return { currentClickedAt, earlier: earlier.map((c) => ({ ...c, product: productOf.get(c.adId) ?? productFromAdName(c.adName) ?? null, clickedAt: c.clickedAt, adName: c.adName })) }
     }
     const [adPost, orders, cachedAds, adClicks] = await Promise.all([getAdPostLink(body.adId).catch(() => null), loadOrders(), loadAdProducts().catch(() => []), loadAdHistory().catch(() => ({ earlier: [], currentClickedAt: null }))])
+    if (!orders) return NextResponse.json({ success: false, error: 'Could not verify current delivery dates. Refresh before replying.' }, { status: 503 })
     const adHistory = adClicks.earlier
     const cachedAd = cachedAds[0]
     const adName = automated ? cachedAd?.ad_name || adPost?.adName || body.adName || null : body.adName || adPost?.adName || null
@@ -526,6 +537,9 @@ export async function POST(request: Request) {
       })
     }
     const openOrders = orders.open
+    // This lookup currently returns pending/assigned lines only. Never let
+    // them stand in for a delivered exchange or trade-in source.
+    const deliveredOrders = orders.past.filter(order => order.status === 'delivered')
     const lastCustomerText = enquiry.turns.findLast((turn) => turn.from === 'customer')?.text ?? ''
     // Their whole point, not just the final bubble: an address or a new day is
     // often written one message before the one that closes the thought.
@@ -588,6 +602,16 @@ export async function POST(request: Request) {
 
     const pinEvidence = !afterSales && !openOrders.length ? deliveryPin : null
     const pinCheck = pinEvidence ? await checkWhatsAppDeliveryPin(supabase, pinEvidence, localities ?? []) : null
+    if (automated && whatsappContext && pinEvidence && pinCheck && pinCheck.state !== 'ready' &&
+        !hold && !returning && !isAddition && !afterSales && !sharedProductName && orders.complete &&
+        waPhone && knownPhone === waPhone && enquiry.freshAd && enquiry.turns.length === whatsappContext.turns.length) {
+      const ask = await verifiedPinClarification({context:whatsappContext, evidence:pinEvidence, check:pinCheck,
+        business:body.business, pageId:body.pageId, adId:body.adId, clickedAt:adClicks.currentClickedAt, product:adRowProduct}).catch(() => null)
+      if (ask) {
+        await assertWhatsAppDraftContextCurrent(whatsappContext)
+        return NextResponse.json({...ask, deliveryOptions})
+      }
+    }
     const pinNeedsAreaPrompt = pinCheck?.state === 'needs_locality' && !hold
     if (whatsappContext && pinEvidence && pinCheck && pinCheck.state !== 'ready' && (pinCheck.state === 'review' || (!automated && pinNeedsAreaPrompt))) {
       await assertWhatsAppDraftContextCurrent(whatsappContext)
@@ -748,7 +772,7 @@ export async function POST(request: Request) {
       adName: h.adName, product: h.product, clickedAt: h.clickedAt,
       ordered: Boolean(h.product) && [...orders.past, ...openOrders].some((o) => matchName(o.products, [{ name: h.product as string }], (x) => x.name)),
     }))
-    const system = buildAssistSystemPrompt({ pageName: body.pageName, productHint, sharedProductName, adName, adPost, adConverted, adClickedAt: adClicks.currentClickedAt, freshAdClick: freshAdClick, wrongPitch, adHistory: adHistoryForPrompt, pitchedProduct: pitchedOne?.name ?? null, catalogue: promptCatalogue, businessContext, deliveryFacts, nextDelivery, knownName, knownPhone, knownPhoneSource, knownLocality: onFile?.locality ?? null, namedLocality: namedLocality?.name ?? null, customerLanguage: language, openOrders, pastOrders: orders.past, afterSales, hold }) + attachmentNote + factsNote + ambiguityNote + resolutionNote + areaNote
+    const system = buildAssistSystemPrompt({ pageName: body.pageName, productHint, sharedProductName, adName, adPost, adConverted, adClickedAt: adClicks.currentClickedAt, freshAdClick: freshAdClick, wrongPitch, adHistory: adHistoryForPrompt, pitchedProduct: pitchedOne?.name ?? null, catalogue: promptCatalogue, businessContext, deliveryFacts, nextDelivery, knownName, knownPhone, knownPhoneSource, knownLocality: onFile?.locality ?? null, namedLocality: namedLocality?.name ?? null, customerLanguage: language, openOrders, pastOrders: deliveredOrders, afterSales, hold }) + attachmentNote + factsNote + ambiguityNote + resolutionNote + areaNote
       + '\nA delivery destination must be supported by the customer. BBassin, B. Bassin and Bbasssin mean Beau Bassin. Bassin is a different locality. A street or a workplace mention alone does not change a delivery address. Never invent a missing area or choose between two unresolved destinations.'
 
     // nullable(), not optional() - OpenAI strict mode requires every key present.
@@ -929,7 +953,10 @@ export async function POST(request: Request) {
       console.info('[ai-assist] set product quantity from the customer text', { product: product?.name, modelQty: qty, units: setFix })
       qty = Math.min(setFix, 50)
     }
-    const delivery = { date: deliveryOptions[0] }
+    // Keep the approved drop for an existing order. A rider proposal alone never sets it.
+    const currentDrop = !afterSales && !restartedEnquiry && !enquiry.freshAd && liveOrders.length === 1 &&
+      liveOrders[0].originalDeliveryDate !== liveOrders[0].deliveryDate ? liveOrders[0].deliveryDate : null
+    const delivery = { date: currentDrop ?? deliveryOptions[0] }
 
     // Product + phone + locality known = the reply is decided, not drafted. The
     // model still asked "confirm the contact number?" on WhatsApp threads where the
@@ -989,7 +1016,7 @@ export async function POST(request: Request) {
     // Salonee, 7 Oct: the panel said Friday, the message said Saturday, the
     // agent fixed the panel by hand. Only a day we actually deliver on counts.
     const statedDate = dateStatedIn(reply, deliveryOptions)
-    if (statedDate && statedDate !== delivery.date) {
+    if (statedDate && statedDate !== delivery.date && !currentDrop) {
       console.info('[ai-assist] delivery date follows the reply text', { from: delivery.date, to: statedDate })
       delivery.date = statedDate
     }
@@ -1019,7 +1046,7 @@ export async function POST(request: Request) {
     // panel gets an exchange prefill (Rs 0, faulty unit collected) instead of a
     // second sale of the same item (Preety, 15 Sep).
     // Newest delivered order first: "I ordered on Sunday" points at the latest one.
-    const pastNewestFirst = [...orders.past].sort((a, b) => (b.deliveryDate ?? '').localeCompare(a.deliveryDate ?? ''))
+    const pastNewestFirst = [...deliveredOrders].sort((a, b) => (b.deliveryDate ?? '').localeCompare(a.deliveryDate ?? ''))
     const sameItemSource = product ? pastNewestFirst.find((o) => matchName(o.products, [product], (p) => p.name)) ?? null : null
     // TRADE-IN, NOT EXCHANGE - decided by the customer's WORDS, never by which
     // rows happen to be reachable: the wrong item was delivered (Vinaye got Grip
@@ -1240,6 +1267,12 @@ export async function POST(request: Request) {
       if (!missing.includes('locality')) missing = [...missing, 'locality']
       if (clarifyingAddress) reply = areaQuestion(addressReview?.options ?? [], threadLanguage)
       else reply = ''
+    }
+
+    // Recheck the final text after substitutions. A matching draft field
+    // alone cannot prevent an unsupported day from being sent in prose.
+    if (currentDrop && conflictsWithDropDay(reply, currentDrop, liveOrders[0].originalDeliveryDate, deliveryOptions)) {
+      return NextResponse.json({ success: false, error: 'The reply conflicts with the approved delivery day. Verify the date with Dispatch before replying.' }, { status: 409 })
     }
 
     let salesScope: SalesScope | undefined

@@ -195,3 +195,19 @@ describe('two-product Quick order panel', () => {
     expect(post).toHaveBeenCalledTimes(1)
   })
 })
+
+it.each(['loading', 'pending approval', 'unstamped', 'undated'])('requires a verified date lookup for a single new sale (%s)', async reason => {
+  const { render, controller } = fixture()
+  render().pickers.get('qo-product')!.onChange(tray.id)
+  lookup.checking = reason === 'loading'
+  if (!lookup.checking) lookup.openOrders = [{
+    id: 'one', deliveryDate: reason === 'undated' ? null : '2026-09-01',
+    requestedDeliveryDate: reason === 'pending approval' ? day : null, awaitingDateValidation: reason === 'unstamped',
+    products: 'Example', customerName: null, qty: 1, amount: 475, status: 'pending', business: 'MBM',
+    agent: null, createdAt: received, notes: null, parentDeliveryId: null, locality: null, contact2: null,
+  }]
+  render()
+  expect(controller.current!.readyToCreate).toBe(false)
+  expect(await controller.current!.submit()).toMatchObject({ ok: false })
+  expect(post).not.toHaveBeenCalled()
+})

@@ -373,11 +373,12 @@ export async function POST(request: NextRequest) {
     // An add-on rides with an order that is still open for the same phone. Verify
     // that before linking, so a stale panel can never attach a row to a delivered,
     // cancelled or someone else's order.
+    let rescheduledDrop: string | null = null
     let parentId: string | null = null
     if (typeof parentDeliveryId === 'string' && /^[0-9a-f-]{36}$/i.test(parentDeliveryId)) {
       const { data: parent } = await supabase
         .from('deliveries')
-        .select('id, contact_1, status, parent_delivery_id, delivery_date, medium, locality, customer_name')
+        .select('id, contact_1, status, parent_delivery_id, delivery_date, active_date, rescheduled_to, reschedule_requested_to, reschedule_validated_at, medium, locality, customer_name')
         .eq('id', parentDeliveryId)
         .maybeSingle()
       const samePhone = parent && String(parent.contact_1 || '').replace(/\D/g, '').replace(/^230(?=\d{8}$)/, '') === String(contact1 || '').replace(/\D/g, '').replace(/^230(?=\d{8}$)/, '')
@@ -394,7 +395,11 @@ export async function POST(request: NextRequest) {
         )
       }
       // Same rule as the panel and the AI: the drop must still be ahead and in this business.
-      if (!canRideWith({ deliveryDate: parent.delivery_date, business: parent.medium }, todayInMauritius(), typeof pageCode === 'string' ? pageCode : null)) {
+      if (parent.reschedule_requested_to || (parent.rescheduled_to && (!parent.reschedule_validated_at || parent.active_date !== parent.rescheduled_to))) {
+        return NextResponse.json({ success: false, error: 'Check the pending delivery date with Dispatch before adding an item.' }, { status: 409, headers: corsHeaders })
+      }
+      rescheduledDrop = parent.rescheduled_to ?? null
+      if (!canRideWith({ deliveryDate: parent.active_date ?? parent.delivery_date, business: parent.medium }, todayInMauritius(), typeof pageCode === 'string' ? pageCode : null)) {
         return NextResponse.json(
           { success: false, error: 'That open order is dated in the past or belongs to the other business, so a new item cannot ride with it. Create this as a new order.' },
           { status: 409, headers: corsHeaders },
@@ -493,6 +498,9 @@ export async function POST(request: NextRequest) {
     let guard = 0
     while (isNonWorkingDay(safeDate) && guard < 60) { safeDate.setUTCDate(safeDate.getUTCDate() + 1); guard++ }
     const resolvedDeliveryDate = ymdUTC(safeDate)
+    if (rescheduledDrop && resolvedDeliveryDate !== rescheduledDrop) {
+      return NextResponse.json({ success: false, error: 'The drop was rescheduled. Refresh and use its approved day before adding another item.' }, { status: 409, headers: corsHeaders })
+    }
 
     // Route code, contractor and rider for this locality ON THE DAY IT SHIPS.
     // Orders are taken up to 18 days ahead, so the standing map alone would

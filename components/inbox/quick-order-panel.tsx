@@ -36,7 +36,7 @@ import { composeReturnLine, settle } from '@/lib/orders/follow-up'
 import { Checkbox } from '@/components/ui/checkbox'
 import { amendmentLabel, customerWordsSince, describeAmendments, detectAmendments, type AmendableField, type Amendment } from '@/lib/inbox/order-amendment'
 import { wantsDifferentItem } from '@/lib/inbox/after-sales'
-import { amendableOrders, differentRecipients } from '@/lib/inbox/ride-with'
+import { amendableOrders, differentRecipients, needsOrderDateReview } from '@/lib/inbox/ride-with'
 import { crossCheckLocality } from '@/lib/inbox/locality-crosscheck'
 import type { AddressReview } from '@/lib/inbox/address-review'
 import { quantityReview } from './quantity-review'
@@ -267,7 +267,9 @@ export function QuickOrderPanel({
   // Check the named customer before the open order can seed another person's
   // details. Keep all original rows visible for duplicate checks.
   const recipient = draft.customerName?.trim() || thread.name
-  const candidate = created || isFollowUp || pair ? null : primaryOpenOrder(openOrders, today, orderBusiness)
+  const lookupPending = Boolean(lookup && (checkingRecord || !Array.isArray(record?.openOrders) || recordError))
+  const checkDate = openOrders.some(needsOrderDateReview)
+  const candidate = created || isFollowUp || pair || checkDate ? null : primaryOpenOrder(openOrders, today, orderBusiness)
   const differentCustomer = differentRecipients(recipient, candidate?.customerName)
   const addOnTarget = differentCustomer ? null : candidate
   const hasCurrentDrop = Boolean(addOnTarget)
@@ -340,7 +342,7 @@ export function QuickOrderPanel({
   // "update" her 31 Aug Spatula Tongs).
   const liveOrders = amendableOrders(openOrders, today)
   const pairConflict = liveOrders.some(o => !business || !o.business || o.business === business)
-  const staleOpen = openOrders.filter(o => !liveOrders.includes(o) && !o.parentDeliveryId)
+  const staleOpen = openOrders.filter(o => !needsOrderDateReview(o) && !liveOrders.includes(o) && !o.parentDeliveryId)
   // Same product as a live open line is the duplicate case, not an add-on.
   // (An exchange is the same product by definition, so it is never a duplicate.)
   const sameAsOpen = !isFollowUp && Boolean(product) && liveOrders.some(o => (o.products ?? '').trim().toLowerCase() === product!.name.trim().toLowerCase())
@@ -351,7 +353,7 @@ export function QuickOrderPanel({
   // product, else the only live root order on the number. Rows missed in the
   // last week count here (rescheduling one is exactly the point), unlike the
   // add-on target which must still be ahead.
-  const proposedAmendment = created || isFollowUp || pair
+  const proposedAmendment = created || isFollowUp || pair || checkDate
     ? null
     : (product ? liveOrders.find(o => (o.products ?? '').trim().toLowerCase() === product.name.trim().toLowerCase()) : undefined)
       ?? (() => {
@@ -426,6 +428,7 @@ export function QuickOrderPanel({
 
   const applyAmendments = async (): Promise<{ ok: boolean; error?: string }> => {
     if (!amendTarget || !picked.length) return { ok: true }
+    if (lookupPending) return { ok: false, error: 'Verify the current open orders before making an amendment.' }
     const payload: Record<string, unknown> = { id: amendTarget.id, contact1: draft.contact1.trim() }
     for (const a of picked) {
       if (a.field === 'deliveryDate') payload.deliveryDate = a.value
@@ -490,6 +493,8 @@ export function QuickOrderPanel({
   const localityHeld = Boolean(localityCheck?.blocking) && keptLocality !== `${thread.key}|${draft.region}`
 
   const missing: string[] = []
+  if (!isFollowUp && lookupPending) missing.push('a successful open order check')
+  if (!isFollowUp && checkDate) missing.push('Dispatch to verify the open delivery date')
   if (localityHeld && localityCheck) missing.push(`a look at the locality (the customer wrote ${localityCheck.suggestion})`)
   const followUpUnconfirmed = isFollowUp && !salesTypeConfirmed
   if (followUpUnconfirmed) missing.push(`your confirmation that this is really ${isExchange ? 'an exchange' : 'a trade-in'} (the AI set it)`)
@@ -528,7 +533,6 @@ export function QuickOrderPanel({
     else if (quote && 'error' in quote) missing.push(quote.error)
     if (draft.contact1.trim() && (!localContactDigits(draft.contact1) || isOurBusinessLine(draft.contact1))) missing.push('a valid customer phone')
     if (draft.contact2.trim() && (!localContactDigits(draft.contact2) || isOurBusinessLine(draft.contact2))) missing.push('a valid alternate phone')
-    if (lookup && (checkingRecord || !record || recordError)) missing.push('a successful open order check')
     if (pairConflict) missing.push('check the existing order first. Use the add-on option for an extra item')
     if (aiPending) missing.push('the current conversation check')
     if (pairUnverified) missing.push('verification of the last save')

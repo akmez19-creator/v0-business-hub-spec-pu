@@ -7,6 +7,7 @@
  * Pure: every reason is pinned in scripts/check-ai-agent.ts.
  */
 import { containsConfirmationTemplate, containsExchangeTemplate, isOrderConfirmationMessage, statesOrderAddition } from '@/lib/inbox/assist-prompt'
+import { askForPinClarification, askForPinLocality } from '@/lib/whatsapp/delivery-pin'
 import { hasCancellationClaim } from '@/lib/inbox/cancellation-review'
 import { words } from '@/lib/inbox/reply-audit'
 import { localContactDigits } from '@/lib/orders/quick-order'
@@ -81,7 +82,22 @@ export function decide(input: GateInput): GateVerdict {
   if (hasCancellationClaim(reply)) {
     return hold('complaint_or_after_sales', 'The draft promises a cancellation. Check the order status and any handover with Dispatch before replying.')
   }
-  if (assist.deliveryPinCheck?.state === 'review') return hold('locality_unmatched', assist.deliveryPinCheck.detail, reply || null)
+  if (assist.pinQuestion) {
+    // A server-verified native pin allows one fixed question only. All
+    // ordinary delivery, duplicate and sender checks below still apply.
+    const landmark = assist.pinQuestion.kind === 'landmark'
+    const question = landmark ? askForPinClarification : askForPinLocality
+    if (input.channel !== 'whatsapp' || input.thread.outsideWindow || !input.thread.adId ||
+        assist.pinQuestion.adId !== input.thread.adId || input.openOrders || input.addOn || input.previousOutbound ||
+        assist.salesScope?.kind !== 'support' || assist.intent !== 'other' || assist.readyToOrder !== false ||
+        assist.afterSales !== false || assist.order || assist.addition || assist.addressReview || assist.unmatched ||
+        assist.notice || assist.error || assist.code || assist.specGap || assist.missing?.length !== 1 ||
+        assist.missing[0] !== 'locality' || (landmark ? assist.deliveryPinCheck?.state !== 'review'
+          : assist.pinQuestion.kind !== 'area' || assist.deliveryPinCheck?.state !== 'needs_locality') ||
+        ![question('English'),question('French'),question('Mauritian Kreol')].includes(reply)) {
+      return hold('locality_unmatched', 'Check the WhatsApp location and any previous replies before asking again.', reply)
+    }
+  } else if (assist.deliveryPinCheck?.state === 'review') return hold('locality_unmatched', assist.deliveryPinCheck.detail, reply || null)
   if (assist.addressReview?.status === 'unresolved' && (!reply || assist.unmatched?.locality || isOrderConfirmationMessage(reply))) {
     return hold('locality_unmatched', assist.addressReview.reason, reply || null)
   }

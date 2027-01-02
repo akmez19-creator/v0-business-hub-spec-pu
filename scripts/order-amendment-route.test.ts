@@ -295,3 +295,15 @@ it('preserves the non-sale, linked gift and stale order safeguards', async () =>
   expect(tables.deliveries[0]).toMatchObject({ qty: 1, amount: 475 })
   expect(tables.delivery_change_log).toHaveLength(0)
 })
+
+it('treats the approved day as unchanged and never rewrites dispatch from a stale draft', async () => {
+  Object.assign(tables.deliveries[0], { delivery_date: '2026-12-28', rescheduled_to: '2027-01-04', active_date: '2027-01-04', reschedule_validated_at: '2026-12-29T05:00:00Z' })
+  expect(await (await amend({ deliveryDate: '2027-01-04' })).json()).toMatchObject({ success: true, changed: [] })
+  expect(writes).toEqual([])
+  await expectBlocked(409, { deliveryDate: '2026-12-28' })
+})
+
+it.each([0, 1])('does not approve a rider proposal through a chat on a linked drop (index %s)', async index => {
+  Object.assign(tables.deliveries[index], { delivery_date: '2026-12-28', active_date: '2026-12-28', reschedule_requested_to: '2027-01-04' })
+  await expectBlocked(409, { deliveryDate: '2027-01-04' })
+})

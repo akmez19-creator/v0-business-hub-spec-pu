@@ -74,7 +74,7 @@ export async function POST(request: Request) {
 
     const { data: order } = await admin
       .from('deliveries')
-      .select('id, status, contact_1, contact_2, delivery_date, locality, products, qty, amount, sales_type, parent_delivery_id, notes, stock_out, active_date, rider_id, rescheduled_to, product_id, payment_method, payment_status, payment_cash, payment_juice, payment_bank, payment_proof_url, payment_ref_confirmed, picked_up_at, updated_at')
+      .select('id, status, contact_1, contact_2, delivery_date, locality, products, qty, amount, sales_type, parent_delivery_id, notes, stock_out, active_date, rider_id, rescheduled_to, reschedule_requested_to, reschedule_validated_at, product_id, payment_method, payment_status, payment_cash, payment_juice, payment_bank, payment_proof_url, payment_ref_confirmed, picked_up_at, updated_at')
       .eq('id', id)
       .maybeSingle()
     if (!order) return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 })
@@ -101,7 +101,10 @@ export async function POST(request: Request) {
     if (callLocation && (typeof body.region !== 'string' || !body.region.trim() || body.region.length > 160 || body.deliveryDate !== undefined || body.qty !== undefined || body.productId !== undefined || body.appendNote !== undefined)) {
       return NextResponse.json({ success: false, error: 'Choose only the corrected delivery locality.' }, { status: 400 })
     }
-    const amendmentDay = forCall ? order.active_date ?? order.delivery_date : order.delivery_date
+    const amendmentDay = order.active_date ?? order.rescheduled_to ?? order.delivery_date
+    if (!forCall && (order.reschedule_requested_to || (order.rescheduled_to && !order.reschedule_validated_at))) {
+      return NextResponse.json({ success: false, error: 'Check the pending delivery date with Dispatch before changing this order.' }, { status: 409 })
+    }
     const oldLocality = (order.locality || '').trim()
     const requestedLocality = typeof body.region === 'string' ? body.region.split('/')[0].trim() : ''
     const changesRegion = !!requestedLocality && requestedLocality.toLowerCase() !== oldLocality.toLowerCase()
@@ -143,10 +146,14 @@ export async function POST(request: Request) {
     if (changesRegion || changesDay || changesContact) {
       const root = order.parent_delivery_id || order.id
       const { data, error } = await admin.from('deliveries')
-        .select('id, rider_id, active_date, stock_out')
+        .select('id, rider_id, active_date, stock_out, rescheduled_to, reschedule_requested_to')
         .or(`id.eq.${root},parent_delivery_id.eq.${root}`)
         .in('status', ['pending', 'assigned']).neq('id', id)
       if (error || !data) return NextResponse.json({ success: false, error: 'Could not check the linked orders. Try again.' }, { status: 503 })
+      // Never rewrite the dispatch date of a moved drop, including linked items.
+      if (!forCall && changesDay && [order, ...data].some(row => row.rescheduled_to || row.reschedule_requested_to)) {
+        return NextResponse.json({ success: false, error: 'This drop has a reschedule. Use confirmation calls or Dispatch to change the delivery day.' }, { status: 409 })
+      }
       siblings = data
     }
     const where = changesRegion || changesDay || (forCall && body.productId) || changesSaleItem
@@ -190,7 +197,7 @@ export async function POST(request: Request) {
     }
 
     // --- Delivery date -----------------------------------------------------
-    let deliveryDate = order.delivery_date as string | null
+    let deliveryDate = amendmentDay as string | null
     if (changesDay && body.deliveryDate) {
       const { data: settings, error: calendarError } = await admin.from('extension_settings').select('holidays, cutoff_time, delivery_day_scheme, pinned_delivery_date').eq('id', 1).single()
       if (forCall && calendarError) return NextResponse.json({ success: false, error: 'Could not verify available delivery days. Try again.' }, { status: 503 })

@@ -14,7 +14,7 @@ import { isOrderConfirmationMessage } from '@/lib/inbox/assist-prompt'
 import { whatsappIdentity } from '@/lib/inbox/whatsapp-identity'
 import { lastCustomerNumber, localDigits } from '@/lib/inbox/number-in-text'
 import { linkedOpenOrders } from './store'
-import { amendableOrders, differentRecipients } from '@/lib/inbox/ride-with'
+import { amendableOrders, differentRecipients, needsOrderDateReview } from '@/lib/inbox/ride-with'
 import { localContactDigits } from '@/lib/orders/quick-order'
 import { todayInMauritius } from '@/lib/business-date'
 import { createAdminClient } from '@/lib/supabase/server'
@@ -199,8 +199,49 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
     }
 
     const today = todayInMauritius()
-    const queue = scheduleProviderRecovery(selection.draft, due, options.limit ?? 40, currentIds)
-    let slots = Math.max(0, (options.limit ?? 40) - queue.length)
+    const passLimit=options.limit ?? 40
+    const reviewBusinesses=trigger==='cron' && options.reviewHeld && process.env.VERCEL_ENV==='production' &&
+      session.userId===identity.userId && !errors.length ? active.filter(b=>configs[b.code].mode==='live').map(b=>b.code) : []
+    const review=async(limit:number,early:boolean)=>{
+      const counts=new Map(remaining)
+      const owned=new Set(releasedByKey.keys())
+      if (early) {
+        // Keep first use of scarce business quota for today's ordinary drafts.
+        // Never race a new claim, a provider retry or an explicit release.
+        for (const c of selection.draft) {
+          owned.add(c.key)
+          counts.set(c.business.code,Math.floor((remaining.get(c.business.code)??0)/4))
+        }
+      }
+      try {
+        const {results,checked}=await reviewSalesHolds({
+          http,identity:identity.userId,today,deadline:Math.min(started+budgetMs,early?Date.now()+90_000:Infinity),limit,
+          configs,businesses:reviewBusinesses,remaining:counts,queued:new Map(queued.map(c=>[c.key,c])),presence,paused,
+          released:owned,resolve:threadFromKey,read:readTranscript,mark:markHandled,
+        })
+        for (const result of results) {
+          remaining.set(result.business,remaining.get(result.business)!-1)
+          summary.businesses[result.business]![result.status==='sent'?'sent':'held']++
+        }
+        if (checked) console.info('[ai-agent] Sales hold review', {checked,replies:results.filter(r=>r.status==='sent').length})
+        return results.length
+      } catch {
+        console.warn('[ai-agent] Sales hold scan unavailable.')
+        // Some replies might already have left before a metadata write failed.
+        // Charge any reserved share conservatively when outcome is unknown.
+        for (const code of reviewBusinesses) remaining.set(code,Math.max(0,(remaining.get(code)??0)-limit))
+        return limit
+      }
+    }
+    // Full passes previously gave the held queue zero reply slots forever.
+    // On a busy scheduled pass check a small share first, returning any unused
+    // slots to the usual provider/new-message scheduler. Webhooks stay immediate.
+    const earlyLimit=Math.min(4,Math.floor(passLimit/8))
+    const early=reviewBusinesses.length>0 && earlyLimit>0 && selection.draft.length>=4 &&
+      Date.now()+90_000<started+budgetMs
+    const available=passLimit-(early?await review(earlyLimit,true):0)
+    const queue = scheduleProviderRecovery(selection.draft, due, available, currentIds)
+    let slots = Math.max(0, available - queue.length)
     const spare = Math.min(3, slots)
     const provider = newProviderState()
     const worker = async () => {
@@ -256,29 +297,15 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
       }
     }
 
-    // Scheduled only. Do not trade fresh messages or releases for retries.
-    // Metadata checks can run when all reply slots have been used.
-    if (trigger==='cron' && options.reviewHeld && process.env.VERCEL_ENV==='production' &&
-        session.userId===identity.userId && !errors.length && !queue.length && Date.now()+15_000<started+budgetMs) {
-      const businesses=active.filter(b=>configs[b.code].mode==='live').map(b=>b.code)
-      if (businesses.length) {
+    // When the draft queue is small, keep the normal spare-capacity scan.
+    if (reviewBusinesses.length && !queue.length && Date.now()+15_000<started+budgetMs) {
+      if (!early) slots-=await review(Math.min(6,slots),false)
+      if (slots>0 && Date.now()+75_000<started+budgetMs) {
         try {
-          const {results,checked}=await reviewSalesHolds({
-            http,identity:identity.userId,today,deadline:started+budgetMs,limit:Math.min(6,slots),
-            configs,businesses,remaining,queued:new Map(queued.map(c=>[c.key,c])),presence,paused,
-            released:new Set(releasedByKey.keys()),resolve:threadFromKey,read:readTranscript,mark:markHandled,
-          })
-          slots-=results.length
-          for (const result of results) summary.businesses[result.business]![result.status==='sent'?'sent':'held']++
-          if (checked) console.info('[ai-agent] Sales hold review', {checked,replies:results.filter(r=>r.status==='sent').length})
-        } catch { console.warn('[ai-agent] Sales hold scan unavailable.') }
-        if (slots>0 && Date.now()+75_000<started+budgetMs) {
-          try {
-            const comments=await reviewJobComments({configs,identity:identity.userId,businesses,limit:Math.min(2,slots),
-              deadline:started+budgetMs-30_000,remaining})
-            for (const result of comments) summary.businesses[result.business]![result.status==='sent'?'sent':'held']++
-          } catch { console.warn('[ai-agent] Job comment review unavailable.') }
-        }
+          const comments=await reviewJobComments({configs,identity:identity.userId,businesses:reviewBusinesses,limit:Math.min(2,slots),
+            deadline:started+budgetMs-30_000,remaining})
+          for (const result of comments) summary.businesses[result.business]![result.status==='sent'?'sent':'held']++
+        } catch { console.warn('[ai-agent] Job comment review unavailable.') }
       }
     }
 
@@ -441,8 +468,13 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
   if (assist.success && assist.reply && isOrderConfirmationMessage(assist.reply) && assist.order?.contact1) {
     const phone = localMobile(assist.order.contact1)
     if (phone) {
-      const record = await fetchCustomerRecord(http, phone)
-      const open = record.ok ? record.body?.openOrders ?? [] : []
+      const open = await verifiedOpenOrders(http, phone)
+      if (!open) {
+        await settleAction(actionId, { decision: 'held', reason: 'open_order_change',
+          reasonDetail: 'Could not verify current delivery dates. Check the open orders before confirming.', replyText: null, assist: snapshotOf(assist) })
+        tally.held++
+        return
+      }
       const live = amendableOrders(open, today)
       openOrders = live.length
       const target = primaryOpenOrder(open, today, c.business.code)
@@ -505,6 +537,13 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
   const amendPlan = !verdict.order && assist.order
     ? await openOrderPlan(http, assist.order, verdict.reply, c.business.code, today, regions, transcript.messages)
     : null
+
+  if (amendPlan === 'unavailable') {
+    await settleAction(actionId, { decision: 'held', reason: 'open_order_change',
+      reasonDetail: 'Could not verify the current drop. Check the order before sending an update.', replyText: null, assist: snapshot })
+    tally.held++
+    return
+  }
 
   if (amendPlan?.target && amendPlan.apply.length &&
       (differentRecipients(assist.order?.customerName, amendPlan.target.customerName) ||
@@ -735,16 +774,24 @@ function displayName(c: Candidate): string | null {
 /** The order's contact as the customer-record endpoint wants it: a local mobile or a fixed line, digits only. */
 const localMobile = (raw: string): string | null => localContactDigits(raw)
 
+// Check undecided dates before filtering old rows. A failed read cannot
+// establish that the customer has no order.
+async function verifiedOpenOrders(http: AgentHttp, phone: string) {
+  const record = await fetchCustomerRecord(http, phone).catch(() => null)
+  const open = record?.body?.openOrders
+  return record?.ok && Array.isArray(open) && !open.some(needsOrderDateReview) ? open : null
+}
+
 /**
  * The customer's live open orders, by the number the AI read from the thread
  * (the panel's phone path). Without a number there is no record to change -
  * the panel's name fallback is a human's call, not the agent's.
  */
-async function openOrderPlan(http: AgentHttp, order: AssistOrder, reply: string, business: BusinessCode, today: string, regions: string[], customerMessages: LeadMessage[]): Promise<AmendmentPlan | null> {
+async function openOrderPlan(http: AgentHttp, order: AssistOrder, reply: string, business: BusinessCode, today: string, regions: string[], customerMessages: LeadMessage[]): Promise<AmendmentPlan | 'unavailable' | null> {
   const phone = localMobile(order.contact1)
   if (!phone) return null
-  const record = await fetchCustomerRecord(http, phone)
-  const openOrders = record.ok ? record.body?.openOrders ?? [] : []
+  const openOrders = await verifiedOpenOrders(http, phone)
+  if (!openOrders) return 'unavailable'
   if (!openOrders.length) return null
   return planAmendments({ openOrders, order, reply, business, today, regions, customerMessages })
 }

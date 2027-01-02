@@ -18,6 +18,7 @@ const db = {
     const data = table === 'products' ? [product] : table === 'page_post_ads'
       ? [{ product_id: product.id, product: product.name, match_confidence: 'strong', ad_name: product.name }] : []
     return { data, select() { return this }, eq() { return this }, not() { return this }, order() { return this },
+      in() { return { data: [{ id: 'unrelated', status: 'pending', delivery_date: '2099-01-01', active_date: '2099-01-01' }] } },
       single() { return { data: {} } }, limit() { return this } }
   },
 }

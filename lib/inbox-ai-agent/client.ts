@@ -72,6 +72,7 @@ export type AssistResponse = {
   specGap?: unknown
   intent?: string
   readyToOrder?: boolean
+  pinQuestion?: { adId: string; kind: 'area' | 'landmark' }
   deliveryPinCheck?: { state: 'needs_locality' } | { state: 'ready'; since?: number } | { state: 'review'; detail: string }
   /** The customer asked for a second item on an open order and the reply books it. */
   addition?: boolean
@@ -202,6 +203,7 @@ export type CustomerRecordResponse = {
   phone?: string
   openOrders?: {
     id: string; products: string | null; qty: number | null; amount: number; deliveryDate: string | null; createdAt: string
+    requestedDeliveryDate?: string | null; awaitingDateValidation?: boolean
     status: string; customerName?: string | null; locality: string | null; notes: string | null; business: string | null; parentDeliveryId: string | null
   }[]
 }
