@@ -106,19 +106,32 @@ export async function nextHolds(db:Client, businesses: BusinessCode[], current:{
 
 export type Finding = {
   status:'protected', reason:'other_turn'|'manual'|'order'|'recruitment'|'unsafe'|'history'|'public'|'closed'|'prior_reply'|'uncertain'
-} | {status:'waiting',reason:'capacity'|'busy'|'verification'}
+} | {status:'waiting',reason:'capacity'|'busy'|'verification',readFailures?:number}
+
+type PreviousReview = {
+  version?:number, status?:string, reason?:string, priorityAt?:string, at?:string, next?:string,
+  recheckOf?:unknown, priceOnly?:boolean, requiresOlderAd?:boolean, readFailures?:number
+}
+
+export function previousReview(turn:HeldTurn) {
+  return turn.assist?.heldReview as PreviousReview|undefined
+}
 
 export async function recordReviews(db:Client, checks:{turn:HeldTurn, finding:Finding}[]) {
   if (!checks.length) return
   const changes = checks.map(({turn, finding})=>{
-    const old=turn.assist?.heldReview as {version?:number,status?:string,reason?:string,priorityAt?:string,at?:string,next?:string,recheckOf?:unknown,priceOnly?:boolean}|undefined
+    const old=previousReview(turn)
     const recheckOf=old?.status==='protected'?{reason:old.reason,at:old.at}:old?.recheckOf
     // A deferred read has not used its turn. Preserve its FIFO position
     // even when a full batch gives many conversations the same next time.
     const capacity=finding.reason==='capacity'
     const priorityAt=capacity?(old?.priorityAt??old?.next??old?.at??turn.inbound_at?.toISOString()):undefined
     const priceOnly=(old?.status==='protected' && (old.version===2 || old.version===3)) || old?.priceOnly || undefined
-    return {id:turn.id,version:turn.version,review:{...finding,version:turn.channel==='comment'?2:4,priceOnly,recheckOf,priorityAt,at:new Date().toISOString(),
+    // A delay for capacity or agent activity must not reset the retry
+    // budget or remove the original older-ad proof requirement.
+    const requiresOlderAd=(old?.status==='protected' && old.version===3) || old?.requiresOlderAd || undefined
+    const readFailures=finding.status==='waiting' ? (finding.readFailures??old?.readFailures) : undefined
+    return {id:turn.id,version:turn.version,review:{...finding,readFailures,requiresOlderAd,version:turn.channel==='comment'?2:4,priceOnly,recheckOf,priorityAt,at:new Date().toISOString(),
       ...(finding.status==='waiting'?{next:new Date(Date.now()+(finding.reason==='verification'?600_000:120_000)).toISOString()}:{})}}
   })
   await db.query(`update public.inbox_ai_agent_actions a

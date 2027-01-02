@@ -19,7 +19,7 @@ import { sendReply, sendRequest, type AgentHttp } from './client'
 import { decide } from './gate'
 import { isProviderHold } from './provider-retry'
 import { directPriceRequest, discussed, heldClarification, openingAdQuestion } from './held-clarification'
-import { confirmReview, earlierAdProduct, linkedAdItem, nextHolds, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
+import { confirmReview, earlierAdProduct, linkedAdItem, nextHolds, previousReview, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
 import type { Candidate } from './candidates'
 import { checkSalesAction, type SalesScope } from './sales-policy'
 import { verifySalesOffer } from './sales-offers'
@@ -153,9 +153,20 @@ function quantityDateAllowed(t:HeldTurn,item:LinkedItem,today:string) {
 }
 
 type Result=Finding|'sent'|'uncertain'
+// Only failed reads before a reservation may take this path. A missing
+// record, an incomplete transcript or a failed claim is not a read error.
+function retryRead(t:HeldTurn):Finding {
+  const failures=previousReview(t)?.readFailures??0
+  if (failures!==0 && failures!==1) return protect('history')
+  console.warn('[ai-agent] Sales hold read deferred before reservation.')
+  return {status:'waiting',reason:'verification',readFailures:failures+1}
+}
+
 async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result> {
   const key=t.thread_key
-  const thread=opt.queued.get(key)?.thread??await opt.resolve(key)
+  let thread:UnifiedThread|null
+  try { thread=opt.queued.get(key)?.thread??await opt.resolve(key) }
+  catch { return retryRead(t) }
   if (!thread || thread.channel==='comment' || thread.channel!==t.channel) return protect('history')
   const business=businessOfThread(thread)
   const owner=thread.channel==='messenger'?thread.pageId:thread.phoneNumberId
@@ -171,7 +182,9 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   if (thread.outsideWindow) return protect('closed')
   if (thread.channel==='whatsapp' && (thread.canSend!==true || !/^2305\d{7}$/.test(thread.recipientId))) return wait('verification')
   const c={thread,key,business}
-  const transcript=await opt.read(c,true)
+  let transcript:Transcript
+  try { transcript=await opt.read(c,true) }
+  catch { return retryRead(t) }
   const messages=transcript.messages
   const previousAd=await priorAd(db,thread,messages,business.pageId)
   if (previousAd===false) return protect('history')
@@ -193,8 +206,8 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
       thread.productId || thread.adClickedAt) return protect('history')
   const original=t.assist?.order as Record<string,unknown>|null
   const displayLabel=item && thread.product!==item.name
-  const previous=t.assist?.heldReview as {version?:number,status?:string,priceOnly?:boolean}|undefined
-  if (previous?.version===3 && previous.status==='protected' && !previousAd) return protect('history')
+  const previous=previousReview(t)
+  if (((previous?.version===3 && previous.status==='protected') || previous?.requiresOlderAd) && !previousAd) return protect('history')
   const priceOnly=!!previousAd || displayLabel || previous?.priceOnly || (previous?.version===2 && previous.status==='protected')
   if ((original?.productId && original.productId!==item?.id) ||
       (original?.productName && original.productName!==item?.name &&
@@ -255,7 +268,8 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
     ...classifyReplyOrigin({draftOrigin:'ai',aiDraft:text,sentText:text}),orderAction:'none',salesType:null,
     aiOrder:null,sentOrder:null,touchedFields:[],amendments:null,hasAttachment:false}
   const request=sendRequest(thread,text,audit)
-  if ('error' in request || Date.now()+75_000>=opt.deadline) return wait('verification')
+  if ('error' in request) return wait('verification')
+  if (Date.now()+75_000>=opt.deadline) return wait('capacity')
   const claim=randomUUID()
   if (!await reserveReview(db,t,messages,opt.identity,claim,kind,item,thread.adId,business.pageId,
       burst.strictPrice || !!referralPrice,quantityFollowUp,previousAd)) return wait('verification')
@@ -291,10 +305,10 @@ export async function reviewSalesHolds(opt:ReviewOptions) {
             console.warn('[ai-agent] Held message verification unavailable.')
           }
           // A legacy protected finding has one new verification attempt.
-          // Waiting for staff or capacity doesn't spend it, but a failed
+          // Deferrals and bounded read failures do not spend it. A failed
           // native claim must not keep returning every ten minutes.
-          const prior=turn.assist?.heldReview as {status?:string,recheckOf?:unknown}|undefined
-          if (typeof result!=='string' && result.reason==='verification' &&
+          const prior=previousReview(turn)
+          if (typeof result!=='string' && result.reason==='verification' && result.readFailures===undefined &&
               (prior?.status==='protected' || prior?.recheckOf)) result=protect('history')
         }
       }
