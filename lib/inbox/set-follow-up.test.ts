@@ -10,6 +10,8 @@ import { setFollowUp } from './set-follow-up'
 
 const tray = { id: 'ice', name: 'Ice Tray Mold', price: 0, bundle_prices: { 3: '475.00' } }
 const fan = { id: 'fan', name: 'Portable Fan', price: 875, bundle_prices: { 2: '1500.00' } }
+const solar = { ...fan, id: 'solar', name: 'Solar Powered LED Wall Light - Set of 3' }
+const solarRequest = 'hi can I get 3 solar light plz .the sensor detection'
 const funnel = { id: 'funnel', name: 'Funnel', price: 475, is_b1g1: true }
 const customer = (text: string) => ({ from: 'customer' as const, text })
 const business = (text: string) => ({ from: 'business' as const, text })
@@ -88,12 +90,13 @@ const hat = { id: 'hat', name: 'Bamboo Folding Hat', price: 475 }
 let openLines: { id: string, products: string, qty: number }[] = []
 let linked: typeof fan | typeof tray | typeof hat = tray
 let modelQty = 3
+let modelOverride: Record<string, unknown> = {}
 const clickedAt = '2026-12-28T04:00:00Z'
 const db = {
   auth: { getUser: async () => ({ data: { user: { email: AI_AGENT_EMAIL } } }) },
   rpc: async () => ({ data: openLines.map(line => ({ ...line, delivery_date: '2026-12-29', medium: 'DBM', locality: 'Poste Lafayette', amount: 875 })) }),
   from(table: string) {
-    const data = table === 'products' ? [tray, funnel, fan, hat] : table === 'localities' ? [{ name: 'Poste Lafayette' }] :
+    const data = table === 'products' ? [tray, funnel, fan, hat, solar] : table === 'localities' ? [{ name: 'Poste Lafayette' }] :
       table === 'page_post_ads' ? [{ product_id: linked.id, product: linked.name, match_confidence: 'strong', ad_name: linked.name }] : []
     return { data, select() { return this }, eq() { return this }, not() { return this }, order() { return this },
       in() { return { data: openLines.map(line => ({ id: line.id, status: 'assigned', delivery_date: '2026-12-29', active_date: '2026-12-29' })) } },
@@ -111,7 +114,7 @@ vi.mock('@/lib/ai/standby', () => ({
   standbyNotice: () => null, standbyTiersOf: () => [], describeProviderFailure: () => '',
   withStandbyModel: async () => ({ tier: 'test', value: { experimental_output: {
     productName: linked.name, qty: modelQty, customerRequestedProduct: null, locality: 'Poste Lafayette', readyToOrder: true,
-    reply: linked === tray ? 'ORDER CONFIRMATION\n1 x Ice Tray Mold - Rs 475' : fanPitch.text, intent: 'ready_to_order', missing: [],
+    reply: linked === tray ? 'ORDER CONFIRMATION\n1 x Ice Tray Mold - Rs 475' : fanPitch.text, intent: 'ready_to_order', missing: [], ...modelOverride,
   } } }),
 }))
 
@@ -120,11 +123,12 @@ afterEach(() => {
   linked = tray
   openLines = []
   modelQty = 3
+  modelOverride = {}
 })
 
-async function messenger(conversation: typeof turns) {
+async function messenger(conversation: typeof turns, first = false) {
   vi.setSystemTime(new Date('2026-12-28T05:00:00Z'))
-  const messages = [customer('Hello! Can I get more info on this?'), ...conversation]
+  const messages = (first ? conversation : [customer('Hello! Can I get more info on this?'), ...conversation])
     .map((t, i) => ({ ...t, id: 'm' + i, createdAt: new Date(Date.parse(clickedAt) + i * 60_000).toISOString() }))
   const res = await POST(new Request('https://example.test/api/inbox/ai-assist', { method: 'POST',
     body: JSON.stringify({ channel: 'messenger', pageId: '123456', adId: '654321', business: 'DBM', customerId: '654000', messages }) }))
@@ -222,4 +226,61 @@ it.each([
   expect(result).toMatchObject({ success: true, order: null, readyToOrder: false, addition: false,
     salesScope: { kind: 'offer', productId: product.id, qty, amount } })
   expect(result.reply).not.toMatch(/order one|confirmed|exchange/i)
+})
+
+it.each(['default', 'requested', 'proposed', 'relative', 'confirmed', 'open'])('only identifies a date filled automatically for a quote (%s)', async mode => {
+  linked = fan
+  const reply = mode === 'proposed' ? 'We can deliver Tuesday 29 December.' : mode === 'relative' ? 'We can deliver tomorrow.'
+    : mode === 'confirmed' ? 'ORDER CONFIRMATION\n2 x Portable Fan - Rs 1,500' : 'Which town or village should we deliver to?'
+  modelOverride = { reply,
+    locality: null, qty: 2, readyToOrder: false, intent: 'other', missing: ['phone', 'locality'] }
+  if (mode === 'open') openLines = [{ id: 'other', products: fan.name, qty: 1 }]
+  const text = mode === 'requested' ? 'I want to buy two for Tuesday' : mode === 'open' ? 'I want to buy two 50000000' : 'I want to buy two'
+  const result = await messenger([customer(text)], true)
+  expect(result.success).toBe(true)
+  if (mode === 'default') {
+    expect(result.order?.deliveryDate).toBe('2026-12-29')
+    expect(result.quoteDefaultDate).toBe(result.deliveryOptions[0])
+  } else expect(result.quoteDefaultDate).toBeUndefined()
+})
+
+
+it('asks for the actual count before accepting a matching number of lights as paid sets', async () => {
+  const request = [customer(solarRequest)]
+  const check = setFollowUp({ ...input, turns: request, product: solar, needsInvitation: false, orderQty: 3 })
+  if (!check || !('reply' in check)) throw Error('Missing question')
+  expect(check.reply).toMatch(/3 pieces in total .*1 set.* or 3 sets .*9 pieces in total/)
+  expect(check.reply).not.toMatch(/Rs|confirm|deliver/i)
+  linked = solar
+  modelOverride = { locality: null }
+  const assist = await messenger(request, true)
+  expect(assist).toMatchObject({ success: true, readyToOrder: false, order: null, reply: check.reply })
+  expect(decide({ channel: 'messenger', business: 'DBM', thread: { outsideWindow: false, adId: '654321' },
+    openOrders: 0, today: '2026-12-28', previousOutbound: null, ordersEnabled: true, assist }))
+    .toEqual({ kind: 'send', order: null, reply: check.reply })
+  for (const [answer, qty, amount] of [['3 pieces', 1, 875], ['3 pieces in total', 1, 875], ['one set', 1, 875], ['3 sets', 3, 2375], ['9 pieces', 3, 2375]] as const) {
+    const exchange = [...request, business(check.reply), customer(answer)]
+    expect(setFollowUp({ ...input, product: solar, turns: exchange, orderQty: qty, needsInvitation: false })).toMatchObject({ qty })
+    const response = await messenger(exchange, true)
+    expect(response).toMatchObject({ readyToOrder: false, order: null, salesScope: { productId: solar.id, qty, amount } })
+    expect(response.reply).not.toMatch(/do you mean|confirmed/i)
+  }
+  for (const answer of ['Yes', 'three', '3 pieces?', '3 sets and a hat', '3 pieces https://example.test']) {
+    expect(setFollowUp({ ...input, product: solar, turns: [...request, business(check.reply), customer(answer)] })).toHaveProperty('review')
+  }
+  for (const change of [{ verified: false }, { competingProduct: () => true }, { product: { ...solar, sold_out: true } },
+    { turns: [...request, customer('and a hat')] }]) {
+    expect(setFollowUp({ ...input, turns: request, product: solar, ...change })).toHaveProperty('review')
+  }
+})
+
+it('counts explicit paid sets without multiplying the catalogue price by the number of pieces', () => {
+  for (const [qty, total] of [[1, '875'], [2, '1,500'], [3, '2,375']] as const) {
+    const quote = setFollowUp({ ...input, product: solar, turns: [customer(qty + ' sets of 3')] })
+    expect(quote).toMatchObject({ qty, reply: expect.stringContaining('(' + qty * 3 + ' pieces) for Rs ' + total) })
+  }
+  expect(setFollowUp({ ...input, product: solar, turns: [customer('2 sets of 4')] })).toHaveProperty('review')
+  for (const product of [tray, funnel, { ...solar, is_b1g1: true }, { ...solar, has_variants: true }]) {
+    expect(setFollowUp({ ...input, product, turns: [customer(solarRequest)] })).toBeNull()
+  }
 })

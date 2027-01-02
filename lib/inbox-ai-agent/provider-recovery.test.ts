@@ -780,3 +780,97 @@ it.each([
   expect(io.send).not.toHaveBeenCalled()
   expect(io.markRead).not.toHaveBeenCalled()
 })
+
+const alternateArea = 'Noted, delivery will be at The Vale instead on Monday. Any special instructions for the rider?'
+const replacementTown = 'Noted, we’ll deliver to Mer Rouge instead on Monday 4 January 2027.'
+
+function localityDraft(reply: string, region: string, saved: string | null, verified = true) {
+  const draft = response('openai')
+  const order = {
+    customerName: 'Example Customer', contact1: '57000000', contact2: '', productId: 'p1', productName: 'Example Lamp',
+    amount: 875, qty: 1, deliveryDate: '2027-01-04', region, salesType: 'sale', notes: '',
+  }
+  const addressReview = { locality: region, status: 'verified', source: verified ? 'customer' : 'history' }
+  io.draft.mockResolvedValueOnce({ ...draft, body: { ...draft.body, reply, order, addressReview } })
+  const target = {
+    id: 'lamp', products: order.productName, qty: 1, business: 'MBM', locality: saved, notes: '',
+    deliveryDate: order.deliveryDate, createdAt: ago(120), parentDeliveryId: null,
+  }
+  io.record.mockResolvedValueOnce({ ok: true, body: { openOrders: saved === null ? [] : [target] } })
+  return target
+}
+
+it.each([alternateArea, replacementTown])('holds definite destination changes without an order even if the next sentence asks a question: %s', async reply => {
+  const draft = response('openai')
+  io.draft.mockResolvedValueOnce({ ...draft, body: { ...draft.body, reply } })
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'open_order_change', replyText: null }))
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
+})
+
+it.each([
+  { region: 'Mer Rouge', saved: null },
+  { region: 'Phoenix', saved: 'Phoenix' },
+  { region: 'Mer', saved: 'Phoenix' },
+  { region: 'Mer Rouge', saved: 'Phoenix', verified: false },
+])('requires an exact saved or verified planned destination before a change ($region, $saved, $verified)', async ({ region, saved, verified }) => {
+  localityDraft(replacementTown, region, saved, verified)
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'open_order_change' }))
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
+})
+
+it('can confirm a destination already saved on the matching order without a second write', async () => {
+  localityDraft(alternateArea, 'The Vale', 'The Vale')
+  expect((await pass()).sent).toBe(1)
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.send).toHaveBeenCalledTimes(1)
+})
+
+it.each(['saved', 'stale', 'other order', 'unavailable'])('checks the amended destination on the same order before sending (%s)', async status => {
+  const target = localityDraft(replacementTown, 'Mer Rouge', 'Phoenix')
+  io.amend.mockResolvedValueOnce({ ok: true, body: { success: true, changed: ['locality to Mer Rouge'] } })
+  const row = { ...target, id: status === 'other order' ? 'other' : target.id, locality: status === 'stale' ? 'Phoenix' : 'Mer Rouge' }
+  io.record.mockResolvedValueOnce({ ok: status !== 'unavailable', body: { openOrders: [row] } })
+  const result = await pass()
+  expect(io.amend).toHaveBeenCalledWith(expect.anything(), { id: 'lamp', contact1: '57000000', region: 'Mer Rouge' })
+  expect(io.record).toHaveBeenCalledTimes(2)
+  expect(io.amend.mock.invocationCallOrder[0]).toBeLessThan(io.record.mock.invocationCallOrder[1])
+  expect(io.send).toHaveBeenCalledTimes(Number(status === 'saved'))
+  if (status === 'saved') {
+    expect(result.sent).toBe(1)
+    expect(io.record.mock.invocationCallOrder[1]).toBeLessThan(io.send.mock.invocationCallOrder[0])
+  } else {
+    expect(result.held).toBe(1)
+    expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ reason: 'order_amend_failed', replyText: null, deliveryId: 'lamp' }))
+    expect(io.markRead).not.toHaveBeenCalled()
+  }
+})
+
+it.each([
+  'Should we deliver to Mer Rouge instead?', 'We can deliver to The Vale instead if you prefer.',
+  'We’ll deliver to Mer Rouge instead if you confirm.', 'Delivery will be at 2 PM instead.',
+  'We will deliver to Phoenix on Monday instead.', 'Yes, we deliver to The Vale.',
+])('leaves ordinary options, time changes and questions alone: %s', async reply => {
+  const draft = response('openai')
+  io.draft.mockResolvedValueOnce({ ...draft, body: { ...draft.body, reply } })
+  expect((await pass()).sent).toBe(1)
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.send).toHaveBeenCalledTimes(1)
+})
+
+it.each(['default', 'changed', 'later option', 'ready', 'source'])('retains only an unchanged default for held quotes (%s)', async mode => {
+  const draft = response('openai')
+  const day = '2026-12-22'
+  const order = { customerName: 'Example', contact1: '', contact2: '', region: '', productId: 'p1', productName: 'Lamp',
+    qty: 2, amount: 950, notes: '', salesType: 'sale', deliveryDate: day, sourceDeliveryId: mode === 'source' ? 'id' : null }
+  io.draft.mockResolvedValueOnce({ ...draft, body: { ...draft.body, salesScope: { kind: 'review', detail: 'Check the quote.' }, order, quoteDefaultDate: mode === 'changed' ? '2026-12-23' : day,
+    deliveryOptions: mode === 'later option' ? ['2026-12-21', day] : [day], afterSales: false, readyToOrder: mode === 'ready' } })
+  await pass()
+  expect(io.settle.mock.calls[0][1].assist.quoteDefaultDate).toBe(mode === 'default' ? day : undefined)
+  expect(io.send).not.toHaveBeenCalled()
+})

@@ -12,6 +12,8 @@
  *
  * Pure: pinned in scripts/check-ai-agent.ts.
  */
+import { fold } from '@/lib/inbox/confirmation-gate'
+import { normaliseLocality } from '@/lib/inbox/locality-match'
 import { amendmentLabel, customerWordsSince, describeAmendments, detectAmendments, type Amendment } from '@/lib/inbox/order-amendment'
 import { amendableOrders, rideableOrders, type RideCandidate } from '@/lib/inbox/ride-with'
 import type { AssistOrder } from './client'
@@ -129,4 +131,27 @@ export function describeAmendmentPlan(plan: AmendmentPlan, applied: boolean): st
     parts.push(`Left as is (the reply does not state it): ${plan.unstated.map((a) => `${amendmentLabel(a.field).toLowerCase()} ${a.from} to ${a.to}`).join(', ')}`)
   }
   return parts.length ? parts.join(' · ') : null
+}
+
+// A definite "deliver to X instead" can survive an empty or stale order
+// lookup. Detect it even without the locality list. These words may stop a
+// send but must never create an amendment or choose the order to change.
+const DESTINATION = /\b(?:delivery will be|(?:we|i)(?:'ll| will) deliver(?: it| your order| the parcel)?) (?:to|at|in) ([^!?;,]{1,160}?),? instead\b/g
+const TIME = /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|noon|midday|morning|afternoon|evening|days?|hours?|minutes?)\b|\d *(?:am|pm|h\d*)\b|\d:\d/
+
+export function promisedDestinations(reply: string): string[] {
+  const places: string[] = []
+  for (const sentence of reply.split(/(?<=[.!?])\s+|\n+/).map(fold)) {
+    if (sentence.endsWith('?') || /\b(?:if|whether)\b/.test(sentence)) continue
+    for (const [, place] of sentence.matchAll(DESTINATION)) {
+      if (TIME.test(place) || !/[a-z]/.test(place)) continue
+      places.push(normaliseLocality(place))
+    }
+  }
+  return places
+}
+
+export function matchesDestination(places: string[], locality: string | null | undefined): boolean {
+  const saved = normaliseLocality(locality ?? '')
+  return !!saved && places.length > 0 && places.every(place => place === saved)
 }

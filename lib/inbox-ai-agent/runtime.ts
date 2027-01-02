@@ -26,7 +26,7 @@ import {
 import { ensureAiAgentUser } from './identity'
 import { agentBaseUrl, mintAgentSession } from './session'
 import { amendOrder, assistBody, createOrder, extensionBody, fetchCustomerRecord, fetchExtensionSettings, fetchQueues, requestAssist, sendReply, sendRequest, type AgentHttp, type AssistOrder, type AssistResponse } from './client'
-import { amendmentBody, describeAmendmentPlan, planAmendments, primaryOpenOrder, type AmendmentPlan } from './amendments'
+import { amendmentBody, describeAmendmentPlan, matchesDestination, planAmendments, primaryOpenOrder, promisedDestinations, type AmendmentPlan } from './amendments'
 import { queueThreads, selectCandidates, type Candidate } from './candidates'
 import { readQueueHeads, type QueueHead } from './queue-heads'
 import { assistContextChanged, decide, type AddOnTarget } from './gate'
@@ -215,7 +215,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
         }
       }
       try {
-        const {results,checked}=await reviewSalesHolds({
+        const {results,checked,skipped}=await reviewSalesHolds({
           http,identity:identity.userId,today,deadline:Math.min(started+budgetMs,early?Date.now()+90_000:Infinity),limit,
           configs,businesses:reviewBusinesses,remaining:counts,queued:new Map(queued.map(c=>[c.key,c])),presence,paused,
           released:owned,resolve:key=>threadFromKey(key,true),read:readTranscript,mark:markHandled,
@@ -224,7 +224,8 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
           remaining.set(result.business,remaining.get(result.business)!-1)
           summary.businesses[result.business]![result.status==='sent'?'sent':'held']++
         }
-        if (checked) console.info('[ai-agent] Sales hold review', {checked,replies:results.filter(r=>r.status==='sent').length})
+        if (checked) console.info('[ai-agent] Sales hold review', {checked,replies:results.filter(r=>r.status==='sent').length,
+          uncertain:results.filter(r=>r.status==='uncertain').length,skipped})
         return results.length
       } catch {
         console.warn('[ai-agent] Sales hold scan unavailable.')
@@ -546,7 +547,8 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
     return
   }
 
-  if (amendPlan?.target && amendPlan.apply.length &&
+  const destinations = promisedDestinations(verdict.reply)
+  if (amendPlan?.target && (amendPlan.apply.length || destinations.length) &&
       (differentRecipients(assist.order?.customerName, amendPlan.target.customerName) ||
         differentRecipients(thread.name, amendPlan.target.customerName))) {
     await settleAction(actionId, { decision: 'held', reason: 'open_order_change',
@@ -568,6 +570,11 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
 
   // The prose of a draft cannot authorize a different delivery destination.
   const move = amendPlan?.apply.find(change => change.field === 'region')
+  if (destinations.length && (!amendPlan?.target || !matchesDestination(destinations, move ? String(move.value) : amendPlan.target.locality))) {
+    await settleAction(actionId, { decision: 'held', reason: 'open_order_change', reasonDetail: 'The promised destination does not match a verified open order or its planned address change.', replyText: null, assist: snapshot })
+    tally.held++
+    return
+  }
   if (move && (assist.addressReview?.status !== 'verified' || assist.addressReview.source !== 'customer' ||
       !reviewMatches(assist.addressReview, String(move.value)))) {
     await settleAction(actionId, { decision: 'held', reason: 'open_order_change', reasonDetail: 'Check the requested new destination against the customer’s message.', replyText: verdict.reply, assist: snapshot })
@@ -678,6 +685,18 @@ async function handleCandidate({ c, liveWordingAllowed, expectedId, releaseOnly,
       await settleAction(actionId, { decision: 'held', reason: 'order_amend_failed', reasonDetail: 'The update did not confirm the promised quantity. Check the saved order before replying.', replyText: null, assist: snapshot, deliveryId: amendPlan.target.id })
       tally.held++
       return
+    }
+    if (destinations.length && move) {
+      // A successful amendment can be a no-op or only update another
+      // field. Verify the saved address on this exact order before sending.
+      const phone = localMobile(assist.order.contact1)
+      const saved = phone ? await verifiedOpenOrders(http, phone) : null
+      const target = saved?.find(row => row.id === amendPlan.target?.id)
+      if (!matchesDestination(destinations, target?.locality)) {
+        await settleAction(actionId, { decision: 'held', reason: 'order_amend_failed', reasonDetail: 'Could not verify the promised destination on the saved order. Check it before replying.', replyText: null, assist: snapshot, deliveryId: amendPlan.target.id })
+        tally.held++
+        return
+      }
     }
     deliveryId = amendPlan.target.id
   }
@@ -798,7 +817,14 @@ async function openOrderPlan(http: AgentHttp, order: AssistOrder, reply: string,
 }
 
 function snapshotOf(assist: AssistResponse): AssistSnapshot {
+  const day = assist.quoteDefaultDate
+  const defaultOnly = assist.success && assist.readyToOrder === false && assist.afterSales === false &&
+    !assist.addition && !assist.deliveryPinCheck && !assist.addressReview &&
+    assist.order?.salesType === 'sale' && assist.order.sourceDeliveryId === null &&
+    typeof day === 'string' && day === assist.order.deliveryDate &&
+    Array.isArray(assist.deliveryOptions) && day === assist.deliveryOptions[0]
   return {
+    ...(defaultOnly ? { quoteDefaultDate: day } : {}),
     // A held turn keeps its stop signals without copying coordinates or pin details.
     ...(assist.addition ? { addition: true } : {}),
     ...(assist.deliveryPinCheck ? { deliveryPinCheck: { state: assist.deliveryPinCheck.state } } : {}),

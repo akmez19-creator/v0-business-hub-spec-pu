@@ -10,11 +10,20 @@ export type HeldTurn = {
   assist: Record<string, unknown> | null
 }
 
-// Allow one new price-only check for a known v2 history/unsafe result with
+// Allow one new price-only check for a known history/unsafe result with
 // a real ad click. Reject unknown fields, reservations and manual decisions.
 // The claim still needs the channel's actual referral, never just a click.
 const previousAdReview = `(
-  a.assist#>'{heldReview,version}'='2'::jsonb
+  (a.assist#>'{heldReview,version}'='2'::jsonb or (
+    a.assist#>'{heldReview,version}'='3'::jsonb
+    and a.assist#>'{heldReview,recheckOf}' is null
+    and exists(select from public.inbox_ad_clicks latest join public.inbox_ad_clicks old
+      on old.channel=latest.channel and old.customer_id=latest.customer_id and old.ad_id<>latest.ad_id
+        and (case when a.channel='whatsapp' then old.phone_number_id=latest.phone_number_id else old.page_id=latest.page_id end)
+      where latest.channel=a.channel and latest.customer_id=split_part(a.thread_key,':',3)
+        and (case when a.channel='whatsapp' then latest.phone_number_id else latest.page_id end)=split_part(a.thread_key,':',2)
+        and latest.clicked_at between a.inbound_at-interval '10 minutes' and a.inbound_at+interval '1 minute'
+        and old.clicked_at<=a.inbound_at-interval '48 hours')))
   and a.reason in ('sales_offer_unverified','reply_rejected','no_draft','attachment_unread')
   and (a.assist->'heldReview')-array['status','reason','at','version','recheckOf']='{}'::jsonb
   and (a.assist#>'{heldReview,recheckOf}' is null or (
@@ -108,8 +117,8 @@ export async function recordReviews(db:Client, checks:{turn:HeldTurn, finding:Fi
     // even when a full batch gives many conversations the same next time.
     const capacity=finding.reason==='capacity'
     const priorityAt=capacity?(old?.priorityAt??old?.next??old?.at??turn.inbound_at?.toISOString()):undefined
-    const priceOnly=(old?.status==='protected' && old.version===2) || old?.priceOnly || undefined
-    return {id:turn.id,version:turn.version,review:{...finding,version:turn.channel==='comment'?2:3,priceOnly,recheckOf,priorityAt,at:new Date().toISOString(),
+    const priceOnly=(old?.status==='protected' && (old.version===2 || old.version===3)) || old?.priceOnly || undefined
+    return {id:turn.id,version:turn.version,review:{...finding,version:turn.channel==='comment'?2:4,priceOnly,recheckOf,priorityAt,at:new Date().toISOString(),
       ...(finding.status==='waiting'?{next:new Date(Date.now()+(finding.reason==='verification'?600_000:120_000)).toISOString()}:{})}}
   })
   await db.query(`update public.inbox_ai_agent_actions a
@@ -121,11 +130,13 @@ export async function recordReviews(db:Client, checks:{turn:HeldTurn, finding:Fi
 // Bind every message to its channel row. The transcript here is deliberately
 // short and complete. An older missing row, tied timestamp, forwarded message,
 // file, edit, delivery location or new message invalidates the reservation.
-function nativeHistory(wa:boolean) {
+function nativeHistory(wa:boolean, separateAd:boolean) {
   const rows=wa?'whatsapp_messages':'messenger_messages'
   const owner=wa?'phone_number_id':'page_id'
   const customer=wa?'wa_id':'psid'
   const id=wa?'id':'mid'
+  const source=separateAd?'(case when v.id=a.inbound_message_id then $12::text else $20::text end)':'$12'
+  const permittedOld=separateAd?'and (k.ad_id=$20 and k.clicked_at<=a.inbound_at-interval \'48 hours\') is not true':''
   const original=wa?`
     m.status is null and to_jsonb(m)->>'error' is null and m.raw->>'id'=m.id
     and m.raw->>'from'=$2 and m.raw->>'timestamp'=extract(epoch from m.created_at)::bigint::text
@@ -133,8 +144,8 @@ function nativeHistory(wa:boolean) {
     and coalesce(m.raw#>>'{_inbox,receiptOnly}','false')='false'
     and coalesce(m.raw#>>'{_inbox,provisionalTimestamp}','false')='false'
     and not (m.raw ?| array['context','imported','edit','revoke','reaction','is_edited','forwarded','errors','location','document','contacts','sticker','unsupported','button','interactive'])
-    and (m.ad_id is null or m.ad_id=$12)
-    and (not (m.raw?'referral') or m.raw#>>'{referral,source_id}'=$12)
+    and (m.ad_id is null or m.ad_id=${source})
+    and (not (m.raw?'referral') or m.raw#>>'{referral,source_id}'=${source})
     and m.raw->>'type'=m.type and (
       (not v.media and m.type='text' and m.raw#>>'{text,body}'=m.body and m.media_id is null)
       or (v.media and m.type in ('image','audio') and (m.raw->m.type)->>'id'=m.media_id
@@ -144,8 +155,8 @@ function nativeHistory(wa:boolean) {
     and m.raw#>>'{message,mid}'=m.mid and coalesce(m.raw#>>'{message,text}','')=v.body
     and not (m.raw ?| array['imported','postback','reaction','message_edit','message_reaction'])
     and not ((m.raw->'message') ?| array['reply_to','is_deleted','is_edited','edit','is_echo','quick_reply','reaction','is_forwarded'])
-    and (not (m.raw?'referral') or m.raw#>>'{referral,ad_id}'=$12)
-    and (not ((m.raw->'message')?'referral') or m.raw#>>'{message,referral,ad_id}'=$12)
+    and (not (m.raw?'referral') or m.raw#>>'{referral,ad_id}'=${source})
+    and (not ((m.raw->'message')?'referral') or m.raw#>>'{message,referral,ad_id}'=${source})
     and ((not v.media and not ((m.raw->'message')?'attachments') and
       coalesce(m.attachments,'null'::jsonb) in ('null'::jsonb,'[]'::jsonb,'{"data":[]}'::jsonb))
       or (v.media and jsonb_array_length(m.raw#>'{message,attachments}')=1
@@ -163,13 +174,14 @@ function nativeHistory(wa:boolean) {
               and prev.audit_id is not null and prev.delivery_id is null and prev."order" is null)))) is not true)
     and exists (select from public.${wa?'whatsapp_conversations':'messenger_conversations'} c
       where c.${owner}=$1 and c.${customer}=$2 and date_trunc('milliseconds',c.last_message_at)=a.inbound_at
-        and ${wa?`c.last_inbound_at=c.last_message_at and c.first_ad_id is not distinct from $12::text
-          and (c.latest_ad_id is null or c.latest_ad_id=$12)
+        and ${wa?`c.last_inbound_at=c.last_message_at and ${separateAd?
+          'c.first_ad_id in ($12,$20) and c.latest_ad_id=$12 and c.latest_ad_at=c.last_message_at':
+          'c.first_ad_id is not distinct from $12::text and (c.latest_ad_id is null or c.latest_ad_id=$12)'}
           and ($12::text is not null or (c.first_ad_name is null and c.first_ad_headline is null and c.latest_ad_name is null))`:
           `c.last_from_customer and c.done_at is null and c.ad_id is not distinct from $12::text
           and ($12::text is not null or (c.product_id is null and c.ad_name is null and c.campaign_id is null))`})
     and not exists (select from public.inbox_ad_clicks k where k.channel=a.channel
-      and k.${owner}=$1 and k.customer_id=$2 and ($12::text is null or k.ad_id is distinct from $12))
+      and k.${owner}=$1 and k.customer_id=$2 and ($12::text is null or k.ad_id is distinct from $12) ${permittedOld})
     ${wa?`
     and exists(select from public.whatsapp_inbox_numbers where phone_number_id=$1 and can_send and can_read)
     and not exists(select from public.whatsapp_green_messages where phone_number_id=$1 and wa_id=$2)
@@ -178,7 +190,8 @@ function nativeHistory(wa:boolean) {
     and not exists(select from public.deliveries where status in ('pending','assigned') and
       (public.normalize_mru_phone(contact_1)=public.normalize_mru_phone($2)
        or public.normalize_mru_phone(contact_2)=public.normalize_mru_phone($2)))`:
-      'and not exists(select from public.messenger_ad_refs where page_id=$1 and sender_id=$2 and ($12::text is null or ad_id is distinct from $12))'}`
+      `and not exists(select from public.messenger_ad_refs where page_id=$1 and sender_id=$2 and ($12::text is null or ad_id is distinct from $12)
+        ${separateAd?'and ad_id is distinct from $20':''})`}`
 }
 
 // A fresh price question needs its own original ad referral. The only
@@ -219,16 +232,41 @@ function currentPriceProof(wa:boolean,followUp:boolean) {
         and r.created_at>=x.inbound_at and r.created_at<a.inbound_at))`
 }
 
-function singleLink(offset=0,byIdOnly=false) {
-  const [ad,page,id,name]=[1,2,3,4].map(n=>'$'+(n+offset))
+function salesLink(ad:string,page:string) {
   return `
   from public.products p join public.page_post_ads l on l.product_id=p.id
   where l.ad_id=${ad} and l.page_id=${page} and l.match_confidence in ('exact','strong')
-    and p.id::text=${id} ${byIdOnly?'':'and p.name='+name} and p.is_active
+    and p.is_active
     and not exists(select from recruitment.control r where r.settings->'adIds' ? split_part(l.post_id,'_',2)
       or r.settings->'adIds' ? l.ad_id or r.settings->'adIds' ? l.post_id)
     and not exists (select from public.page_post_ads other where other.ad_id=l.ad_id
       and other.page_id=l.page_id and other.product_id is distinct from l.product_id)`
+}
+function singleLink(offset=0,byIdOnly=false) {
+  const [ad,page,id,name]=[1,2,3,4].map(n=>'$'+(n+offset))
+  return salesLink(ad,page)+` and p.id::text=${id} ${byIdOnly?'':'and p.name='+name}`
+}
+type EarlierItem={id:string,name:string,ad_name:string|null}
+export async function earlierAdProduct(db:Client,ad:string,page:string) {
+  const {rows}=await db.query<EarlierItem>(`select p.id::text,p.name,l.ad_name ${salesLink('$1','$2')} limit 2`,[ad,page])
+  return rows.length===1?rows[0]:null
+}
+// A historic click is never a fallback for current native ad proof.
+// With an old exchange, verify its specific inbound referral too.
+function earlierClickProof(wa:boolean) {
+  const [rows,owner,customer,id]=wa?['whatsapp_messages','phone_number_id','wa_id','id']:
+    ['messenger_messages','page_id','psid','mid']
+  return `
+    and $20::text<>$12 and $8='price' and jsonb_array_length($7::jsonb) in (1,3)
+    and exists(select 1 ${salesLink('$20','$13')} and p.id::text=$21 and p.name=$22 and l.ad_name is not distinct from $23::text)
+    and exists(select from public.inbox_ad_clicks k where k.channel=a.channel and k.${owner}=$1 and k.customer_id=$2
+      and k.ad_id=$20 and k.clicked_at<=a.inbound_at-interval '48 hours'
+      and (jsonb_array_length($7::jsonb)=1 or exists(
+        select from public.${rows} m where m.${owner}=$1 and m.${customer}=$2 and m.${id}=($7::jsonb#>>'{0,id}')
+          and m.direction='in' and ${wa?`m.ad_id=$20 and m.ad_source_type='ad' and k.clicked_at=m.created_at
+            and m.raw#>>'{referral,source_type}'='ad' and m.raw#>>'{referral,source_id}'=$20`:
+            `coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}')=$20
+            and k.clicked_at between m.created_at-interval '10 minutes' and m.created_at+interval '1 minute'`})))`
 }
 export type LinkedItem = {id:string,name:string,price:number|string|null,bundle_prices:Record<string,number>|null,
   has_variants:boolean|null,is_b1g1:boolean|null,sold_out:boolean|null,
@@ -258,7 +296,9 @@ const noAutomation=['controls','jobs','handoff_events','staff_tasks','followups'
 // Commit before the HTTP call. A timeout, process loss, missing audit or
 // competing sender leaves a visible reservation, never a retryable turn.
 export async function reserveReview(db:Client,turn:HeldTurn,messages:LeadMessage[],identity:string,
-  claim:string,kind:string,item:LinkedItem|null,ad:string|null,page:string,strictPrice=false,followUp=false) {
+  claim:string,kind:string,item:LinkedItem|null,ad:string|null,page:string,strictPrice=false,followUp=false,
+  earlier:(EarlierItem & {ad:string})|null=null) {
+  if (earlier && (!strictPrice || followUp || kind!=='price')) return false
   const [,owner,customer]=turn.thread_key.split(':')
   const events=messages.map(m=>({id:m.id,body:m.text,own:m.fromBusiness,media:!!m.attachments.length,at:m.createdAt}))
   const {rows}=await db.query(`
@@ -301,11 +341,13 @@ export async function reserveReview(db:Client,turn:HeldTurn,messages:LeadMessage
           and (to_jsonb(l)->>'ad_name') is not distinct from $19::text
           and coalesce((to_jsonb(p)->>'promo_price')::numeric,0)=0
           and coalesce((to_jsonb(p)->>'sold_out')::boolean,false)=false))))
-      ${nativeHistory(turn.channel==='whatsapp')}
+      ${nativeHistory(turn.channel==='whatsapp',!!earlier)}
+      ${earlier?earlierClickProof(turn.channel==='whatsapp'):''}
       ${strictPrice?currentPriceProof(turn.channel==='whatsapp',followUp):''}
     returning a.id`,[owner,customer,turn.thread_key,turn.id,turn.version,identity,JSON.stringify(events),
       kind,claim,AI_AGENT_EMAIL,PRESENCE_WINDOW_MS,ad,page,item?.id??null,item?.name??null,item?.price??null,
-      !!item?.is_b1g1,JSON.stringify(item?.bundle_prices??{}),item?.ad_name??null])
+      !!item?.is_b1g1,JSON.stringify(item?.bundle_prices??{}),item?.ad_name??null,
+      ...(earlier?[earlier.ad,earlier.id,earlier.name,earlier.ad_name]:[])])
   return rows.length===1
 }
 

@@ -4,6 +4,7 @@ import type { Client } from 'pg'
 import { needsReplyWithin } from '@/components/inbox/inbox-behavior'
 import { metaRecentlyPaused } from '@/lib/facebook/rate-pause'
 import { latestRunRequestsCancellation } from '@/lib/inbox/cancellation-review'
+import { orderInvitation } from '@/lib/inbox/confirmation-gate'
 import type { LeadMessage } from '@/lib/inbox/lead-actions'
 import { classifyReplyOrigin, type ReplyAudit } from '@/lib/inbox/reply-audit'
 import { ENQUIRY_GAP } from '@/lib/inbox/thread-subject'
@@ -18,7 +19,7 @@ import { sendReply, sendRequest, type AgentHttp } from './client'
 import { decide } from './gate'
 import { isProviderHold } from './provider-retry'
 import { directPriceRequest, discussed, heldClarification, openingAdQuestion } from './held-clarification'
-import { confirmReview, linkedAdItem, nextHolds, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
+import { confirmReview, earlierAdProduct, linkedAdItem, nextHolds, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
 import type { Candidate } from './candidates'
 import { checkSalesAction, type SalesScope } from './sales-policy'
 import { verifySalesOffer } from './sales-offers'
@@ -64,7 +65,39 @@ function preliminary(t:HeldTurn,opt:ReviewOptions):Finding|null {
   return null
 }
 
-function cleanBurst(messages:LeadMessage[],t:HeldTurn,thread:UnifiedThread) {
+// An older ad must never supply the price or product for today's enquiry.
+// Only permit one separate, verified historical product ad. The reservation
+// checks the complete native history and both referrals again before sending.
+async function priorAd(db:Client,thread:UnifiedThread,messages:LeadMessage[],page:string) {
+  const clicks=thread.adHistory??[]
+  if (clicks.some(c=>c.adId===thread.adId && c.productId && c.productId!==thread.productId)) return false
+  const older=clicks.filter(c=>c.adId!==thread.adId)
+  if (!older.length) return null
+  const last=messages.at(-1)
+  const click=older[0]
+  if (!last || !thread.adId || !thread.adClickedAt || !thread.productId ||
+      !directPriceRequest([last.text]) || ![1,3].includes(messages.length) ||
+      !/^\d{1,32}$/.test(click.adId) || older.length!==1 ||
+      !(Date.parse(thread.adClickedAt)-Date.parse(click.clickedAt)>=ENQUIRY_GAP)) return false
+  const product=await earlierAdProduct(db,click.adId,page)
+  if (!product?.name?.trim() || !product.id || (click.productId && click.productId!==product.id) ||
+      (click.product && click.product!==product.name) || isRecruitmentAdName(product.name) ||
+      isRecruitmentAdName(product.ad_name)) return false
+  return {ad:click.adId, ...product}
+}
+
+// Recognise the exact earlier invitation, including its question. Its price
+// is used only to reconstruct that sentence, never to price the new enquiry.
+function earlierQuote(product:string, prior:string|null, separate:boolean) {
+  const digits=prior?.match(/\b(?:rs|mur)\s*([1-9][0-9,]{0,7})/i)?.[1]
+  if (!prior || !digits) return false
+  if (discussed(product,prior)) return true
+  if (!separate) return false
+  const amount=Number(digits.replace(/,/g,''))
+  return prior===orderInvitation(product,amount,0,null,'English') ||
+    prior===orderInvitation(product,amount,0,null,'French')
+}
+function cleanBurst(messages:LeadMessage[],t:HeldTurn,thread:UnifiedThread,priorProduct:string|undefined) {
   const last=messages.at(-1)
   // Only a complete old price question and its answer can precede a
   // restarted enquiry. Keep every row for recruitment, audit and claim.
@@ -84,10 +117,11 @@ function cleanBurst(messages:LeadMessage[],t:HeldTurn,thread:UnifiedThread) {
   const index=messages.findIndex(m=>m.fromBusiness)
   const quoteFollowUp=!restarted && index===1 && messages.length===3 && openingAdQuestion([messages[0].text])
   if (index!==-1 && (index!==1 || messages.slice(2).some(m=>m.fromBusiness) ||
-      (!directPriceRequest([messages[0].text]) && !quoteFollowUp))) return null
+      (!directPriceRequest([messages[0].text]) && !quoteFollowUp &&
+        !(priorProduct && restarted && openingAdQuestion([messages[0].text]))))) return null
   const previousOutbound=messages[index]?.text??null
   const textOnlyPrice=t.reason==='attachment_unread' && !last.attachments.length
-  const strictPrice=restarted || textOnlyPrice
+  const strictPrice=restarted || textOnlyPrice || !!priorProduct
   if (waPriceProbe(t) && (!textOnlyPrice || messages.length!==1)) return null
   if (strictPrice) {
     const assist=t.assist
@@ -95,8 +129,7 @@ function cleanBurst(messages:LeadMessage[],t:HeldTurn,thread:UnifiedThread) {
     if (!thread.adId || !thread.productId || !thread.product || !thread.adClickedAt ||
         thread.messageCount!==messages.length || thread.snippet.trim()!==last.text.trim() ||
         messages.some(m=>m.attachments.length || m.reaction!=null) || !directPriceRequest([last.text]) ||
-        (!restarted && messages.length!==1) || (restarted && (!discussed(thread.product,previousOutbound) ||
-          !/\b(?:rs|mur)\s*[1-9]/i.test(previousOutbound??''))) ||
+        (!restarted && messages.length!==1) || (restarted && !earlierQuote(priorProduct??thread.product,previousOutbound,!!priorProduct)) ||
         (textOnlyPrice ? assist?.code!=='ATTACHMENT_UNREAD' && !waPriceProbe(t) : !!assist?.code) ||
         assist?.deliveryPinCheck || assist?.addressReview || (assist?.unmatched as {locality?:unknown}|null)?.locality ||
         (assist?.intent!=null && !['price_enquiry','other'].includes(String(assist.intent))) ||
@@ -104,6 +137,19 @@ function cleanBurst(messages:LeadMessage[],t:HeldTurn,thread:UnifiedThread) {
   }
   return {prior:restarted?null:previousOutbound,previousOutbound,strictPrice,textOnlyPrice,quoteFollowUp,
     texts:messages.slice(index+1).map(m=>m.text),attachment:!!last.attachments.length}
+}
+
+// Only the new server marker can explain a populated date. A blank
+// prefill keeps the old path. Neither path may send a delivery promise.
+function quantityDateAllowed(t:HeldTurn,item:LinkedItem,today:string) {
+  const order=t.assist?.order as Record<string,unknown>|null
+  const day=order?.deliveryDate
+  const marker=t.assist?.quoteDefaultDate
+  if (marker===undefined) return day==null || day===''
+  if (typeof day!=='string' || marker!==day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day<today ||
+      order?.productId!==item.id || order.productName!==item.name) return false
+  const time=Date.parse(day+'T00:00:00Z')
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0,10)===day
 }
 
 type Result=Finding|'sent'|'uncertain'
@@ -127,7 +173,9 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   const c={thread,key,business}
   const transcript=await opt.read(c,true)
   const messages=transcript.messages
-  const burst=cleanBurst(messages,t,thread)
+  const previousAd=await priorAd(db,thread,messages,business.pageId)
+  if (previousAd===false) return protect('history')
+  const burst=cleanBurst(messages,t,thread,previousAd?.name)
   if (!burst || latestRunRequestsCancellation(messages)) return protect('history')
   const view=salesView(messages)
   if (view.held || view.messages.length!==messages.length || await jobReply({channel:t.channel,text:t.customer_text,
@@ -136,8 +184,7 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   let item:LinkedItem|null=null
   if (thread.adId) {
     const elapsed=Date.parse((burst.strictPrice?messages.at(-1)!:messages[0]).createdAt!)-Date.parse(thread.adClickedAt??'')
-    if (!thread.product || !thread.productId || !Number.isFinite(elapsed) || elapsed < -60_000 || elapsed>600_000 ||
-        thread.adHistory?.some(a=>a.adId!==thread.adId || (a.productId && a.productId!==thread.productId))) return protect('history')
+    if (!thread.product || !thread.productId || !Number.isFinite(elapsed) || elapsed < -60_000 || elapsed>600_000) return protect('history')
     item=await linkedAdItem(db,thread.adId,business.pageId,thread.productId)
     if (!item) return wait('verification')
     if (thread.product!==item.name && !(openingAdQuote(item,thread.product) &&
@@ -147,7 +194,8 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   const original=t.assist?.order as Record<string,unknown>|null
   const displayLabel=item && thread.product!==item.name
   const previous=t.assist?.heldReview as {version?:number,status?:string,priceOnly?:boolean}|undefined
-  const priceOnly=displayLabel || previous?.priceOnly || (previous?.version===2 && previous.status==='protected')
+  if (previous?.version===3 && previous.status==='protected' && !previousAd) return protect('history')
+  const priceOnly=!!previousAd || displayLabel || previous?.priceOnly || (previous?.version===2 && previous.status==='protected')
   if ((original?.productId && original.productId!==item?.id) ||
       (original?.productName && original.productName!==item?.name &&
         !(displayLabel && original.productName===thread.product))) return protect('unsafe')
@@ -170,7 +218,7 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   // quantity question. Never inherit a price from that previous message.
   const quantity=item && cleanText && quoteAllowed && !burst.strictPrice &&
     (messages.length===1 || (messages.length===3 && burst.prior)) &&
-    !original?.deliveryDate &&
+    quantityDateAllowed(t,item,opt.today) &&
     (t.assist?.intent==null || ['price_enquiry','other','product_enquiry','order'].includes(String(t.assist.intent)))
     ? quantityQuote(item,thread.adName,messages.at(-1)!.text,burst.prior) : null
   if (item && quantity) {
@@ -210,7 +258,7 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   if ('error' in request || Date.now()+75_000>=opt.deadline) return wait('verification')
   const claim=randomUUID()
   if (!await reserveReview(db,t,messages,opt.identity,claim,kind,item,thread.adId,business.pageId,
-      burst.strictPrice || !!referralPrice,quantityFollowUp)) return wait('verification')
+      burst.strictPrice || !!referralPrice,quantityFollowUp,previousAd)) return wait('verification')
   try {
     const {ok,body}=await sendReply(opt.http,request)
     if (!ok || body?.success!==true || body.error || body.warning || body.viaPrivateReply || body.usedHumanAgentTag ||
@@ -256,6 +304,10 @@ export async function reviewSalesHolds(opt:ReviewOptions) {
       } else checks.push({turn,finding:result})
     }
     await recordReviews(db,checks)
-    return {results,checked:checks.length+results.length}
+    // Only the fixed reason codes go to the scheduler log. No message
+    // text, identifiers, order details or contact information.
+    const skipped:Partial<Record<Finding['reason'],number>>={}
+    for (const {finding} of checks) skipped[finding.reason]=(skipped[finding.reason]??0)+1
+    return {results,checked:checks.length+results.length,skipped}
   } finally { await db.end().catch(()=>{}) }
 }

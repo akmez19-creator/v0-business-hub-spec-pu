@@ -360,7 +360,7 @@ export async function POST(request: Request) {
     // drafted a second confirmation. Which number is "the" phone is unchanged.
     const orderPhones = [...new Set([...extractPhones(transcript), ...extractLandlines(transcript), waPhone, onFile?.phone].filter((p): p is string => Boolean(p)))].slice(0, 4)
     const loadOrders = async () => {
-      if (!orderPhones.length) return { open: [], past: [], complete: true }
+      if (!orderPhones.length) return { open: [], past: [], complete: true, noOrderRows: true }
       try {
         const results = await Promise.all(orderPhones.map((p) => supabase.rpc('get_client_open_orders', { p_phone: p })))
         if (results.some(r => r.error || !Array.isArray(r.data))) return null
@@ -373,7 +373,7 @@ export async function POST(request: Request) {
             seen.add(key)
             return true
           })
-        if (!rows.length) return { open: [], past: [], complete: true }
+        if (!rows.length) return { open: [], past: [], complete: true, noOrderRows: true }
         const ids = rows.map(o => o.id).filter((id): id is string => Boolean(id))
         if (ids.length !== rows.length) return null
         const { data, error } = await supabase.from('deliveries')
@@ -385,7 +385,7 @@ export async function POST(request: Request) {
         const open = rideableOrders(all, todayInMauritius(), typeof body.business === 'string' ? body.business : null)
         const today = todayInMauritius()
         const past = all.filter((o) => o.deliveryDate && o.deliveryDate.slice(0, 10) < today)
-        return { open, past, complete: true }
+        return { open, past, complete: true, noOrderRows: false }
       } catch {
         return null
       }
@@ -1330,11 +1330,27 @@ export async function POST(request: Request) {
       }
     }
 
+    // Quick Order preselects the first delivery option even on a price
+    // enquiry. Only the server can identify that default. A proposed day
+    // (even the same day), an existing order or a confirmation is never one.
+    const dateEvidence = [lastCustomerText, out.reply, reply].join('\n')
+    const quoteDefaultDate = automated && !!body.adId && (body.channel === 'messenger' || body.channel === 'whatsapp') &&
+      orders.complete && orders.noOrderRows && !returning && !existingChange && !isAddition &&
+      !protectedTurn && !colourHold && !afterSales && !readyToOrder && out.readyToOrder === false &&
+      !pinCheck && !addressReview && !locality && !out.notes?.trim() && !phone2 &&
+      product && product.id === adRowProduct?.id && !sharedProductName &&
+      !currentDrop && !requestedDay && !statedDate && !requestedDeliveryDay(dateEvidence, deliveryOptions) &&
+      !deliveryOptions.some(day => dateStatedIn(dateEvidence, [day])) &&
+      !/\b(today|tomorrow|demain|demin|azordi|aujourd.hui)\b/i.test(dateEvidence) &&
+      ![reply, out.reply || ''].some(text => isOrderConfirmationMessage(text) || isOrderConfirmation(text)) &&
+      delivery.date && delivery.date === deliveryOptions[0] ? delivery.date : undefined
+
     return NextResponse.json({
       success: true,
       reply,
       servedBy,
       salesScope,
+      quoteDefaultDate,
       notice,
       specGap: colourHold && fixedDecision?.replacement ? null : specGap,
       intent: afterSales ? 'complaint' : followUp ? 'other' : waitingForConsent && consent.priceQuestion ? 'price_enquiry' : waitingForConsent || colourHold ? 'other' : allKnown && readyToOrder ? 'ready_to_order' : out.intent,
