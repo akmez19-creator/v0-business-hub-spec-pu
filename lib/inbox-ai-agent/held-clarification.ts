@@ -75,6 +75,18 @@ export function directPriceRequest(texts: string[]): boolean {
   return line !== null && (price(line) || line === 'can you check the price of a product')
 }
 
+// Only the first text of an independently verified product ad. Do not
+// treat greetings, availability, orders or the same text on a job ad as
+// a quote request in the general conversation or on a later turn.
+export function openingAdQuestion(texts: string[]): boolean {
+  if (texts.length !== 1) return false
+  const line = request(texts, false)
+  return line !== null && (
+    /^(?:can i (?:get|have) )?more (?:info|information|details) (?:on|about) (?:this|this product)(?: and (?:the )?price)?$/.test(line) ||
+    /^(?:what (?:is|s) the offer|can (?:i get|you (?:give|tell) me) the price(?: of this product)?|price and (?:info|details))$/.test(line)
+  )
+}
+
 function productEnquiry(line: string) {
   return price(line) ||
     /^(?:(?:is )?(?:it |this |this product )?(?:still )?available|in stock|what s the offer|what is the offer)$/.test(line) ||

@@ -16,8 +16,16 @@
  */
 export type RideCandidate = {
   deliveryDate: string | null
+  requestedDeliveryDate?: string | null
+  awaitingDateValidation?: boolean
   business?: string | null
   parentDeliveryId?: string | null
+}
+
+// An undecided or missing date protects the order from duplicate sales,
+// even when its original dispatch predates the ordinary amendment window.
+export function needsOrderDateReview(order: RideCandidate): boolean {
+  return !order.deliveryDate || Boolean(order.requestedDeliveryDate || order.awaitingDateValidation)
 }
 
 export function normalizeBusiness(code: string | null | undefined): string {
@@ -31,7 +39,7 @@ export function normalizeBusiness(code: string | null | undefined): string {
  */
 export function canRideWith(order: RideCandidate, today: string, business?: string | null): boolean {
   const day = order.deliveryDate?.slice(0, 10)
-  if (!day || day < today) return false
+  if (!day || needsOrderDateReview(order) || day < today) return false
   const wanted = normalizeBusiness(business)
   if (wanted && normalizeBusiness(order.business) && normalizeBusiness(order.business) !== wanted) return false
   return true
@@ -69,7 +77,7 @@ export function shiftYmd(ymd: string, days: number): string {
  */
 export function isAmendable(order: RideCandidate, today: string): boolean {
   const day = order.deliveryDate?.slice(0, 10)
-  if (!day) return false
+  if (!day || needsOrderDateReview(order)) return false
   return day >= shiftYmd(today, -AMEND_WINDOW_DAYS)
 }
 

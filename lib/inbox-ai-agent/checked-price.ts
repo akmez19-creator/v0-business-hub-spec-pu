@@ -34,3 +34,24 @@ export function checkedPrice(item: LinkedItem, currentAd?: string | null) {
   const label = item.name + (bonus ? ' (Buy 1 Get 1 Free)' : pack ? ' (' + terms + ')' : '')
   return { qty, amount, reply: label + ' — Rs ' + amount.toLocaleString('en-GB') + '.' }
 }
+
+// Only used for a single, newly referred private enquiry. The reservation
+// rechecks the ad name, unit price AND every bundle price in the same write.
+// A discount for buying more is distinct from a set with no single price.
+export function openingAdQuote(item: LinkedItem, currentAd?: string | null) {
+  if (item.is_b1g1 || setSize(item)) return checkedPrice(item, currentAd)
+  const label = (name: string) => name.trim().toLowerCase().replace(/[\s–—-]+/g, ' ')
+  const matches = (name: string) => label(name.replace(/^(?:mbm|dbm)\s*[-–—]\s*/i, '')
+    .replace(/\s+[-–—]\s*\d+$/, '')) === label(item.name)
+  if (!item.ad_name || !matches(item.ad_name) || (currentAd && !matches(currentAd))) return null
+  const tiers = Object.keys(item.bundle_prices ?? {})
+  if (!tiers.length) return checkedPrice(item, currentAd)
+  if (tiers.length !== 1 || !/^[2-9]$/.test(tiers[0])) return null
+  const unit = checkedPrice({...item, bundle_prices:null}, currentAd)
+  const n = Number(tiers[0])
+  const total = priceFor(item, n)
+  if (!unit || !Number.isSafeInteger(total) || total <= unit.amount || total >= n * unit.amount ||
+      total !== Number(item.bundle_prices?.[tiers[0]]) || priceFor(item, 1) !== unit.amount) return null
+  return {...unit, reply:item.name + ' — Rs ' + unit.amount.toLocaleString('en-GB') +
+    ' for one or Rs ' + total.toLocaleString('en-GB') + ' for ' + n + '.'}
+}

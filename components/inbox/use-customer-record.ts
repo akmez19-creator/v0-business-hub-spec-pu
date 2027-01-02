@@ -14,6 +14,9 @@ export type OpenOrder = {
   qty: number | null
   amount: number
   deliveryDate: string | null
+  originalDeliveryDate?: string | null
+  requestedDeliveryDate?: string | null
+  awaitingDateValidation?: boolean
   createdAt: string
   status: string
   agent: string | null

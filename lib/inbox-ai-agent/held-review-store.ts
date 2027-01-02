@@ -10,6 +10,19 @@ export type HeldTurn = {
   assist: Record<string, unknown> | null
 }
 
+// Only the original three-field history/unsafe finding may be reconsidered.
+// A new finding carries its policy version, so it cannot rearm itself. Never
+// accept a reservation, a manual decision or an unknown review record.
+const oldFinding=`(
+  a.channel in ('messenger','whatsapp') and a.inbound_at>now()-interval '23 hours 50 minutes'
+  and a.reason in ('sales_offer_unverified','product_unmatched','reply_rejected','no_draft','attachment_unread','locality_unmatched')
+  and a.assist#>>'{heldReview,status}'='protected'
+  and a.assist#>>'{heldReview,reason}' in ('history','unsafe')
+  and a.assist#>>'{heldReview,at}' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+  and a.assist#>>'{heldReview,at}'<=to_char((now()-interval '2 minutes') at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  and (a.assist->'heldReview')-array['status','reason','at']='{}'::jsonb
+)`
+
 // A cursor on the action itself survives overlapping passes, cold starts and
 // changes to the paginated Lead Desk. A later staff answer must outrank an
 // older question, even when the staff response was outside the AI console.
@@ -19,7 +32,10 @@ export async function nextHolds(db:Client, businesses: BusinessCode[], current:{
       select distinct key, at from jsonb_to_recordset($3::jsonb) as w(key text,at timestamptz)
     ), due as (
       select a.id,w.key is not null as current_turn,
-        coalesce(a.assist#>>'{heldReview,next}',to_char(a.decided_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) as due_at
+        a.assist->'heldReview' is not null and
+          (a.assist#>>'{heldReview,reason}'<>'capacity' or a.assist#>'{heldReview,recheckOf}' is not null) as retry,
+        coalesce(a.assist#>>'{heldReview,priorityAt}',a.assist#>>'{heldReview,next}',
+          to_char(a.decided_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) as due_at
       from public.inbox_ai_agent_actions a
       left join waiting w on a.thread_key=w.key and a.channel in ('messenger','whatsapp')
         and date_trunc('milliseconds',a.inbound_at)=w.at
@@ -29,17 +45,21 @@ export async function nextHolds(db:Client, businesses: BusinessCode[], current:{
         and a.created_at>=now()-interval '24 hours' and a.decided_at<=now()-interval '2 minutes'
         and a.retry_requested_at is null and a.retry_requested_by is null
         and (a.assist is null or jsonb_typeof(a.assist)='object')
-        and (a.assist->'heldReview' is null or
+        and (a.assist->'heldReview' is null or ${oldFinding} or
           (a.assist#>>'{heldReview,status}'='waiting' and a.assist#>>'{heldReview,next}'<=$2))
+    ), lanes as (
+      -- A busy minute can run out of read or reply slots long before the
+      -- end of the metadata batch. Interleave first checks and due retries.
+      select *,row_number() over(partition by current_turn,retry order by due_at,id) as lane_position from due
     ), ranked as (
-      select *,row_number() over(partition by current_turn order by due_at,id) as position_in_group from due
+      select *,row_number() over(partition by current_turn order by lane_position,retry,id) as position_in_group from lanes
     ), batch as materialized (
       -- Prefer current Lead Desk turns, keep at least 16 places for older
       -- records when both groups are busy. A hint cannot grant permission.
-      select a.*,a.xmin::text as row_version,r.current_turn,r.due_at
+      select a.*,a.xmin::text as row_version,r.current_turn,r.position_in_group,
+        (r.position_in_group-1)/(case when r.current_turn then 3 else 1 end) as round_no
       from ranked r join public.inbox_ai_agent_actions a on a.id=r.id
-      order by case when r.current_turn and r.position_in_group<=48 then 0
-        when not r.current_turn and r.position_in_group<=16 then 1 else 2 end,r.due_at,r.id
+      order by round_no,r.current_turn desc,r.position_in_group
       limit 64
     )
     select a.id::text,a.business,a.channel,a.thread_key,a.inbound_message_id,a.inbound_at,a.customer_text,
@@ -59,7 +79,7 @@ export async function nextHolds(db:Client, businesses: BusinessCode[], current:{
         where a.channel='whatsapp' and phone_number_id=split_part(a.thread_key,':',2) and wa_id=split_part(a.thread_key,':',3)
         order by created_at desc,id desc limit 1)
     ) h on true
-    order by a.current_turn desc,a.due_at,a.id`,[businesses,new Date().toISOString(),JSON.stringify(current)])).rows
+    order by a.round_no,a.current_turn desc,a.position_in_group`,[businesses,new Date().toISOString(),JSON.stringify(current)])).rows
 }
 
 export type Finding = {
@@ -68,10 +88,16 @@ export type Finding = {
 
 export async function recordReviews(db:Client, checks:{turn:HeldTurn, finding:Finding}[]) {
   if (!checks.length) return
-  const changes = checks.map(({turn, finding})=>({
-    id:turn.id, version:turn.version, review:{...finding,at:new Date().toISOString(),
-      ...(finding.status==='waiting'?{next:new Date(Date.now()+(finding.reason==='verification'?600_000:120_000)).toISOString()}:{})},
-  }))
+  const changes = checks.map(({turn, finding})=>{
+    const old=turn.assist?.heldReview as {status?:string,reason?:string,priorityAt?:string,at?:string,next?:string,recheckOf?:unknown}|undefined
+    const recheckOf=old?.status==='protected'?{reason:old.reason,at:old.at}:old?.recheckOf
+    // A deferred read has not used its turn. Preserve its FIFO position
+    // even when a full batch gives many conversations the same next time.
+    const capacity=finding.reason==='capacity'
+    const priorityAt=capacity?(old?.priorityAt??old?.next??old?.at??turn.inbound_at?.toISOString()):undefined
+    return {id:turn.id,version:turn.version,review:{...finding,version:2,recheckOf,priorityAt,at:new Date().toISOString(),
+      ...(finding.status==='waiting'?{next:new Date(Date.now()+(finding.reason==='verification'?600_000:120_000)).toISOString()}:{})}}
+  })
   await db.query(`update public.inbox_ai_agent_actions a
     set assist=coalesce(a.assist,'{}'::jsonb)||jsonb_build_object('heldReview',r.review)
     from jsonb_to_recordset($1::jsonb) as r(id bigint,version text,review jsonb)
@@ -217,7 +243,7 @@ export async function reserveReview(db:Client,turn:HeldTurn,messages:LeadMessage
       and a.provider_message_id is null and a.audit_id is null and a."order" is null and a.delivery_id is null
       and a.retry_requested_at is null and a.retry_requested_by is null and a.flagged_at is null
       and a.flagged_by is null and a.flag_note is null and a.followup is null and a.assist is not null
-      and (a.assist#>>'{heldReview,status}' is null or a.assist#>>'{heldReview,status}'='waiting')
+      and (a.assist->'heldReview' is null or a.assist#>>'{heldReview,status}'='waiting' or ${oldFinding})
       and a.inbound_at>clock_timestamp()-interval '23 hours 50 minutes'
       and a.inbound_at<=a.created_at and a.decided_at between a.created_at and clock_timestamp()-interval '2 minutes'
       and exists(select from public.profiles where id=$6 and approved and role='marketing_agent' and email=$10)

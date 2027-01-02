@@ -675,3 +675,54 @@ it('releases a WhatsApp draft if an earlier message changed without a new latest
   expect(io.release).toHaveBeenCalledOnce()
   expect(io.send).not.toHaveBeenCalled()
 })
+
+it('checks held leads before a saturated cron batch and returns unused slots to drafts',async()=>{
+  vi.stubEnv('VERCEL_ENV','production')
+  turns=Array.from({length:45},(_,n)=>customer(n+1,15+n))
+  io.verifyFirst.mockResolvedValue({rows:[]})
+  const result=await runAiAgentPass('cron',{reviewHeld:true})
+  expect(io.verifyFirst).toHaveBeenCalledOnce()
+  expect(io.verifyFirst.mock.invocationCallOrder[0]).toBeLessThan(io.draft.mock.invocationCallOrder[0])
+  expect(result.businesses.MBM?.sent).toBe(40)
+  expect(io.send).toHaveBeenCalledTimes(40)
+})
+
+it('shares a busy pass with a verified held customer without exceeding its reply limit',async()=>{
+  vi.stubEnv('VERCEL_ENV','production')
+  const held=customer(50,20,false)
+  const text='How much?'
+  held.messages[0].text=held.row.snippet=text
+  turns=[held,...Array.from({length:45},(_,n)=>customer(n+1,15+n))]
+  io.verifyFirst.mockResolvedValueOnce({rows:[{
+    id:'50',business:'MBM',channel:'messenger',thread_key:held.hold.threadKey,
+    inbound_message_id:held.hold.inboundMessageId,customer_text:text,reason:'sales_offer_unverified',
+    inbound_at:new Date(held.hold.inboundAt),assist:{afterSales:false,readyToOrder:false},version:'1',guarded:false,newer:null,
+  }]}).mockResolvedValue({rows:[{id:'50'}]})
+  const result=await runAiAgentPass('cron',{reviewHeld:true})
+  expect(io.send.mock.calls[0][1].body).toMatchObject({recipientId:held.psid,text:'Which product are you asking about?'})
+  expect(result.businesses.MBM?.sent).toBe(40)
+  expect(io.draft).toHaveBeenCalledTimes(39)
+  expect(io.send).toHaveBeenCalledTimes(40)
+})
+
+it.each(['503', 'malformed', 'timeout', 'proposal', 'unstamped', 'undated'])('holds an amendment before sending when the open day cannot be verified (%s)', async problem => {
+  const draft = response('openai')
+  const order = {
+    customerName: 'Example', contact1: '57000000', contact2: '', productId: 'p1', productName: 'Camping Lamp',
+    amount: 875, qty: 1, deliveryDate: '2026-12-22', region: 'Phoenix', salesType: 'sale', notes: '',
+  }
+  io.draft.mockResolvedValueOnce({ ...draft, body: { ...draft.body, reply: 'We will deliver on Tuesday.', order } })
+  if (problem === '503') io.record.mockResolvedValueOnce({ ok: false, status: 503, body: { error: 'Dates unavailable' } })
+  else if (problem === 'malformed') io.record.mockResolvedValueOnce({ ok: true, body: {} })
+  else if (problem === 'timeout') io.record.mockRejectedValueOnce(new Error('timed out'))
+  else io.record.mockResolvedValueOnce({ ok: true, body: { openOrders: [{
+    id: 'lamp', products: order.productName, qty: 1, business: 'MBM', locality: order.region, notes: '',
+    deliveryDate: problem === 'undated' ? null : '2026-11-02', createdAt: ago(120), parentDeliveryId: null,
+    requestedDeliveryDate: problem === 'proposal' ? order.deliveryDate : null, awaitingDateValidation: problem === 'unstamped',
+  }] } })
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ decision: 'held', reason: 'open_order_change', replyText: null }))
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
+})

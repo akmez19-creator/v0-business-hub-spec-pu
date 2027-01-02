@@ -1,3 +1,4 @@
+import { openOrderDays, type OrderDates } from '@/lib/inbox/open-order-day'
 import { quantityDispatch } from '@/lib/inbox/quantity-dispatch'
 import { customerReplyUrl } from '@/lib/customer-brand'
 import { mayReuseLastAddress } from '@/lib/inbox/address-history'
@@ -97,11 +98,15 @@ export async function GET(request: NextRequest) {
   // Goes through the RPC, not a .eq() on contact_1: 127 open deliveries store
   // the number with spaces ('5820 7097'), and a literal match would report
   // "no open orders" for precisely the clients most at risk of a duplicate.
-  const [{ data: openRows }, { data: lastRows }] = await Promise.all([
+  const [{ data: openRows, error: openError }, { data: lastRows }] = await Promise.all([
     adminDb.rpc('get_client_open_orders', { p_phone: phone }),
     // Preserve the actual last drop for history. Reuse is checked separately.
     adminDb.rpc('get_client_last_delivery', { p_phone: phone }),
   ])
+
+  const unavailable = () => NextResponse.json({ error: 'Could not verify current delivery dates. Refresh before changing an order.' },
+    { status: 503, headers: corsHeaders })
+  if (openError || !Array.isArray(openRows)) return unavailable()
 
   const last = (lastRows as {
     id: string; customer_name: string | null; contact_2: string | null; locality: string | null
@@ -140,7 +145,6 @@ export async function GET(request: NextRequest) {
     products: o.products,
     qty: o.qty,
     amount: Number(o.amount || 0),
-    deliveryDate: o.delivery_date,
     createdAt: o.created_at,
     status: o.status,
     agent: o.agent,
@@ -159,16 +163,21 @@ export async function GET(request: NextRequest) {
   const openOrderIds = (openOrders as { id: string }[]).map((o) => o.id)
   const receiptIds = [...new Set([...openOrderIds, ...(last ? [last.id as string] : [])])]
   const receipts = new Map<string, string>()
+  let dates: OrderDates[] = []
   if (receiptIds.length) {
-    const { data: tokenRows } = await adminDb
+    const { data: tokenRows, error: readError } = await adminDb
       .from('deliveries')
-      .select('id, reply_token')
+      .select('id, reply_token, status, delivery_date, active_date, rescheduled_to, reschedule_requested_to, reschedule_validated_at')
       .in('id', receiptIds)
+    if (readError && openOrderIds.length) return unavailable()
+    dates = tokenRows ?? []
     for (const row of (tokenRows || []) as { id: string; reply_token: string | null }[]) {
       if (row.reply_token) receipts.set(row.id, customerReplyUrl(row.reply_token))
     }
   }
-  const withReceipts = (openOrders as { id: string }[]).map((o) => ({ ...o, receiptUrl: receipts.get(o.id) ?? null }))
+  const days = openOrderDays(openOrderIds, dates)
+  if (!days) return unavailable()
+  const withReceipts = openOrders.map(o => ({ ...o, ...days.get(o.id), receiptUrl: receipts.get(o.id) ?? null }))
   const lastWithReceipt = lastDelivery ? { ...lastDelivery, receiptUrl: receipts.get(lastDelivery.id) ?? null } : null
 
   const { data: client } = await adminDb

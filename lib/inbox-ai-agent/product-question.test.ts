@@ -345,6 +345,92 @@ describe('one-off held product question with a real conditional SQL reservation'
         assist#>>'{heldReview,reason}' as why,reply_text from inbox_ai_agent_actions where id=1`)).rows[0]
       return {run,mark,read,state,args,recover}
     }
+    async function previousCheck(reason:string,extra:Record<string,unknown>={}) {
+      const finding={status:'protected',reason,at:when,...extra}
+      await pg.query("update inbox_ai_agent_actions set assist=jsonb_set(assist,'{heldReview}',$1::jsonb) where id=1",[finding])
+    }
+    it.each(['history','unsafe'])('allows precisely one newly verified answer after an older %s check',async reason=>{
+      const {run,state,mark}=await review()
+      await previousCheck(reason)
+      await Promise.all([run(),run()])
+      expect((await run()).checked).toBe(0)
+      expect(await state()).toMatchObject({decision:'sent',status:'sent',why:'product'})
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(mark).toHaveBeenCalledTimes(1)
+    })
+    it('ends a fresh check after one unresolved decision, preserving the original hold',async()=>{
+      const {run,state,read}=await review(false,'What colour is this?')
+      await previousCheck('history')
+      expect((await run()).checked).toBe(1)
+      await pg.exec(`update inbox_ai_agent_actions set assist=jsonb_set(assist,'{heldReview,at}','"2000-01-01T00:00:00.000Z"')`)
+      expect((await run()).checked).toBe(0)
+      expect(await state()).toMatchObject({reason:'sales_offer_unverified',status:'protected',why:'unsafe'})
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(send).not.toHaveBeenCalled()
+    })
+    it('retains the old finding across capacity deferral and stops after a failed native check',async()=>{
+      const {run,read,state}=await review()
+      await previousCheck('unsafe')
+      await run(0)
+      expect(read).not.toHaveBeenCalled()
+      await pg.exec(`update inbox_ai_agent_actions set assist=jsonb_set(assist,'{heldReview,next}','"2000-01-01T00:00:00.000Z"');
+        insert into inbox_thread_marks select thread_key from inbox_ai_agent_actions`)
+      await run()
+      expect(await state()).toMatchObject({status:'protected',why:'history'})
+      await pg.exec('truncate inbox_thread_marks')
+      expect((await run()).checked).toBe(0)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(send).not.toHaveBeenCalled()
+    })
+    it.each(['manual','other_turn','prior_reply','recruitment','public','order','closed','uncertain'])(
+      'never reopens an old %s finding',async reason=>{
+        const {run,read}=await review()
+        await previousCheck(reason)
+        expect((await run()).checked).toBe(0)
+        expect(read).not.toHaveBeenCalled()
+        expect(send).not.toHaveBeenCalled()
+      })
+    it.each([
+      {claimId:'reserved'},{status:'reserved'},{version:2},{status:'sent'},{at:'unknown'},
+      {at:new Date().toISOString()},
+    ])('rejects a recent or nonstandard previous decision %#',async extra=>{
+      const {run}=await review()
+      await previousCheck('history',extra)
+      expect((await run()).checked).toBe(0)
+      expect(send).not.toHaveBeenCalled()
+    })
+    it.each([
+      "update inbox_ai_agent_actions set reason='complaint_or_after_sales'",
+      "update inbox_ai_agent_actions set reason='send_unavailable'",
+      "update inbox_ai_agent_actions set reason='agent_has_it'",
+      "update inbox_ai_agent_actions set reason='open_order_change'",
+      "update inbox_ai_agent_actions set retry_requested_at=now()",
+      "update inbox_ai_agent_actions set provider_message_id='unknown'",
+      "update inbox_ai_agent_actions set flagged_by='owner'",
+      "insert into inbox_ai_agent_thread_controls select thread_key,true from inbox_ai_agent_actions",
+      "insert into messenger_messages select page_id,psid,'reply','out','Answered' from messenger_messages",
+      "insert into inbox_reply_audits(thread_key) select thread_key from inbox_ai_agent_actions",
+      "insert into inbox_thread_marks select thread_key from inbox_ai_agent_actions",
+    ])('reapplies all stops to a stale finding · %s',async sql=>{
+      const {run}=await review()
+      await previousCheck('unsafe')
+      await pg.exec(sql)
+      await run()
+      expect(send).not.toHaveBeenCalled()
+    })
+    it('interleaves active leads and older retries in the read budget, even on a full pass',async()=>{
+      const {args}=await held()
+      await pg.exec(`insert into inbox_ai_agent_actions(id,thread_key,inbound_message_id,channel,decision,business,created_at,decided_at,inbound_at,reason,assist)
+        select i,thread_key||i::text,'msg'||i,channel,decision,business,created_at,decided_at,inbound_at,reason,
+          case when i%2=0 then jsonb_set(assist,'{heldReview}','{"status":"protected","reason":"history","at":"2000-01-01T00:00:00.000Z"}') else assist end
+        from inbox_ai_agent_actions cross join generate_series(2,125) i where id=1`)
+      const queued=[{key:args.c.key,at:when},...Array.from({length:99},(_,i)=>({key:args.c.key+(i+2),at:when}))]
+      const db=pg as unknown as Parameters<typeof nextHolds>[0]
+      const batch=await nextHolds(db,[business.code],queued)
+      expect(batch).toHaveLength(64)
+      expect(batch.filter(x=>Number(x.id)>100)).toHaveLength(16)
+      expect(batch.slice(0,8).map(x=>x.id)).toEqual(['1','2','3','101','4','5','6','102'])
+    })
     it.each([true,false])('reviews outside list pagination and sends exactly once with an audit WA %s',async wa=>{
       const {run,state,mark}=await review(wa)
       await Promise.all([run(),run()])
@@ -429,8 +515,7 @@ describe('one-off held product question with a real conditional SQL reservation'
       await run()
       expect(send).not.toHaveBeenCalled()
     })
-    async function priceAfterGap(wa:boolean,history=true,oldQuote='Blue lamp is Rs 475. Free delivery.') {
-      const text='Can you check the price of a product?'
+    async function priceAfterGap(wa:boolean,history=true,oldQuote='Blue lamp is Rs 475. Free delivery.',text='Can you check the price of a product?') {
       const ctx=await review(wa,text)
       Object.assign(ctx.args.c.thread,{adId:'999',product:'Blue lamp',productId:'111',adClickedAt:when,
         snippet:text,messageCount:history?3:1})
@@ -471,6 +556,29 @@ describe('one-off held product question with a real conditional SQL reservation'
         [identity,previous[1].createdAt,oldQuote])
       return ctx
     }
+    it.each([true,false])('quotes the verified ad and discount once on a first info request · WA %s',async wa=>{
+      const {run,state}=await priceAfterGap(wa,false,undefined,wa?'Hello! Can I get more info on this?':'Hello! Can I get more info on this and price')
+      await previousCheck('unsafe')
+      await pg.exec("update page_post_ads set ad_name='MBM - Blue lamp - 2'; update products set bundle_prices='{\"3\":999}'")
+      await Promise.all([run(),run()])
+      await run()
+      expect(await state()).toMatchObject({decision:'sent',why:'price',reply_text:'Blue lamp — Rs 485 for one or Rs 999 for 3.'})
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0][1].body.audit).toMatchObject({orderAction:'none',sentOrder:null})
+    })
+    it.each(['edit','missing referral','changed discount','new staff reply','job ad','opt out','mixed enquiry'])(
+      'protects an ad greeting from an invalid quote · %s',async mode=>{
+        const text='Hello! Can I get more info on this and price'+(mode==='opt out'?' STOP':mode==='mixed enquiry'?' and change my order':'')
+        const {run}=await priceAfterGap(true,false,undefined,text)
+        await pg.exec("update page_post_ads set ad_name='Blue lamp'; update products set bundle_prices='{\"2\":850}'")
+        if(mode==='edit') await pg.exec("update whatsapp_messages set raw=raw||'{\"edit\":true}'")
+        if(mode==='missing referral') await pg.exec("update whatsapp_messages set raw=raw-'referral'")
+        if(mode==='job ad') await pg.exec("insert into recruitment.control values('{\"adIds\":[\"999\"]}')")
+        if(mode==='changed discount') verify.mockImplementationOnce(async()=>{await pg.exec("update products set bundle_prices='{\"2\":950}'");return null})
+        if(mode==='new staff reply') verify.mockImplementationOnce(async()=>{await pg.exec("insert into inbox_reply_audits(thread_key) select thread_key from inbox_ai_agent_actions");return null})
+        await run()
+        expect(send).not.toHaveBeenCalled()
+      })
     it.each(['bundle','bonus','no referral','new colour','changed offer','changed price','changed tier'])(
       'rechecks the linked deal immediately before a held reply · %s',async mode=>{
         const {run,state}=await priceAfterGap(true,false)

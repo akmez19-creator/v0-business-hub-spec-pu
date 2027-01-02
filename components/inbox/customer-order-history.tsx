@@ -59,7 +59,7 @@ function formatDate(value: string | null) {
   if (!value) return ''
   const t = Date.parse(value)
   return Number.isFinite(t)
-    ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }).format(t)
+    ? new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Indian/Mauritius' }).format(t)
     : ''
 }
 
@@ -161,10 +161,18 @@ export function CustomerOrderHistory({ phone, waId, draft, localityNotInList, ad
                   {order.parentDeliveryId ? <span className="text-muted-foreground"> · add-on</span> : null}
                   <span className="block text-muted-foreground">
                     {order.status}
-                    {order.deliveryDate ? ` · ${formatDate(order.deliveryDate)}` : ''}
+                    {order.deliveryDate ? ` · ${order.awaitingDateValidation ? 'Planned for ' : order.originalDeliveryDate && order.originalDeliveryDate !== order.deliveryDate ? 'Rescheduled to ' : ''}${formatDate(order.deliveryDate)}` : ''}
                     {order.agent ? ` · ${order.agent}` : ''}
                     {replaced ? <span className="text-primary"> · being replaced by this exchange</span> : target ? <span className="text-primary"> · new item rides with this</span> : null}
                   </span>
+                  {order.originalDeliveryDate && order.originalDeliveryDate !== order.deliveryDate ? (
+                    <span className="block text-muted-foreground">Original date · {formatDate(order.originalDeliveryDate)}</span>
+                  ) : null}
+                  {order.awaitingDateValidation && <span className="block text-amber-600">Awaiting CMS validation</span>}
+                  {!order.deliveryDate && <span className="block text-amber-600">Delivery date missing</span>}
+                  {order.requestedDeliveryDate ? (
+                    <span className="block text-amber-600">Requested {formatDate(order.requestedDeliveryDate)} · awaiting approval</span>
+                  ) : null}
                   {order.receiptUrl ? <ReceiptLink url={order.receiptUrl} delivered={false} onInsert={onInsertReceipt} /> : null}
                 </li>
               )
