@@ -12,6 +12,7 @@ export type AssistResult = {
   code?: string
   reply?: string
   replyOnly?: boolean
+  quantityCorrection?: boolean
   /** Set when a standby model produced the draft; shown beside the AI label. */
   notice?: string | null
   /** The customer asked for a specification nothing on file answers; the composer offers to put it on file. */
@@ -228,6 +229,13 @@ export function applyAssistResult(state: LeadSession, request: number, draftVers
   // A plain follow-up without new address evidence cannot release an earlier review.
   if (result.addressReview) next.addressReview = result.addressReview
   else if (result.order?.region && state.addressReview?.status !== 'unresolved') next.addressReview = null
+  // A count correction must retire an earlier AI exchange, including the
+  // automatically linked source. Never change a staff-selected order type.
+  if (result.quantityCorrection && !state.orderTouched.salesType && !state.orderOperation.created && !state.orderOperation.saving) {
+    next.aiOrder = null
+    next.order = { ...state.order, salesType: 'sale', sourceDeliveryId: null }
+    next.orderTouched = { ...state.orderTouched, sourceDeliveryId: false }
+  }
   if (result.order && !result.replyOnly) {
     next.aiOrder = { ...result.order }
     next.order = { ...state.order }
@@ -238,6 +246,10 @@ export function applyAssistResult(state: LeadSession, request: number, draftVers
       const blank = value === '' || value === null || value === undefined
       if (!state.orderTouched[key] && !(blank && state.order[key])) Object.assign(next.order, { [key]: value })
     }
+  }
+  if (!result.replyOnly && result.order?.salesType === 'sale' && !state.orderTouched.salesType && state.order.sourceDeliveryId) {
+    next.order.sourceDeliveryId = null
+    next.orderTouched = { ...state.orderTouched, sourceDeliveryId: false }
   }
   if (next.addressReview?.status === 'unresolved' && !state.orderTouched.region) {
     next.order = { ...next.order, region: '' }

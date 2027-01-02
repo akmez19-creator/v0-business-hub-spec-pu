@@ -37,7 +37,7 @@ import { dateStatedIn, regionStatedIn } from '@/lib/inbox/order-amendment'
 import { confirmedOnThread, currentEnquiry, decideProduct, enquiryOpenedByAdClick, enquiryTranscript, isAdClickGreeting, pitchedProducts, restateSetCount, setUnits, type DatedTurn } from '@/lib/inbox/thread-subject'
 import { matchName, matchProductName, normalise } from '@/lib/inbox/name-match'
 import { settle } from '@/lib/orders/follow-up'
-import { asksDeliveryAt, latestCustomerRun, reportsFault, wantsAnotherItem, wantsDifferentItem } from '@/lib/inbox/after-sales'
+import { asksDeliveryAt, latestCustomerRun, reportsFault, twoInsteadOfOne, wantsAnotherItem, wantsDifferentItem } from '@/lib/inbox/after-sales'
 import { getAdPostLink } from '@/lib/inbox/ad-post-link'
 import { getAdClickHistory } from '@/lib/messenger/ad-refs'
 import { clip, wellFormed } from '@/lib/text/well-formed'
@@ -924,6 +924,29 @@ export async function POST(request: Request) {
     }
     // Include the independent read in the stale-message guard.
     if (whatsappContext) await assertWhatsAppDraftContextCurrent(whatsappContext)
+    // A change to a count is neither an exchange nor a new sale. A single
+    // matching line allows a question about the total, never a write or
+    // assurance that the quantity, price or van load has already changed.
+    if (!afterSales && (twoInsteadOfOne(customerNow) || twoInsteadOfOne(lastCustomerText)) &&
+        (body.channel === 'messenger' || body.channel === 'whatsapp')) {
+      const row = liveOrders.length === 1 ? liveOrders[0] : null
+      const clear = row?.qty === 1 && orderPhones.length === 1 && twoInsteadOfOne(customerNow) &&
+        !sharedProductName && !deliveryPin && !messageHold && !isAddition && !specAsk &&
+        Array.isArray(variantRows) && product && row.products?.trim().toLowerCase() === product.name.trim().toLowerCase() &&
+        !product.is_b1g1 && !setSize(product) && !product.has_variants && !product.variants.length &&
+        !/\b(?:b1g1|pack|set|pair|free)\b/i.test(product.name) &&
+        !wrongPitch.length && !salesRequest?.detail && out.intent !== 'complaint'
+      const detail = 'Check the existing order and the requested total before changing the quantity.'
+      return NextResponse.json({
+        success: true, servedBy, readyToOrder: false, addition: false, intent: 'other', afterSales: false,
+        quantityCorrection: true, order: null, replyOnly: Boolean(clear), missing: [], deliveryOptions,
+        salesScope: clear ? { kind: 'support' } : { kind: 'review', detail },
+        notice: clear ? standbyNotice(servedBy) : detail,
+        reply: !clear ? '' : prefersFrench(customerNow, threadLanguage)
+          ? 'Vous souhaitez deux articles en tout au lieu d’un sur votre commande en cours, c’est bien ça ?'
+          : 'Just to check, you’d like two in total instead of one on your existing order, correct?',
+      })
+    }
     const locality = afterSales
       ? (holdLocality ? localityRows.find(l => l.name === addressReview?.locality) : null) ?? modelLocality ?? namedLocality ?? resolvedLocality ?? recordLocality
       : localityRows.find(l => l.name === addressReview?.locality) ?? null
@@ -1201,7 +1224,7 @@ export async function POST(request: Request) {
     // Do not overwrite that count with a one-item pitch or a booking.
     const followUp = !afterSales && !existingChange && !isAddition && !openOrders.length && !supportOnly &&
       !afterBookingSupport && !colourHold && !askingArea && !pinCheck && !specGap && out.intent !== 'complaint' &&
-      (!turnHold || turnHold === 'no_intent') && (body.channel === 'messenger' || body.channel === 'whatsapp')
+      (!turnHold || turnHold === 'no_intent' || (turnHold === 'question' && consent.priceQuestion)) && (body.channel === 'messenger' || body.channel === 'whatsapp')
       ? setFollowUp({
           turns: enquiry.turns, product, needsInvitation: waitingForConsent || !allKnown, orderQty: allKnown ? qty : undefined, french,
           verified: Boolean(orders.complete && Array.isArray(variantRows) && product && !salesRequest?.detail && !wrongPitch.length &&

@@ -36,6 +36,15 @@ const PLACE_NAMES = /\b(batterie\s+cass[eé]e?|rivi[eè]re\s+(?:du\s+)?cass[eé]
 const scrub = (text: string) =>
   text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').replace(PLACE_NAMES, ' ').trim()
 
+// A count correction alone is not a report of a wrong delivery. Keep
+// product names, receipts, faults and mixed requests outside this exception.
+// Accept the typo "ine" only when the customer also supplied the old count.
+export function twoInsteadOfOne(text: string | null | undefined): boolean {
+  const match = /^(?:(existing(?: order| quantity)? is (?:one|1))[.,! ]+)?(?:(?:i will take|i'll take|i want|i need|make it) )?(?:two|2) instead of (one|1|ine)(?: please| pls)?[.!]*$/i
+    .exec((text ?? '').replace(/[’]/g, "'").replace(/\s+/g, ' ').trim())
+  return Boolean(match && (match[1] || match[2].toLowerCase() !== 'ine'))
+}
+
 /**
  * True when the customer's latest words are about a product they already have
  * (fault, wrong item, exchange/return/refund), rather than a new purchase.
@@ -45,7 +54,7 @@ export function isAfterSalesMessage(text: string | null | undefined): boolean {
   if (!text) return false
   const t = scrub(text)
   if (!t) return false
-  return REMEDY.test(t) || FAULT.test(t) || DIFFERENT_ITEM.test(t)
+  return REMEDY.test(t) || FAULT.test(t) || (DIFFERENT_ITEM.test(t) && !twoInsteadOfOne(text))
 }
 
 /** True when the message mentions having received / been delivered the product. */
@@ -67,7 +76,7 @@ export function reportsFault(text: string | null | undefined): boolean {
  */
 const DIFFERENT_ITEM = /\b(instead of|in place of|rather than|not what i ordered|not the (one|item|product) i ordered|wrong (item|product|article|model|colou?r|size)|sent me (the|a) (wrong|different)|(swap|change|exchange|replace) (it |this |them )?(for|with) (a |the |another |an )?(different|other|another|new model|bigger|smaller|larger)|swap (it )?for|(swap|change|exchange) (it |this )?(for|with) (a|an|the) |au lieu d|[aà] la place d|pas ce que j'?ai command|mauvais (produit|article|mod[eè]le)|autre (mod[eè]le|produit|article)|[eé]changer contre|pa sa mo ti komande|pa sa ki mo ti komande|dan plas|olie|sanz(e|é)? (li )?pou (enn )?lot)\b/i
 export function wantsDifferentItem(text: string | null | undefined): boolean {
-  return Boolean(text && DIFFERENT_ITEM.test(scrub(text)))
+  return Boolean(text && DIFFERENT_ITEM.test(scrub(text)) && !twoInsteadOfOne(text))
 }
 
 /**

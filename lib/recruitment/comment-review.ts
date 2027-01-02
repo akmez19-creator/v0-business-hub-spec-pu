@@ -70,7 +70,8 @@ const untouchedHold = `
   and to_jsonb(h) @> '{"retry_requested_at":null,"retry_requested_by":null}'::jsonb
   and (h.assist->'heldReview' is null or (
     h.assist->'heldReview' @> '{"status":"protected","reason":"public"}'::jsonb
-    and (h.assist->'heldReview')-array['at','status','reason']='{}'::jsonb))
+    and (h.assist#>'{heldReview,version}' is null or h.assist#>'{heldReview,version}'='2'::jsonb)
+    and (h.assist->'heldReview')-array['at','status','reason','version']='{}'::jsonb))
   and (
     (h.reason='agent_has_it' and h.reply_text is null
       and h.reason_detail='Recruitment enquiry. Review it separately from sales and check any customer request with Lead Desk.'

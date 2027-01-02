@@ -230,6 +230,8 @@ export type ActionRow = {
 
 /** The part of the ai-assist answer worth keeping on the row (never the transcript). */
 export type AssistSnapshot = {
+  addition?: boolean
+  deliveryPinCheck?: { state: 'needs_locality' | 'ready' | 'review' }
   /** The Sales wording approval used to reserve this one clarification. */
   liveWordingId?: string
   addressReview?: import('@/lib/inbox/address-review').AddressReview
