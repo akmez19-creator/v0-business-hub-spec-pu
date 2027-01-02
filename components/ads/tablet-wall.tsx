@@ -78,6 +78,7 @@ const budgetOptions: [BudgetChange,string,string][] = [
   ['optimum2','OPT2 · $2/day','Reduce to $2 per remaining day'],
 ]
 const readableAction = (p:Item) => {
+  if (p.campaigns.every(c=>c.controlsUnavailable)) return 'View only'
   if (p.off) return 'Off'
   if (p.isUnlinked) return 'Check link'
   if (p.stalled) return p.stalled.turnOff ? 'Review pause' : 'Review cut'
@@ -85,7 +86,7 @@ const readableAction = (p:Item) => {
   return p.recommendation ? RECOMMENDATION_STYLES[p.recommendation.action].label : '—'
 }
 
-function CampaignCard({ c, actions, live, add }: { c:Campaign; actions:WallActions; live:boolean; add:(c:Campaign)=>void }) {
+function CampaignCard({ c, actions, editable, add }: { c:Campaign; actions:WallActions; editable:boolean; add:(c:Campaign)=>void }) {
   const active = c.status === 'ACTIVE'
   const spend = Number(c.spend || 0)*USD_TO_RS
   const results = c.results ?? 0
@@ -99,7 +100,7 @@ function CampaignCard({ c, actions, live, add }: { c:Campaign; actions:WallActio
     ? budgetOptions.find(([v])=>v===change)?.[2] + ' until the end date?'
     : (change === -10 ? 'Reduce' : 'Increase') + (lifetime ? ' the remaining budget' : ' the daily budget') + ' by ' + Math.abs(Number(change)) + '%?'
   function apply() {
-    if (!live || actions.busy || change===null) return
+    if (!editable || actions.busy || change===null) return
     setChange(null)
     if (change==='status') { if (!c.locked) actions.toggle(c.id,c.status) }
     else if (!c.budgetNote && budget) actions.boost(c.id,change)
@@ -108,7 +109,7 @@ function CampaignCard({ c, actions, live, add }: { c:Campaign; actions:WallActio
     <div className={s.line}>
       <div><h3>{c.name}</h3><small>{c.accountName} · <b data-tone={active?'green':'muted'}>{active?'Active':c.status}</b>
         {c.stop_time && ' · Ends '+when(c.stop_time)} {c.learning && <span data-tone={c.learning.settled?'green':'yellow'}> · {c.learning.label}</span>}</small></div>
-      {live && budget && <div className={s.primaryActions}>
+      {editable && budget && <div className={s.primaryActions}>
         <button className={s.extend} disabled={actions.busy || !!c.budgetNote} onClick={()=>add(c)}><Wallet/>Add budget</button>
         {lifetime && c.daysLeft !== null && <button disabled={actions.busy || !!c.budgetNote} onClick={()=>actions.extend(c)}>
           <CalendarPlus/> Extend · +{MIN_EXTEND_DAYS} days</button>}
@@ -129,7 +130,8 @@ function CampaignCard({ c, actions, live, add }: { c:Campaign; actions:WallActio
           {a.postId && <a href={'https://www.facebook.com/'+a.postId} target="_blank" rel="noopener noreferrer">View post</a>}</div>
       })}
     </details>
-    {live && <>
+    {c.controlsUnavailable && <small>View only · This campaign could not be matched to an active or paused campaign in this account.</small>}
+    {editable && <>
       {c.budgetNote ? <div className={s.confirm} role="status">
         <span>{c.budgetNote}</span><button onClick={actions.refresh} disabled={actions.busy}><RefreshCw/>Refresh budget</button>
       </div> : <div className={s.budgetBar}>
@@ -152,26 +154,27 @@ function CampaignCard({ c, actions, live, add }: { c:Campaign; actions:WallActio
   </article>
 }
 
-function ProductDetail({ item:p, actions, live, close, today, blocked, add }: {
+function ProductDetail({ item:p, actions, reportPeriod, close, blocked, add }: {
   blocked:boolean; add:(c:Campaign)=>void
-  item:Item; actions:WallActions; live:boolean; close:()=>void; today:()=>void
+  item:Item; actions:WallActions; reportPeriod?:string; close:()=>void
 }) {
   const rec = p.recommendation
   return <Dialog open onOpenChange={open=>{if (!open && !actions.busy) close()}}>
     <DialogContent className={s.sheet} showCloseButton={false}>
       <header className={s.line}>
         <div><DialogTitle>{p.productName}</DialogTitle>
-          <DialogDescription className={s.description}>{p.campaigns.length} campaigns · {n(p.clients)} clients · {rs(p.cac)} per client · {rs(p.totalSpend*USD_TO_RS)} spent</DialogDescription></div>
+          <DialogDescription className={s.description}>{reportPeriod && reportPeriod+' · '}{p.campaigns.length} {p.campaigns.length===1?'campaign':'campaigns'} · {n(p.clients)} clients · {rs(p.cac)} per client · {rs(p.totalSpend*USD_TO_RS)} spent</DialogDescription></div>
         <button aria-label="Close product" onClick={close} disabled={actions.busy}><X/></button>
       </header>
       <div className={s.sheetBody}>
-        {live && blocked && <div className={s.confirm}>Current campaign data is required to make changes.<button onClick={actions.refresh}>Refresh</button></div>}
-        {!live && <div className={s.confirm}>These figures are historical. Manage campaigns from Today.<button onClick={today}>Open Today</button></div>}
+        {blocked ? <div className={s.confirm} role="status">Current campaign data is required to make changes.<button disabled={actions.busy} onClick={actions.refresh}>Refresh</button></div>
+          : reportPeriod && <div className={s.periodNotice}><b>Live controls</b> Changes apply now. The figures below cover the selected dates.</div>}
         {rec && <p><b data-tone={p.zone}>{readableAction(p)} · </b>{rec.reason} {rec.verdict && VERDICT_STYLES[rec.verdict].label}</p>}
         {p.todayEdit && <p>Budget {p.todayEdit.direction} · {p.todayEdit.summary} {p.baseline!=null && ' · First observed '+rs(p.baseline)+' per client'}</p>}
         {p.crossSell && p.crossSell.clientCount>0 && <p>Other products bought by these clients · {p.crossSell.clientCount} clients · {p.crossSell.orderCount} orders · {rs(p.crossSell.amountRs)}</p>}
         <small>Lowest cost per result first · {n(p.totalResults ?? 0)} results · {rs(p.costPerResult)} per result</small>
-        {p.campaigns.map(c=><CampaignCard key={c.id+':'+c.status+':'+(c.stop_time||'')} c={c} actions={actions} live={live && !blocked} add={add}/>)}
+        {p.campaigns.map(c=><CampaignCard key={[c.id,c.status,c.stop_time,c.lifetime_budget,c.daily_budget,blocked,c.controlsUnavailable].join(':')}
+          c={c} actions={actions} editable={!blocked && !c.controlsUnavailable} add={add}/>)}
         <h3>Today’s edits</h3>
         {!p.edits.length && <small>No edits recorded today.</small>}
         {p.edits.map((e,i)=><p key={i}>{new Date(e.eventTime).toLocaleTimeString('en-GB',{timeZone:'Indian/Mauritius',hour:'2-digit',minute:'2-digit'})} · {e.actorName} · {e.changeSummary}</p>)}
@@ -320,8 +323,8 @@ export function TabletWall({ board:b, items, totalClients, average, up, down, zo
         <button onClick={()=>setRail('Ad clients')}>Booked by ad <b data-tone="green">{rs(booked)}</b></button>
         <button onClick={()=>setRail('Ad clients')}>No ad ID <b data-tone="yellow">{rs(other)}</b></button>
       </div>
-      <TvPurchaseTests tablet period={b.period} onChanged={b.onRefresh} readOnly={!live || !ready || !!b.blockEdits}/>
-      {live && <button className={s.extend} onClick={actions.extendEnding} disabled={!ready || actions.busy || !ending || !!b.blockEdits}><CalendarPlus/>Extend ending · {ending}</button>}
+      <TvPurchaseTests tablet period={b.period} onChanged={b.onRefresh} readOnly={!ready || !!b.blockEdits}/>
+      <button className={s.extend} onClick={actions.extendEnding} disabled={!ready || actions.busy || !ending || !!b.blockEdits}><CalendarPlus/>Extend ending · {ending}</button>
     </div>
     <main className={s.main}>
       <div className={s.league}>
@@ -369,10 +372,10 @@ export function TabletWall({ board:b, items, totalClients, average, up, down, zo
     </div>}
     {vision && <div className={s.dock}><TvRulesCat docked getSnapshot={ready?snapshot:undefined}
       onGuideOpenChange={setGuide} alertCount={ready && live ? alerts.length : 0} clientsToday={live && ready?totalClients:null}/></div>}
-    {budget && <TabletBudget campaign={budget} current={chosen?.campaigns.find(c=>c.id===budget.id)}
-      blocked={!live || !!b.blockEdits || !ready || actions.busy} close={()=>setBudget(null)} record={actions.recordBudget}/>}
-    {chosen && ready && !actions.dialog && !budget && <ProductDetail item={chosen} actions={actions} live={live} blocked={!!b.blockEdits} add={setBudget}
-      close={()=>setExpanded('')} today={()=>newPeriod({kind:'today'})}/>}
+    {budget && <TabletBudget campaign={budget} current={chosen?.campaigns.find(c=>c.id===budget.id && c.accountId===budget.accountId && !c.controlsUnavailable && !c.budgetNote)}
+      blocked={!!b.blockEdits || !ready || actions.busy} close={()=>setBudget(null)} record={actions.recordBudget}/>}
+    {chosen && ready && !actions.dialog && !budget && <ProductDetail item={chosen} actions={actions} reportPeriod={live?undefined:period}
+      blocked={!!b.blockEdits} add={setBudget} close={()=>setExpanded('')}/>}
     {actions.dialog}
     {about && <Dialog open onOpenChange={setAbout}><DialogContent className={s.sheet}>
       <DialogTitle>Sales TV 2.0 · {period}</DialogTitle>
@@ -381,7 +384,7 @@ export function TabletWall({ board:b, items, totalClients, average, up, down, zo
         <h3>Reading the wall</h3>
         <p>Product clients follow the original Sales TV rules. Someone who buys two different products can count once on each. Reports counts distinct phone numbers across non-cancelled sales.</p>
         <p>Spend includes paused campaigns. The live column counts active campaigns with spend and shows their share in rupees. The product cost divides spend by product clients. Page costs are estimates.</p>
-        <p>Riders follow the delivery batch. Ads and product clients follow the selected sales period. Edit history and active status are current. Use Today to change a campaign.</p>
+        <p>Riders follow the delivery batch. Spend and product clients follow the selected sales period. Campaign controls always change current settings. You can edit from any date view.</p>
         <h3>Changing a budget</h3>
         <p>Tap a product and choose Add budget to increase one campaign by a fixed amount. Extend moves the end date and shows any extra funding needed. The percentage buttons use remaining funds for lifetime campaigns and the daily amount for daily campaigns.</p>
         <h3>Cost per client</h3>

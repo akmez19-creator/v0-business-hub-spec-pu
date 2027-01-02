@@ -21,6 +21,8 @@ import { type TvPeriod, periodLabel, periodPhrase } from '@/lib/ads/tv-period'
 // Minimal structural shape of a campaign needed for the TV view.
 export interface TvCampaign {
   id: string
+  accountId?: string
+  controlsUnavailable?: boolean
   name: string
   status: string
   spend: string
@@ -143,6 +145,7 @@ export interface TvDashboardProps {
   warning?: string | null
   blockEdits?: boolean
   adsRequestedAt?: number
+  adsSnapshotAt?: number
   accountNames?: string[]
   groups: TvGroup[]
   campaignCount: number
@@ -413,7 +416,7 @@ export function TvDashboard(props: TvDashboardProps) {
   const [toggleLockedUntil, setToggleLockedUntil] = useState<Record<string, number>>({})
 
   const lastEdit = useRef({ at:0, snapshot:0 })
-  const touched = () => { if (tablet) lastEdit.current = { at:Date.now(), snapshot:lastRefresh.getTime() } }
+  const touched = () => { if (tablet) lastEdit.current = { at:Date.now(), snapshot:props.adsSnapshotAt ?? 0 } }
   const toggleCampaign = async (campaignId: string, currentStatus: string) => {
     const next = currentStatus === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'
     setTogglingId(campaignId)
@@ -568,18 +571,18 @@ export function TvDashboard(props: TvDashboardProps) {
   // Confirmed new end dates (campaign id -> ISO) so an extended campaign drops
   // out of the red zone at once instead of waiting for the next cache pull.
   const [stopTimeOverrides, setStopTimeOverrides] = useState<Record<string, string>>({})
-  // Only a complete Today request that STARTED after our last write may
-  // supersede local values. Historical views and in-flight snapshots cannot.
+  // Only a newer, complete Today feed requested after our last write can
+  // supersede local values. Changing the reporting dates never clears locks.
   useEffect(() => {
     const edit = lastEdit.current
-    if (!tablet || !showTodayOnly || props.waiting || props.blockEdits || !edit.at ||
-      (props.adsRequestedAt ?? 0) <= edit.at || lastRefresh.getTime() <= edit.snapshot) return
+    if (!tablet || props.waiting || props.blockEdits || !edit.at ||
+      (props.adsRequestedAt ?? 0) <= edit.at || (props.adsSnapshotAt ?? 0) <= edit.snapshot) return
     lastEdit.current = { at:0, snapshot:0 }
     setBoostedNotes({})
     setStopTimeOverrides({})
     setStatusOverrides({})
     setCapNotes({})
-  }, [tablet, showTodayOnly, props.waiting, props.blockEdits, props.adsRequestedAt, lastRefresh])
+  }, [tablet, props.waiting, props.blockEdits, props.adsRequestedAt, props.adsSnapshotAt])
   function recordBudget(id:string, note:string) {
     touched()
     setBoostedNotes(m => ({ ...m, [id]:note }))
@@ -605,13 +608,14 @@ export function TvDashboard(props: TvDashboardProps) {
   const extendableCampaigns = groups.flatMap((g) =>
     g.campaigns.filter((c) => {
       const status = statusOverrides[c.id] ?? c.status
-      if (tablet && boostedNotes[c.id]) return false
+      if (tablet && (c.controlsUnavailable || boostedNotes[c.id])) return false
       return status === 'ACTIVE' && Boolean(stopTimeOf(c)) && (Number.parseInt(c.lifetime_budget || '0', 10) || 0) > 0
     }).map(withLiveStop),
   )
   const extender = useCampaignExtender({
     tablet,
-    blocked:tablet && (!showTodayOnly || !!props.blockEdits || !!props.waiting),
+    blocked:tablet && (!!props.blockEdits || !!props.waiting),
+    snapshotAt: props.adsSnapshotAt,
     onUncertain:tablet ? markUncertain : undefined,
     candidates: extendableCampaigns.map(toExtendTarget),
     onExtended: (id, r) => {
@@ -623,7 +627,7 @@ export function TvDashboard(props: TvDashboardProps) {
 
   const extendCampaign = (c0: TvCampaign) => {
     const c = withLiveStop(c0)
-    if (tablet && (boostedNotes[c.id] || props.blockEdits || props.waiting || !showTodayOnly)) return
+    if (tablet && (c.controlsUnavailable || boostedNotes[c.id] || props.blockEdits || props.waiting)) return
     if (!c.stop_time) {
       alert('This campaign has no end date - nothing to extend')
       return
@@ -636,7 +640,7 @@ export function TvDashboard(props: TvDashboardProps) {
   const endingCampaigns = groups.flatMap((g) =>
     g.campaigns.filter((c) => {
       const status = statusOverrides[c.id] ?? c.status
-      if (status !== 'ACTIVE' || (tablet && boostedNotes[c.id])) return false
+      if (status !== 'ACTIVE' || (tablet && (c.controlsUnavailable || boostedNotes[c.id]))) return false
       if ((Number.parseInt(c.lifetime_budget || '0', 10) || 0) <= 0) return false
       const left = daysUntilEnd(stopTimeOf(c))
       return left !== null && left <= 2
@@ -819,6 +823,7 @@ export function TvDashboard(props: TvDashboardProps) {
   // this one escalates ads that ARE converting but too expensively.
   const STALL_TURN_OFF_CAC = 150
   const stalledInfo = (g: TvGroup): { hoursAgo: number; turnOff: boolean } | null => {
+    if (tablet && !showTodayOnly) return null
     if (!g.todayEdit || isGroupOff(g)) return null
     const base = editBaselines[g.key]
     if (!base?.createdAt || base.cac === null || g.cac === null) return null
@@ -1934,7 +1939,7 @@ export function TvDashboard(props: TvDashboardProps) {
       .map((g) => ({ product: g.productName, costPerClientRs: g.cac, clients: g.clients })),
     worstProducts: ranked.filter((g) => g.cac !== null).slice(-5)
       .map((g) => ({ product: g.productName, costPerClientRs: g.cac, clients: g.clients })),
-      editedToday: ranked.filter((g) => g.todayEdit)
+      editedToday: ranked.filter((g) => g.todayEdit && (!tablet || showTodayOnly))
         .map((g) => ({ product: g.productName, edit: g.todayEdit?.summary, costPerClientRs: g.cac })),
       // Learning + schedule state per product so the cat can tell a dear
       // morning from a broken ad, and an ad mid-learning from a settled one
@@ -2051,7 +2056,7 @@ export function TvDashboard(props: TvDashboardProps) {
         }
       })
       return { ...g, rank: index + 1, campaigns, zone:zoneFor(g.cac), ending:endingSoon(g), off:isGroupOff(g),
-        priority:alerts.indexOf(g), stalled:stalledInfo(g), baseline:editBaselines[g.key]?.cac,
+        priority:alerts.indexOf(g), stalled:stalledInfo(g), baseline:showTodayOnly ? editBaselines[g.key]?.cac : null,
         edits:editsForGroup(g), }
     })
     return <TabletWall board={props} items={items} totalClients={totalClients} average={avgCac}

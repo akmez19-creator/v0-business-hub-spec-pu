@@ -86,7 +86,8 @@ export function TvPurchaseTests({ period, onChanged, readOnly, tablet }: { perio
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-5xl" onEscapeKeyDown={e => e.stopPropagation()}>
       <DialogHeader><DialogTitle>Purchase twins</DialogTitle><DialogDescription>One click creates a purchase-optimised copy of a campaign beside the original, same ads, same audience, Meta&apos;s guideline budget for 7 days, and shows both side by side. The original is never touched.</DialogDescription></DialogHeader>
       <div className="flex flex-wrap items-center justify-between gap-3"><Badge variant="secondary">{periodLabel(period)} · booked, not paid ROAS</Badge><Button variant="outline" size="sm" disabled={busy || isLoading} onClick={() => mutate()}><RefreshCw data-icon="inline-start" />Refresh</Button></div>
-      {readOnly && <p role="status">View only. Open Today with current ad data to manage purchase twins.</p>}
+      {readOnly ? <p role="status">View only. Refresh campaign data to manage purchase twins.</p>
+        : tablet && period.kind !== 'today' && <p role="status">Changes to purchase twins apply now. The selected dates only filter results.</p>}
       {(error || message) && <Alert variant={error ? 'destructive' : 'default'}><AlertTitle>{error ? 'Could not load' : 'Update'}</AlertTitle><AlertDescription>{error?.message || message}</AlertDescription></Alert>}
       {isLoading && <p role="status" className="text-sm text-muted-foreground">Reading active campaigns and matching booked orders…</p>}
       {data && <>
