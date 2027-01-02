@@ -253,3 +253,15 @@ describe('two-product Quick Order receipts', () => {
     ]) expect((await checkPair({}, audits)).queries).not.toContain('whatsapp_messages')
   })
 })
+
+it('flags paid offer mismatches even when the requested count matches the number of free and paid pieces', async () => {
+  const order = { ...line, list_product: 'Example Tape - B1G1', qty: 1 }
+  const one = { ...wa, direction: 'out', body: 'We will change it to 1 offer at Rs 475, so you will get 2 rolls.' }
+  const two = { ...wa, direction: 'out', body: 'We’ll reduce it to two paid offers.' }
+  expect(await check([one], { ...order, qty: 2 })).toBe('quantity')
+  expect(await check([one], order)).toBeUndefined()
+  expect(await check([two], order)).toBe('quantity')
+  expect(await check([two], { ...order, qty: 2 })).toBeUndefined()
+  expect(await check([{ ...one, body: 'We will change your order to 2 pieces.' }], order)).toBeUndefined()
+  expect(await check([two, { ...wa, body: 'Please cancel' }], order)).toBe('cancellation')
+})

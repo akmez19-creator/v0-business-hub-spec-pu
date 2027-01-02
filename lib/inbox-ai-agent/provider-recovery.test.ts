@@ -315,6 +315,7 @@ it('holds a cancellation claim that the AI invents on a normal question', async 
 })
 
 it.each([
+  'No problem, we will change it to 1 offer at Rs 475, so you will get 2 rolls delivered to Example Town on Monday.',
   'Noted, we will change your order to 1 Multi-Function Camping Lamp.',
   "Noted, 6 Hair Towels all in Nude Pink. We'll update your order accordingly.",
 ])('holds an unsupported quantity promise before any write or send: %s', async reply => {
@@ -756,4 +757,26 @@ it('retains addition and pin review flags without copying the raw pin into the h
   expect(assist.addition).toBe(true)
   expect(assist.deliveryPinCheck).toEqual({state:'review'})
   expect(io.send).not.toHaveBeenCalled()
+})
+
+it.each([
+  { saved: 2, requested: 1, reply: 'No problem, we will change it to 1 offer at Rs 475, so you will get 2 rolls delivered to Example Town on Monday.' },
+  { saved: 1, requested: 2, reply: 'We’ll change it to 2 paid offers, so you will receive 4 rolls.' },
+  { saved: 2, requested: 2, reply: 'We will change it to one paid offer.' },
+])('holds unsupported paid-offer promises without a send or an amendment ($saved, $requested)', async ({ saved, requested, reply }) => {
+  const draft = response('openai')
+  const order = {
+    customerName: 'Example', contact1: '57000000', contact2: '', productId: 'p1', productName: 'Example Tape - B1G1',
+    amount: 475 * requested, qty: requested, deliveryDate: '2026-12-28', region: 'Example Town', salesType: 'sale', notes: '',
+  }
+  io.draft.mockResolvedValueOnce({ ...draft, body: { ...draft.body, reply, order } })
+  io.record.mockResolvedValueOnce({ ok: true, body: { openOrders: [{
+    id: 'tape', products: order.productName, qty: saved, business: 'MBM', locality: order.region, notes: '',
+    deliveryDate: order.deliveryDate, createdAt: ago(120), parentDeliveryId: null,
+  }] } })
+  expect((await pass()).held).toBe(1)
+  expect(io.settle).toHaveBeenCalledWith(1, expect.objectContaining({ decision: 'held', reason: 'open_order_change', replyText: null }))
+  expect(io.amend).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.markRead).not.toHaveBeenCalled()
 })

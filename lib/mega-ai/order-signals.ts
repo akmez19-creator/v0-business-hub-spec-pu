@@ -3,7 +3,7 @@ import { statesOrderAddition } from '@/lib/inbox/assist-prompt'
 import { declinesPurchase, hasCancellationClaim, isCancellationRequest } from '@/lib/inbox/cancellation-review'
 import { fold, isAddOnInvitation } from '@/lib/inbox/confirmation-gate'
 import { lastCustomerNumber } from '@/lib/inbox/number-in-text'
-import { claimedOrderQuantity } from '@/lib/inbox/quantity-change-review'
+import { orderQuantityClaim } from '@/lib/inbox/quantity-change-review'
 import { stripOfferSuffix, stripSetSuffix } from '@/lib/orders/order-lines'
 import { matchesProductLabel } from '@/lib/product-label'
 import type { ScanOrder, Signal } from './order-contract'
@@ -56,8 +56,11 @@ function desiredCount(text: string, previous: string) {
   return counts[match[1]] ?? Number(match[1])
 }
 
-function countSignal(order: ScanOrder, n: number, text: string, incoming: boolean): Signal | null {
+function countSignal(order: ScanOrder, n: number, text: string, incoming: boolean, paidOffers: boolean): Signal | null {
   const size = packaging(order)
+  if (paidOffers && size && size > 1 && order.qty && !order.multi) {
+    return n === order.qty ? null : 'quantity'
+  }
   const packs = /\b(?:packs?|sets?|offers?|paquets?)\b/.test(text)
   const pieces = /\b(?:pcs?|pieces?|units?)\b/.test(text) || (!packs && /\b(?:total|antou)\b/.test(text))
   if (size === null || (packs && pieces) || (packs && size === 1)) return 'pack'
@@ -94,8 +97,8 @@ export function orderSignals(order: ScanOrder): Finding[] {
       const text = fold(raw)
       const edited = (...fields:string[]) => order.edits.some(edit =>
         fields.includes(edit.field) && Date.parse(edit.at) > Date.parse(at))
-      const count = (n:number) => {
-        const signal = countSignal(order,n,text,direction === 'in')
+      const count = (n:number, paidOffers = false) => {
+        const signal = countSignal(order,n,text,direction === 'in',paidOffers)
         // Only a later unambiguous customer total supersedes an earlier
         // quantity request. An acknowledgement alone proves no amendment.
         if (direction === 'in' && !order.multi && !order.incomplete && signal !== 'pack') {
@@ -111,8 +114,8 @@ export function orderSignals(order: ScanOrder): Finding[] {
         if (statesOrderAddition(raw,{requireMoney:false}) && !/\b(?:not|never|cannot|can't|won't|didn't)\b/.test(text)) {
           found.set('extra',at)
         }
-        const promised = claimedOrderQuantity(raw)
-        if (promised !== null) count(promised)
+        const promised = orderQuantityClaim(raw)
+        if (promised) count(promised.count,promised.paidOffers)
         continue
       }
       const prompt = previous

@@ -118,3 +118,14 @@ it('picks up independent changes in the same request and does not reuse stale co
   expect(check([incoming('Make it 3',2),incoming("I don't want 1",3)])).toContain('quantity')
   expect(check([outgoing('Would you like to add a lamp to your order?',2),incoming('No thanks',3),incoming('Yes please',4)])).toEqual([])
 })
+
+it('compares an explicit paid-offer promise with the paid quantity, never the included pieces', () => {
+  const one = outgoing('No problem, we will change it to 1 offer at Rs 475, so you will get 2 rolls delivered to Example Town on Monday.')
+  const two = outgoing('We’ll update it to 2 paid offers, so you get 4 pieces.')
+  expect(check([one], { ...b1, qty: 2 })).toEqual(['quantity'])
+  expect(check([one], { ...b1, qty: 1 })).toEqual([])
+  expect(check([two], { ...b1, qty: 1 })).toEqual(['quantity'])
+  expect(check([two], { ...b1, qty: 2 })).toEqual([])
+  expect(check([two], { ...b1, qty: 2, multi: true })).toEqual(['pack'])
+  expect(check([outgoing('We will change your order to 2 pieces.')], { ...b1, qty: 1 })).toEqual([])
+})

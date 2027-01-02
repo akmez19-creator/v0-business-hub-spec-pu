@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { AI_AGENT_BUSINESSES } from '../inbox-ai-agent/contract'
 import { isCancellationRequest, hasCancellationClaim } from '../inbox/cancellation-review'
 import { localDigits } from '../inbox/number-in-text'
-import { claimedOrderQuantity } from '../inbox/quantity-change-review'
+import { orderQuantityClaim } from '../inbox/quantity-change-review'
 import type { ChatFlag } from './round-review'
 
 type Order = {
@@ -92,7 +92,7 @@ function review(order: Order, messages: Message[], manualLink: boolean): ChatFla
   let number: string | undefined
   let acknowledged = false
   let checkBeforeBooking = manualLink
-  let promised: number | null = null
+  let promised: ReturnType<typeof orderQuantityClaim> = null
   for (const message of messages) {
     const time = Date.parse(message.created_at)
     const text = message.body?.trim()
@@ -111,7 +111,7 @@ function review(order: Order, messages: Message[], manualLink: boolean): ChatFla
     if (!text) continue
     if (message.direction === 'out') {
       if (hasCancellationClaim(text)) return 'cancellation'
-      if (order.qty && promised === null) promised = claimedOrderQuantity(text)
+      if (order.qty && promised === null) promised = orderQuantityClaim(text)
     }
     if (message.direction !== 'in') continue
     if (isCancellationRequest(text)) return 'cancellation'
@@ -120,10 +120,11 @@ function review(order: Order, messages: Message[], manualLink: boolean): ChatFla
   if (number && number !== localDigits(order.contact_1)) return 'number'
   // A promise can describe either the packages or their contents. A match
   // to either count is insufficient evidence of a missed amendment.
-  if (promised && order.qty && promised !== order.qty) {
+  if (promised && order.qty && promised.count !== order.qty) {
+    if (promised.paidOffers) return 'quantity'
     const label = order.list_product ?? ''
     const pieces = /\bB1G1\b/i.test(label) ? 2 : Number(/\bset of (\d+)\b/i.exec(label)?.[1] ?? 1)
-    if (promised !== order.qty * pieces) return 'quantity'
+    if (promised.count !== order.qty * pieces) return 'quantity'
   }
 }
 
