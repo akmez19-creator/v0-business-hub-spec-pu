@@ -10,9 +10,22 @@ export type HeldTurn = {
   assist: Record<string, unknown> | null
 }
 
-// Only the original three-field history/unsafe finding may be reconsidered.
-// A new finding carries its policy version, so it cannot rearm itself. Never
-// accept a reservation, a manual decision or an unknown review record.
+// Allow one new price-only check for a known v2 history/unsafe result with
+// a real ad click. Reject unknown fields, reservations and manual decisions.
+// The claim still needs the channel's actual referral, never just a click.
+const previousAdReview = `(
+  a.assist#>'{heldReview,version}'='2'::jsonb
+  and a.reason in ('sales_offer_unverified','reply_rejected','no_draft','attachment_unread')
+  and (a.assist->'heldReview')-array['status','reason','at','version','recheckOf']='{}'::jsonb
+  and (a.assist#>'{heldReview,recheckOf}' is null or (
+    a.assist#>>'{heldReview,recheckOf,reason}' in ('history','unsafe')
+    and a.assist#>>'{heldReview,recheckOf,at}' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
+    and (a.assist#>'{heldReview,recheckOf}')-array['reason','at']='{}'::jsonb))
+  and exists(select from public.inbox_ad_clicks k where k.channel=a.channel
+    and (case when a.channel='whatsapp' then k.phone_number_id else k.page_id end)=split_part(a.thread_key,':',2)
+    and k.customer_id=split_part(a.thread_key,':',3) and k.ad_id is not null
+    and k.clicked_at between a.inbound_at-interval '24 hours 10 minutes' and a.inbound_at+interval '1 minute')
+)`
 const oldFinding=`(
   a.channel in ('messenger','whatsapp') and a.inbound_at>now()-interval '23 hours 50 minutes'
   and a.reason in ('sales_offer_unverified','product_unmatched','reply_rejected','no_draft','attachment_unread','locality_unmatched')
@@ -20,7 +33,7 @@ const oldFinding=`(
   and a.assist#>>'{heldReview,reason}' in ('history','unsafe')
   and a.assist#>>'{heldReview,at}' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'
   and a.assist#>>'{heldReview,at}'<=to_char((now()-interval '2 minutes') at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-  and (a.assist->'heldReview')-array['status','reason','at']='{}'::jsonb
+  and ((a.assist->'heldReview')-array['status','reason','at']='{}'::jsonb or ${previousAdReview})
 )`
 
 // A cursor on the action itself survives overlapping passes, cold starts and
@@ -89,13 +102,14 @@ export type Finding = {
 export async function recordReviews(db:Client, checks:{turn:HeldTurn, finding:Finding}[]) {
   if (!checks.length) return
   const changes = checks.map(({turn, finding})=>{
-    const old=turn.assist?.heldReview as {status?:string,reason?:string,priorityAt?:string,at?:string,next?:string,recheckOf?:unknown}|undefined
+    const old=turn.assist?.heldReview as {version?:number,status?:string,reason?:string,priorityAt?:string,at?:string,next?:string,recheckOf?:unknown,priceOnly?:boolean}|undefined
     const recheckOf=old?.status==='protected'?{reason:old.reason,at:old.at}:old?.recheckOf
     // A deferred read has not used its turn. Preserve its FIFO position
     // even when a full batch gives many conversations the same next time.
     const capacity=finding.reason==='capacity'
     const priorityAt=capacity?(old?.priorityAt??old?.next??old?.at??turn.inbound_at?.toISOString()):undefined
-    return {id:turn.id,version:turn.version,review:{...finding,version:2,recheckOf,priorityAt,at:new Date().toISOString(),
+    const priceOnly=(old?.status==='protected' && old.version===2) || old?.priceOnly || undefined
+    return {id:turn.id,version:turn.version,review:{...finding,version:turn.channel==='comment'?2:3,priceOnly,recheckOf,priorityAt,at:new Date().toISOString(),
       ...(finding.status==='waiting'?{next:new Date(Date.now()+(finding.reason==='verification'?600_000:120_000)).toISOString()}:{})}}
   })
   await db.query(`update public.inbox_ai_agent_actions a
@@ -169,7 +183,7 @@ function nativeHistory(wa:boolean) {
 
 // A fresh price question needs its own original ad referral. The only
 // permitted earlier answer must match both the sender and the audited quote.
-function currentPriceProof(wa:boolean) {
+function currentPriceProof(wa:boolean,followUp:boolean) {
   const rows=wa?'whatsapp_messages':'messenger_messages'
   const owner=wa?'phone_number_id':'page_id'
   const customer=wa?'wa_id':'psid'
@@ -177,11 +191,15 @@ function currentPriceProof(wa:boolean) {
     and $8::text='price' and $12::text is not null
     and exists(select from public.${rows} m join public.inbox_ad_clicks k
       on k.${owner}=m.${owner} and k.customer_id=m.${customer} and k.channel=a.channel
-      where m.${owner}=$1 and m.${customer}=$2 and m.${wa?'id':'mid'}=a.inbound_message_id and k.ad_id=$12
+      where m.${owner}=$1 and m.${customer}=$2 and m.${wa?'id':'mid'}=${followUp?"($7::jsonb#>>'{0,id}')":"a.inbound_message_id"} and k.ad_id=$12
         and ${wa?`m.ad_id=$12 and m.ad_source_type='ad' and k.clicked_at=m.created_at
           and m.raw#>>'{referral,source_type}'='ad' and m.raw#>>'{referral,source_id}'=$12`:
           `coalesce(m.raw#>>'{referral,ad_id}',m.raw#>>'{message,referral,ad_id}')=$12
           and k.clicked_at between m.created_at-interval '10 minutes' and m.created_at+interval '1 minute'`})
+    ${followUp?`and jsonb_array_length($7::jsonb)=3 and exists(
+      select from public.${rows} m where m.${owner}=$1 and m.${customer}=$2
+        and m.${wa?'id':'mid'}=a.inbound_message_id and not (m.raw?'referral')
+        and ${wa?"m.ad_id is null and m.ad_source_type is null":"not ((m.raw->'message')?'referral')"})`:''}
     and not exists(select from public.${rows} m where m.${owner}=$1 and m.${customer}=$2 and
       (${wa?`m.type='text' and m.media_id is null and not (m.raw ?| array['image','video','audio','sticker','location','document','contacts','unsupported','errors','edit','revoke','reaction'])
         and (m.direction='out' or (m.raw->'_inbox' @> '{"contentSource":"webhook","receiptOnly":false,"provisionalTimestamp":false}'::jsonb
@@ -201,12 +219,12 @@ function currentPriceProof(wa:boolean) {
         and r.created_at>=x.inbound_at and r.created_at<a.inbound_at))`
 }
 
-function singleLink(offset=0) {
+function singleLink(offset=0,byIdOnly=false) {
   const [ad,page,id,name]=[1,2,3,4].map(n=>'$'+(n+offset))
   return `
   from public.products p join public.page_post_ads l on l.product_id=p.id
   where l.ad_id=${ad} and l.page_id=${page} and l.match_confidence in ('exact','strong')
-    and p.id::text=${id} and p.name=${name} and p.is_active
+    and p.id::text=${id} ${byIdOnly?'':'and p.name='+name} and p.is_active
     and not exists(select from recruitment.control r where r.settings->'adIds' ? split_part(l.post_id,'_',2)
       or r.settings->'adIds' ? l.ad_id or r.settings->'adIds' ? l.post_id)
     and not exists (select from public.page_post_ads other where other.ad_id=l.ad_id
@@ -216,11 +234,21 @@ export type LinkedItem = {id:string,name:string,price:number|string|null,bundle_
   has_variants:boolean|null,is_b1g1:boolean|null,sold_out:boolean|null,
   ad_name?:string|null,promo_price?:string|null}
 export async function linkedItem(db:Client,ad:string,page:string,id:string,name:string) {
+  return readLink(db,ad,page,id,name)
+}
+// Lead Desk sometimes carries the display text ("… - Set of 3") instead
+// of the catalogue name. Only the private price reviewer can use this
+// lookup and must verify the complete display label before quoting.
+export async function linkedAdItem(db:Client,ad:string,page:string,id:string) {
+  return readLink(db,ad,page,id)
+}
+async function readLink(db:Client,ad:string,page:string,id:string,name?:string) {
   const {rows}=await db.query<LinkedItem>(`select p.id::text,p.name,p.price,p.bundle_prices,
     (p.has_variants or exists(select from public.product_variants v where v.product_id=p.id and v.is_active)) as has_variants,
     p.is_b1g1,(to_jsonb(p)->>'sold_out')::boolean as sold_out,
-    to_jsonb(p)->>'promo_price' as promo_price,to_jsonb(l)->>'ad_name' as ad_name ${singleLink()} limit 1`,[ad,page,id,name])
-  return rows[0]??null
+    to_jsonb(p)->>'promo_price' as promo_price,to_jsonb(l)->>'ad_name' as ad_name ${singleLink(0,name===undefined)} limit 2`,
+    name===undefined?[ad,page,id]:[ad,page,id,name])
+  return rows.length===1?rows[0]:null
 }
 
 const noAutomation=['controls','jobs','handoff_events','staff_tasks','followups'].map(table=>
@@ -230,7 +258,7 @@ const noAutomation=['controls','jobs','handoff_events','staff_tasks','followups'
 // Commit before the HTTP call. A timeout, process loss, missing audit or
 // competing sender leaves a visible reservation, never a retryable turn.
 export async function reserveReview(db:Client,turn:HeldTurn,messages:LeadMessage[],identity:string,
-  claim:string,kind:string,item:LinkedItem|null,ad:string|null,page:string,strictPrice=false) {
+  claim:string,kind:string,item:LinkedItem|null,ad:string|null,page:string,strictPrice=false,followUp=false) {
   const [,owner,customer]=turn.thread_key.split(':')
   const events=messages.map(m=>({id:m.id,body:m.text,own:m.fromBusiness,media:!!m.attachments.length,at:m.createdAt}))
   const {rows}=await db.query(`
@@ -274,7 +302,7 @@ export async function reserveReview(db:Client,turn:HeldTurn,messages:LeadMessage
           and coalesce((to_jsonb(p)->>'promo_price')::numeric,0)=0
           and coalesce((to_jsonb(p)->>'sold_out')::boolean,false)=false))))
       ${nativeHistory(turn.channel==='whatsapp')}
-      ${strictPrice?currentPriceProof(turn.channel==='whatsapp'):''}
+      ${strictPrice?currentPriceProof(turn.channel==='whatsapp',followUp):''}
     returning a.id`,[owner,customer,turn.thread_key,turn.id,turn.version,identity,JSON.stringify(events),
       kind,claim,AI_AGENT_EMAIL,PRESENCE_WINDOW_MS,ad,page,item?.id??null,item?.name??null,item?.price??null,
       !!item?.is_b1g1,JSON.stringify(item?.bundle_prices??{}),item?.ad_name??null])

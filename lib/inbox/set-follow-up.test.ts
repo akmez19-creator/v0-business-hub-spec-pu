@@ -5,6 +5,7 @@ import { decide } from '@/lib/inbox-ai-agent/gate'
 import { checkSalesAction, salesPriceIssue } from '@/lib/inbox-ai-agent/sales-policy'
 import { isOrderConfirmationMessage } from './assist-prompt'
 import { currentPurchaseConsent, isOrderConfirmation } from './confirmation-gate'
+import { isAfterSalesMessage, isExchangeThread, wantsDifferentItem } from './after-sales'
 import { setFollowUp } from './set-follow-up'
 
 const tray = { id: 'ice', name: 'Ice Tray Mold', price: 0, bundle_prices: { 3: '475.00' } }
@@ -83,16 +84,19 @@ it('cannot turn a pack, free gift, mixed basket, unsafe price or unrelated numbe
   ]) expect(setFollowUp({ ...fanInput, ...change })).toHaveProperty('review')
 })
 
-let linked: typeof fan | typeof tray = tray
+const hat = { id: 'hat', name: 'Bamboo Folding Hat', price: 475 }
+let openLines: { id: string, products: string, qty: number }[] = []
+let linked: typeof fan | typeof tray | typeof hat = tray
 let modelQty = 3
 const clickedAt = '2026-12-28T04:00:00Z'
 const db = {
   auth: { getUser: async () => ({ data: { user: { email: AI_AGENT_EMAIL } } }) },
-  rpc: async () => ({ data: [] }),
+  rpc: async () => ({ data: openLines.map(line => ({ ...line, delivery_date: '2026-12-29', medium: 'DBM', locality: 'Poste Lafayette', amount: 875 })) }),
   from(table: string) {
-    const data = table === 'products' ? [tray, funnel, fan] : table === 'localities' ? [{ name: 'Poste Lafayette' }] :
+    const data = table === 'products' ? [tray, funnel, fan, hat] : table === 'localities' ? [{ name: 'Poste Lafayette' }] :
       table === 'page_post_ads' ? [{ product_id: linked.id, product: linked.name, match_confidence: 'strong', ad_name: linked.name }] : []
     return { data, select() { return this }, eq() { return this }, not() { return this }, order() { return this },
+      in() { return { data: openLines.map(line => ({ id: line.id, status: 'assigned', delivery_date: '2026-12-29', active_date: '2026-12-29' })) } },
       single() { return { data: {} } }, limit() { return this } }
   },
 }
@@ -114,6 +118,7 @@ vi.mock('@/lib/ai/standby', () => ({
 afterEach(() => {
   vi.useRealTimers()
   linked = tray
+  openLines = []
   modelQty = 3
 })
 
@@ -155,4 +160,66 @@ it('replaces a one-fan pitch without placing an order, preserving an ordinary ma
   modelQty = 2
   const matching = await messenger(complete)
   expect(matching).toMatchObject({ readyToOrder: true, order: { productId: fan.id, qty: 2, amount: 1500 } })
+})
+
+const correction = 'Existing is one. I will take two instead of ine'
+it.each([correction, 'Two instead of one.', 'I will take 2 instead of 1'])('treats only a count correction as such (%s)', text => {
+  expect(isAfterSalesMessage(text)).toBe(false)
+  expect(wantsDifferentItem(text)).toBe(false)
+  expect(isExchangeThread('Customer: ' + text)).toBe(false)
+  expect(isExchangeThread('Customer: It is broken\nBusiness: We can arrange an exchange\nCustomer: ' + text)).toBe(true)
+})
+it.each(['They sent grip tape instead of the fan', 'I received two instead of one', 'Two instead of one. It is broken.',
+  'I need an exchange. Two instead of one.', 'I will take two instead of ine', 'Two instead of one, wrong size'])
+('keeps reports about a different delivery in after-sales (%s)', text => {
+  expect(isAfterSalesMessage(text)).toBe(true)
+})
+
+it.each([correction, 'Two instead of one'])('checks a single existing sale without an exchange, confirmation or booking (%s)', async text => {
+  linked = fan
+  modelQty = 1
+  openLines = [{ id: 'original', products: fan.name, qty: 1 }]
+  const result = await messenger([fanPitch, customer('50000000'), business('Existing order or a new one?'), customer(text)])
+  expect(result).toMatchObject({ success: true, quantityCorrection: true, replyOnly: true, order: null, afterSales: false,
+    readyToOrder: false, addition: false, salesScope: { kind: 'support' } })
+  expect(result.reply).toMatch(/two in total.*existing order.*\?$/)
+  expect(result.reply).not.toMatch(/updated|confirmed|exchange|order one|Rs/i)
+  expect(decide({ channel: 'messenger', business: 'DBM', thread: { outsideWindow: false, adId: '654321' },
+    openOrders: 1, today: '2026-12-28', previousOutbound: null, ordersEnabled: true, assist: result }))
+    .toEqual({ kind: 'send', order: null, reply: result.reply })
+})
+it('holds a conflicting count without a new booking or exchange', async () => {
+  linked = fan
+  openLines = [{ id: 'original', products: fan.name, qty: 3 }]
+  const result = await messenger([fanPitch, customer('50000000'), business('Existing order or a new one?'), customer(correction)])
+  expect(result).toMatchObject({ reply: '', order: null, readyToOrder: false, salesScope: { kind: 'review' } })
+})
+
+it.each([
+  { product: fan, text: 'Two please! How much will it cost?', line: '2 × Portable Fan for Rs 1,500 in total.', qty: 2, amount: 1500 },
+  { product: tray, text: 'Need 2 set', line: '2 sets of 3 (6 pieces) for Rs 950', qty: 6, amount: 950 },
+  { product: hat, text: 'Need 2 bamboo folding hat', line: '2 × Bamboo Folding Hat for Rs 950', qty: 2, amount: 950 },
+])('answers a fresh verified $text without repeating a one-item offer', async ({ product, text, line, qty, amount }) => {
+  linked = product
+  modelQty = 1
+  const result = await messenger([business(product.name + ' is available. Would you like to order one?'), customer(text)])
+  expect(result).toMatchObject({ success: true, order: null, readyToOrder: false, addition: false,
+    salesScope: { kind: 'offer', productId: product.id, qty, amount } })
+  expect(result.reply).toContain(line)
+  expect(result.reply).not.toMatch(/order one|confirmed|exchange/i)
+  expect(isOrderConfirmationMessage(result.reply)).toBe(false)
+  expect(await checkSalesAction(result.salesScope, null, false, async s => salesPriceIssue(product, s.qty, s.amount))).toBeNull()
+})
+
+it.each([
+  { product: fan, text: 'Two please! How much will it cost?', qty: 2, amount: 1500 },
+  { product: tray, text: 'Need 2 set', qty: 6, amount: 950 },
+  { product: hat, text: 'Need 2 bamboo folding hat', qty: 2, amount: 950 },
+])('handles a direct ad question without relying on any earlier staff quote ($text)', async ({ product, text, qty, amount }) => {
+  linked = product
+  modelQty = 1
+  const result = await messenger([customer(text)])
+  expect(result).toMatchObject({ success: true, order: null, readyToOrder: false, addition: false,
+    salesScope: { kind: 'offer', productId: product.id, qty, amount } })
+  expect(result.reply).not.toMatch(/order one|confirmed|exchange/i)
 })

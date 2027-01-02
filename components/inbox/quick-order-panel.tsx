@@ -289,8 +289,8 @@ export function QuickOrderPanel({
     onPrefill(prefill.fields)
   }, [prefill, lastDelivery, thread.key, onPrefill])
 
-  // The order being replaced: the AI's pick, else the earliest order on this
-  // number carrying the same product. Shown in the history as "replacing this".
+  // Matching the product on a pending sale does not identify an exchange
+  // source. Keep staff's explicit exchange option available without a link.
   // A trade-in comes back FROM a different item, so its source is the AI's pick,
   // else the newest past-dated order on this number (the one they are holding).
   // MANUAL TRADE-IN (owner, 8 Nov): when no past order is found on this number (bought under another number, walk-in,
@@ -304,9 +304,7 @@ export function QuickOrderPanel({
   const noteTradeIn = /trade[\s-]*in\s*:\s*([^|\n]+)/i.exec(draft.notes ?? '')?.[1]?.trim() ?? ''
   const returnItem = manualReturnItem.trim() || noteTradeIn
   const exchangeOf = isExchange
-    ? openOrders.find(o => o.id === draft.sourceDeliveryId)
-      ?? (product ? openOrders.find(o => (o.products ?? '').trim().toLowerCase() === product.name.trim().toLowerCase()) : undefined)
-      ?? null
+    ? openOrders.find(o => o.id === draft.sourceDeliveryId && o.status === 'delivered') ?? null
     : isTradeIn
       ? openOrders.find(o => o.id === draft.sourceDeliveryId)
         ?? [...openOrders].filter(o => o.deliveryDate && o.deliveryDate.slice(0, 10) < today).sort((a, b) => (b.deliveryDate ?? '').localeCompare(a.deliveryDate ?? ''))[0]
@@ -497,6 +495,9 @@ export function QuickOrderPanel({
   if (!isFollowUp && checkDate) missing.push('Dispatch to verify the open delivery date')
   if (localityHeld && localityCheck) missing.push(`a look at the locality (the customer wrote ${localityCheck.suggestion})`)
   const followUpUnconfirmed = isFollowUp && !salesTypeConfirmed
+  if (isExchange && draft.sourceDeliveryId && openOrders.some(o => o.id === draft.sourceDeliveryId && o.status !== 'delivered')) {
+    missing.push('a delivered item for the exchange. The selected order is still open')
+  }
   if (followUpUnconfirmed) missing.push(`your confirmation that this is really ${isExchange ? 'an exchange' : 'a trade-in'} (the AI set it)`)
   // Without the order the item came from there is no paid figure to credit.
   if (isTradeIn && !exchangeOf && !returnItem) missing.push('the item coming back (type it below, or "TRADE IN : item" in the notes)')

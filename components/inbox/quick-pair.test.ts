@@ -164,3 +164,20 @@ describe('Lead Desk two-product draft and send safeguards', () => {
     expect(pairSendBlock(beginAnotherOrder(ready.orderOperation), true, false, 'Hello! ' + ready.draft)).toBeTruthy()
   })
 })
+
+it('removes an obsolete AI exchange link on a count correction while respecting staff edits', () => {
+  const state = newLeadSession()
+  state.order = { ...state.order, salesType: 'exchange', sourceDeliveryId: 'original', notes: 'Staff notes' }
+  state.orderTouched = { sourceDeliveryId: true, notes: true }
+  state.aiOrder = { ...state.order }
+  const reply = { success: true, reply: 'Two in total?', replyOnly: true, quantityCorrection: true }
+  const next = applyAssistResult(state, 0, 0, false, reply)
+  expect(next.order).toMatchObject({ salesType: 'sale', sourceDeliveryId: null, notes: 'Staff notes' })
+  expect(next.aiOrder).toBeNull()
+  expect(next.orderTouched.sourceDeliveryId).toBe(false)
+  expect(state.order.sourceDeliveryId).toBe('original')
+  const manual = { ...state, orderTouched: { ...state.orderTouched, salesType: true } }
+  expect(applyAssistResult(manual, 0, 0, false, reply).order).toEqual(manual.order)
+  const sale = { ...state.order, salesType: 'sale' as const, sourceDeliveryId: null }
+  expect(applyAssistResult(state, 0, 0, false, { success: true, order: sale }).order.sourceDeliveryId).toBeNull()
+})

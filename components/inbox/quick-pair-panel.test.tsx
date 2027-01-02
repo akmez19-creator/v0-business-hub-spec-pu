@@ -211,3 +211,24 @@ it.each(['loading', 'pending approval', 'unstamped', 'undated'])('requires a ver
   expect(await controller.current!.submit()).toMatchObject({ ok: false })
   expect(post).not.toHaveBeenCalled()
 })
+
+it('does not label a pending sale as the unit being returned during an exchange', async () => {
+  const { props, render, controller } = fixture()
+  render().pickers.get('qo-product')!.onChange(tray.id)
+  props.draft.salesType = 'exchange'
+  props.salesTypeConfirmed = false
+  lookup.openOrders = [{
+    id: 'pending', deliveryDate: day, products: tray.name, customerName: 'Example Customer',
+    qty: 3, amount: 475, status: 'assigned', business: 'MBM', agent: null, createdAt: received,
+    notes: null, parentDeliveryId: null, locality: 'Stanley', contact2: null,
+  }]
+  const panel = render()
+  expect(panel.html).not.toContain('being replaced by this exchange')
+  expect(panel.buttons.get('Create exchange')?.disabled).toBe(true)
+  props.salesTypeConfirmed = true
+  expect(render().buttons.get('Create exchange')?.disabled).toBe(false)
+  props.draft.sourceDeliveryId = 'pending'
+  expect(render().buttons.get('Create exchange')?.disabled).toBe(true)
+  expect(await controller.current!.submit()).toMatchObject({ ok: false })
+  expect(post).not.toHaveBeenCalled()
+})

@@ -515,7 +515,7 @@ describe('one-off held product question with a real conditional SQL reservation'
       await run()
       expect(send).not.toHaveBeenCalled()
     })
-    async function priceAfterGap(wa:boolean,history=true,oldQuote='Blue lamp is Rs 475. Free delivery.',text='Can you check the price of a product?') {
+    async function priceAfterGap(wa:boolean,history=true,oldQuote='Blue lamp is Rs 475. Free delivery.',text='Can you check the price of a product?',followUp=false) {
       const ctx=await review(wa,text)
       Object.assign(ctx.args.c.thread,{adId:'999',product:'Blue lamp',productId:'111',adClickedAt:when,
         snippet:text,messageCount:history?3:1})
@@ -532,7 +532,7 @@ describe('one-off held product question with a real conditional SQL reservation'
       await pg.query(`insert into inbox_ad_clicks(channel,page_id,phone_number_id,customer_id,ad_id,clicked_at)
         values($1,$2,$3,$4,'999',$5)`,[wa?'whatsapp':'messenger',wa?null:pageId,wa?phoneNumberId:null,person,when])
       if (!history) return ctx
-      const earlier=Date.parse(when)-3*86_400_000
+      const earlier=Date.parse(when)-(followUp?600_000:3*86_400_000)
       const previous=[
         {id:'old-in',text:'Price?',fromBusiness:false,attachments:[],createdAt:new Date(earlier-60_000).toISOString()},
         {id:'old-out',text:oldQuote,fromBusiness:true,attachments:[],createdAt:new Date(earlier).toISOString()},
@@ -554,8 +554,88 @@ describe('one-off held product question with a real conditional SQL reservation'
       await pg.query(`insert into inbox_reply_audits(id,thread_key,channel,business,user_id,created_at,origin,sent_text,order_action,customer_text)
         select 81,thread_key,channel,business,$1,$2,'ai',$3,'none','Price?' from inbox_ai_agent_actions where id=1`,
         [identity,previous[1].createdAt,oldQuote])
+      if (followUp) {
+        const first=previous[0].createdAt
+        ctx.args.c.thread.adClickedAt=first
+        await pg.query('update inbox_ad_clicks set clicked_at=$1',[first])
+        await pg.exec("update page_post_ads set ad_name='MBM - Blue lamp - 1'")
+        if (wa) {
+          await pg.query('update whatsapp_conversations set latest_ad_at=$1',[first])
+          await pg.exec(`update whatsapp_messages set ad_id=null,ad_source_type=null,raw=raw-'referral' where id='original';
+            update whatsapp_messages set ad_id='999',ad_source_type='ad',raw=raw||'{"referral":{"source_id":"999","source_type":"ad"}}' where id='old-in'`)
+        } else await pg.exec(`update messenger_messages set raw=raw-'referral' where mid='original';
+            update messenger_messages set raw=raw||'{"referral":{"ad_id":"999"}}' where mid='old-in'`)
+      }
       return ctx
     }
+    const quoteOne='Blue lamp is Rs 485, including free home delivery. Would you like to order one?'
+    const twoQuestion='Two please! How much will it cost?'
+    it.each([true,false])('verifies the previous AI invitation and current two-unit tier only once · WA %s',async wa=>{
+      const {run,state}=await priceAfterGap(wa,true,quoteOne,twoQuestion,true)
+      await pg.exec(`update products set bundle_prices='{"2":850}'`)
+      await pg.exec(`update inbox_ai_agent_actions set assist=jsonb_set(assist,'{order,amount}','485') where id=1`)
+      await previousCheck('history',{version:2,recheckOf:{reason:'unsafe',at:when}})
+      await run(0)
+      await pg.exec(`update inbox_ai_agent_actions set assist=jsonb_set(assist,'{heldReview,next}','"2000-01-01T00:00:00.000Z"') where id=1`)
+      await Promise.all([run(),run()])
+      expect(await state()).toMatchObject({decision:'sent',why:'price',reply_text:'Blue lamp — Rs 850 for 2 units, including free home delivery.'})
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0][1].body.audit).toMatchObject({orderAction:'none',sentOrder:null})
+      expect((await run()).checked).toBe(0)
+    })
+    it.each([
+      "update whatsapp_messages set raw=raw-'referral' where id='old-in'",
+      "update whatsapp_messages set ad_id='999' where id='original'",
+      "update inbox_reply_audits set origin='manual'",
+      "update inbox_ai_agent_actions set reply_text='Something else' where id=2",
+      "update products set price=495",
+      "update inbox_ai_agent_actions set assist=jsonb_set(assist,'{order,amount}','9999') where id=1",
+      "update inbox_ai_agent_actions set assist=jsonb_set(assist,'{order,qty}','5') where id=1",
+      "insert into deliveries values('assigned','50000000','')",
+      "insert into inbox_thread_marks select thread_key from inbox_ai_agent_actions where id=1",
+      "insert into recruitment.control values('{\"adIds\":[\"999\"]}')",
+      "update inbox_ai_agent_actions set assist=assist||'{\"deliveryPinCheck\":{\"state\":\"review\"}}' where id=1",
+    ])('cannot revive an unverified follow-up after the version change · %s',async sql=>{
+      const {run,state}=await priceAfterGap(true,true,quoteOne,twoQuestion,true)
+      await previousCheck('history',{version:2})
+      await pg.exec(sql)
+      await run()
+      await pg.exec(`update inbox_ai_agent_actions set assist=jsonb_set(assist,'{heldReview,at}','"2000-01-01T00:00:00.000Z"') where id=1`)
+      expect((await run()).checked).toBe(0)
+      expect(await state()).toMatchObject({decision:'held'})
+      expect(send).not.toHaveBeenCalled()
+    })
+    it.each(['set','bonus','wrong label','wrong deal','unreadable','unknown marker','wrong id','new reply','order','missing click'])(
+      'requires a native ad and the exact advertised offer on an incomplete WhatsApp price lookup · %s',async mode=>{
+        const {run,args,state}=await priceAfterGap(true,false)
+        const bonus=mode==='bonus'
+        const label=bonus?'Blue lamp - B1G1':'Blue lamp - Set of 3'
+        Object.assign(args.c.thread,{product:mode==='wrong label'?'Red lamp - Set of 3':label,adName:label})
+        await pg.exec(`update inbox_ai_agent_actions set reason='attachment_unread',
+          assist=assist||'{"code":"CONTEXT_INCOMPLETE","order":null,"error":"Review messages"}'`)
+        await previousCheck('unsafe',{version:2,...(mode==='unknown marker'?{extra:true}:{})})
+        await pg.exec(bonus?"update products set is_b1g1=true":"update products set price=0,bundle_prices='{\"3\":485}'")
+        await pg.query('update page_post_ads set ad_name=$1',[mode==='wrong deal'?'Blue lamp - B1G1':label])
+        if(mode==='unreadable') await pg.exec("update whatsapp_messages set raw=raw||'{\"location\":{}}'")
+        if(mode==='wrong id') await pg.exec("update page_post_ads set product_id='222'")
+        if(mode==='new reply') await pg.exec("insert into whatsapp_messages(phone_number_id,wa_id,id,direction,type,body,created_at) select phone_number_id,wa_id,'later','out','text','Hello',now() from whatsapp_messages")
+        if(mode==='order') await pg.exec("insert into deliveries values('pending','50000000','')")
+        if(mode==='missing click') await pg.exec("truncate inbox_ad_clicks")
+        await run()
+        if(mode==='set'||bonus) {
+          expect(await state()).toMatchObject({decision:'sent',why:'price',reply_text:bonus
+            ?'Blue lamp (Buy 1 Get 1 Free) — Rs 485.':'Blue lamp (Set of 3) — Rs 485.'})
+          expect(send).toHaveBeenCalledTimes(1)
+        } else expect(send).not.toHaveBeenCalled()
+      })
+    it('accepts the catalogue piece count for an exact advertised set',async()=>{
+      const {run,args,state}=await priceAfterGap(false,false,undefined,'Hello! Can I get more info on this?')
+      args.c.thread.product='Blue lamp - Set of 3'
+      await pg.exec(`update products set price=0,bundle_prices='{"3":485}'; update page_post_ads set ad_name='MBM - Blue lamp - Set of 3 - 1';
+        update inbox_ai_agent_actions set assist=jsonb_set(assist,'{order,qty}','3')`)
+      await run()
+      expect(await state()).toMatchObject({decision:'sent',why:'price',reply_text:'Blue lamp (Set of 3) — Rs 485.'})
+    })
     it.each([true,false])('quotes the verified ad and discount once on a first info request · WA %s',async wa=>{
       const {run,state}=await priceAfterGap(wa,false,undefined,wa?'Hello! Can I get more info on this?':'Hello! Can I get more info on this and price')
       await previousCheck('unsafe')

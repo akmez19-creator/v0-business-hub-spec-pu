@@ -10,6 +10,7 @@ import { ENQUIRY_GAP } from '@/lib/inbox/thread-subject'
 import type { UnifiedThread } from '@/lib/inbox/unified'
 import { connectInboxDatabase } from '@/lib/messenger/pg'
 import { checkedPrice, openingAdQuote } from './checked-price'
+import { quantityQuote } from './quantity-quote'
 import { jobReply, salesView } from '@/lib/recruitment/sales-guard'
 import { isRecruitmentAdName } from '@/lib/recruitment/routing'
 import { businessOfThread, REPLY_WINDOW_MS, type BusinessCode, type AgentConfig } from './contract'
@@ -17,7 +18,7 @@ import { sendReply, sendRequest, type AgentHttp } from './client'
 import { decide } from './gate'
 import { isProviderHold } from './provider-retry'
 import { directPriceRequest, discussed, heldClarification, openingAdQuestion } from './held-clarification'
-import { confirmReview, linkedItem, nextHolds, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
+import { confirmReview, linkedAdItem, nextHolds, recordReviews, reserveReview, type Finding, type HeldTurn, type LinkedItem } from './held-review-store'
 import type { Candidate } from './candidates'
 import { checkSalesAction, type SalesScope } from './sales-policy'
 import { verifySalesOffer } from './sales-offers'
@@ -35,6 +36,12 @@ const wait=(reason:'busy'|'capacity'|'verification'):Finding=>({status:'waiting'
 const protect=(reason:Extract<Finding,{status:'protected'}>['reason']):Finding=>({status:'protected',reason})
 const supported=new Set(['sales_offer_unverified','product_unmatched','reply_rejected','no_draft','attachment_unread','locality_unmatched'])
 
+// The WhatsApp standalone price probe uses CONTEXT_INCOMPLETE when its
+// first lookup fails. Only allow a fresh, single, native text proof below.
+const waPriceProbe=(t:HeldTurn)=>t.channel==='whatsapp' && t.reason==='attachment_unread' &&
+  t.assist?.code==='CONTEXT_INCOMPLETE' && !t.assist.order &&
+  /^can you check the price of a product[?]?$/i.test(t.customer_text??'')
+
 function preliminary(t:HeldTurn,opt:ReviewOptions):Finding|null {
   if (t.channel==='comment') return protect('public')
   if (t.newer) return protect(t.newer==='prior_reply'?'prior_reply':t.newer==='other_turn'?'other_turn':'history')
@@ -47,7 +54,7 @@ function preliminary(t:HeldTurn,opt:ReviewOptions):Finding|null {
   if (isProviderHold({decision:'held',reason:t.reason,reasonDetail:t.reason_detail})) return wait('verification')
   if (!supported.has(t.reason) || !t.assist || t.assist.afterSales!==false || t.assist.readyToOrder!==false ||
       t.assist.intent==='complaint' || t.assist.specGap || t.assist.liveWordingId || t.assist.addition ||
-      t.assist.code==='CONTEXT_INCOMPLETE' || t.assist.servedBy==='gemini') return protect('unsafe')
+      (t.assist.code==='CONTEXT_INCOMPLETE' && !waPriceProbe(t)) || t.assist.servedBy==='gemini') return protect('unsafe')
   const order=t.assist.order as Record<string,unknown>|null
   if (order && (order.salesType!=='sale' || order.notes || order.contact2 || order.region || order.sourceDeliveryId ||
       (order.contact1 && (t.channel!=='whatsapp' || order.contact1!==t.thread_key.slice(-8))))) return protect('order')
@@ -75,11 +82,13 @@ function cleanBurst(messages:LeadMessage[],t:HeldTurn,thread:UnifiedThread) {
   // The only permitted previous reply is our own verified quote to a
   // simple opening question. Never continue a staff exchange automatically.
   const index=messages.findIndex(m=>m.fromBusiness)
+  const quoteFollowUp=!restarted && index===1 && messages.length===3 && openingAdQuestion([messages[0].text])
   if (index!==-1 && (index!==1 || messages.slice(2).some(m=>m.fromBusiness) ||
-      !directPriceRequest([messages[0].text]))) return null
+      (!directPriceRequest([messages[0].text]) && !quoteFollowUp))) return null
   const previousOutbound=messages[index]?.text??null
   const textOnlyPrice=t.reason==='attachment_unread' && !last.attachments.length
   const strictPrice=restarted || textOnlyPrice
+  if (waPriceProbe(t) && (!textOnlyPrice || messages.length!==1)) return null
   if (strictPrice) {
     const assist=t.assist
     const order=assist?.order as {qty?:number}|null
@@ -88,12 +97,12 @@ function cleanBurst(messages:LeadMessage[],t:HeldTurn,thread:UnifiedThread) {
         messages.some(m=>m.attachments.length || m.reaction!=null) || !directPriceRequest([last.text]) ||
         (!restarted && messages.length!==1) || (restarted && (!discussed(thread.product,previousOutbound) ||
           !/\b(?:rs|mur)\s*[1-9]/i.test(previousOutbound??''))) ||
-        (textOnlyPrice ? assist?.code!=='ATTACHMENT_UNREAD' : !!assist?.code) ||
+        (textOnlyPrice ? assist?.code!=='ATTACHMENT_UNREAD' && !waPriceProbe(t) : !!assist?.code) ||
         assist?.deliveryPinCheck || assist?.addressReview || (assist?.unmatched as {locality?:unknown}|null)?.locality ||
         (assist?.intent!=null && !['price_enquiry','other'].includes(String(assist.intent))) ||
         (order?.qty!=null && order.qty!==1)) return null
   }
-  return {prior:restarted?null:previousOutbound,previousOutbound,strictPrice,textOnlyPrice,
+  return {prior:restarted?null:previousOutbound,previousOutbound,strictPrice,textOnlyPrice,quoteFollowUp,
     texts:messages.slice(index+1).map(m=>m.text),attachment:!!last.attachments.length}
 }
 
@@ -129,39 +138,66 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
     const elapsed=Date.parse((burst.strictPrice?messages.at(-1)!:messages[0]).createdAt!)-Date.parse(thread.adClickedAt??'')
     if (!thread.product || !thread.productId || !Number.isFinite(elapsed) || elapsed < -60_000 || elapsed>600_000 ||
         thread.adHistory?.some(a=>a.adId!==thread.adId || (a.productId && a.productId!==thread.productId))) return protect('history')
-    item=await linkedItem(db,thread.adId,business.pageId,thread.productId,thread.product)
+    item=await linkedAdItem(db,thread.adId,business.pageId,thread.productId)
     if (!item) return wait('verification')
+    if (thread.product!==item.name && !(openingAdQuote(item,thread.product) &&
+        (item.is_b1g1 || Number(item.price)===0))) return protect('history')
   } else if (thread.adHistory?.length || thread.adName || thread.campaignName || thread.campaignId || thread.product ||
       thread.productId || thread.adClickedAt) return protect('history')
   const original=t.assist?.order as Record<string,unknown>|null
+  const displayLabel=item && thread.product!==item.name
+  const previous=t.assist?.heldReview as {version?:number,status?:string,priceOnly?:boolean}|undefined
+  const priceOnly=displayLabel || previous?.priceOnly || (previous?.version===2 && previous.status==='protected')
   if ((original?.productId && original.productId!==item?.id) ||
-      (original?.productName && original.productName!==item?.name)) return protect('unsafe')
+      (original?.productName && original.productName!==item?.name &&
+        !(displayLabel && original.productName===thread.product))) return protect('unsafe')
 
   let response=heldClarification({...burst,reason:t.reason,product:item?.name??null})
   let scope:SalesScope={kind:'support'}
-  const opening=messages.length===1 && thread.messageCount===1 && thread.snippet.trim()===messages[0].text.trim() &&
+  const cleanText=thread.messageCount===messages.length && thread.snippet.trim()===messages.at(-1)!.text.trim() &&
+    messages.every(m=>!m.attachments.length && m.reaction==null) &&
     !t.assist?.code && !t.assist?.deliveryPinCheck && !t.assist?.addressReview &&
-    !(t.assist?.unmatched as {locality?:unknown}|null)?.locality &&
-    (original?.qty==null || original.qty===1) &&
+    !(t.assist?.unmatched as {locality?:unknown}|null)?.locality
+  const opening=messages.length===1 && cleanText &&
+    (original?.qty==null || original.qty===1 || (item && original.qty===openingAdQuote(item,thread.adName)?.qty)) &&
     (t.assist?.intent==null || ['price_enquiry','other','product_enquiry'].includes(String(t.assist.intent)))
   const info=opening && openingAdQuestion(burst.texts)
-  if (item && !burst.attachment && !burst.prior && (info || directPriceRequest(burst.texts)) &&
-      (burst.textOnlyPrice || ['sales_offer_unverified','no_draft','reply_rejected'].includes(t.reason)) &&
-      !(t.assist?.unmatched as {product?:string}|undefined)?.product && !t.assist?.notice && (burst.textOnlyPrice || !t.assist?.error)) {
-    const verified=info ? openingAdQuote(item,thread.adName) :
+  const quoteAllowed=!t.assist?.deliveryPinCheck && !t.assist?.addressReview &&
+    !(t.assist?.unmatched as {product?:string}|undefined)?.product && !t.assist?.notice &&
+    (burst.textOnlyPrice || !t.assist?.error) &&
+    (burst.textOnlyPrice || ['sales_offer_unverified','no_draft','reply_rejected'].includes(t.reason))
+  // Only one original ad turn, or an audited AI offer followed by one
+  // quantity question. Never inherit a price from that previous message.
+  const quantity=item && cleanText && quoteAllowed && !burst.strictPrice &&
+    (messages.length===1 || (messages.length===3 && burst.prior)) &&
+    !original?.deliveryDate &&
+    (t.assist?.intent==null || ['price_enquiry','other','product_enquiry','order'].includes(String(t.assist.intent)))
+    ? quantityQuote(item,thread.adName,messages.at(-1)!.text,burst.prior) : null
+  if (item && quantity) {
+    const one=openingAdQuote(item,thread.adName)
+    if (!one || (original?.amount && original.amount!==one.amount && original.amount!==quantity.amount) ||
+        (original?.qty!=null && ![1,2,one.qty,quantity.qty].includes(Number(original.qty)))) return protect('unsafe')
+    response={kind:'price',text:quantity.reply}
+    scope={kind:'offer',productId:item.id,productName:item.name,amount:quantity.amount,qty:quantity.qty,requiredAdId:thread.adId,labels:[]}
+  } else if (burst.quoteFollowUp) return protect('history')
+  else if (item && !burst.attachment && !burst.prior && (info || directPriceRequest(burst.texts)) &&
+      quoteAllowed) {
+    const verified=info || priceOnly || waPriceProbe(t) ? openingAdQuote(item,thread.adName) :
       checkedPrice(item,thread.adName) ?? (opening ? openingAdQuote(item,thread.adName) : null)
     if (verified) {
       response={kind:'price',text:verified.reply}
       scope={kind:'offer',productId:item.id,productName:item.name,amount:verified.amount,qty:verified.qty,requiredAdId:thread.adId,labels:[]}
     } else if (!response) return protect('unsafe')
   }
-  if (!response || (burst.strictPrice && response.kind!=='price')) return protect('unsafe')
+  if (!response || ((priceOnly || burst.strictPrice) && response.kind!=='price') ||
+      (priceOnly && !burst.strictPrice && !cleanText)) return protect('unsafe')
   const {text,kind}=response
   // Recovery for a newly supported offer must come from the original
   // referral. Never apply this path to a multi-part or mixed request.
-  const referralPrice=kind==='price' && (info || item?.is_b1g1 || Object.keys(item?.bundle_prices??{}).length>0 ||
+  const referralPrice=kind==='price' && (priceOnly || quantity || info || item?.is_b1g1 || Object.keys(item?.bundle_prices??{}).length>0 ||
     t.customer_text?.toLowerCase().includes('check the price of a product'))
-  if (referralPrice && !burst.strictPrice && messages.length!==1) return protect('history')
+  const quantityFollowUp=!!quantity && messages.length===3
+  if (referralPrice && !burst.strictPrice && messages.length!==1 && !quantityFollowUp) return protect('history')
   const gate=decide({channel:t.channel,business:t.business,thread,ordersEnabled:false,openOrders:0,previousOutbound:burst.previousOutbound,
     today:opt.today,assist:{success:true,reply:text,readyToOrder:false,salesScope:scope}})
   if (gate.kind!=='send' || gate.order || gate.reply!==text) return protect('unsafe')
@@ -173,7 +209,8 @@ async function checkTurn(db:Client,t:HeldTurn,opt:ReviewOptions):Promise<Result>
   const request=sendRequest(thread,text,audit)
   if ('error' in request || Date.now()+75_000>=opt.deadline) return wait('verification')
   const claim=randomUUID()
-  if (!await reserveReview(db,t,messages,opt.identity,claim,kind,item,thread.adId,business.pageId,burst.strictPrice || !!referralPrice)) return wait('verification')
+  if (!await reserveReview(db,t,messages,opt.identity,claim,kind,item,thread.adId,business.pageId,
+      burst.strictPrice || !!referralPrice,quantityFollowUp)) return wait('verification')
   try {
     const {ok,body}=await sendReply(opt.http,request)
     if (!ok || body?.success!==true || body.error || body.warning || body.viaPrivateReply || body.usedHumanAgentTag ||

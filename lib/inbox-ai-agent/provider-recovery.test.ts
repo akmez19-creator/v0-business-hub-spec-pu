@@ -6,7 +6,7 @@ import { runAiAgentPass } from './runtime'
 import { holdKey } from './provider-retry'
 
 const io = vi.hoisted(() => ({
-  comments:vi.fn(), record: vi.fn(), amend: vi.fn(), draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
+  heldThread:vi.fn(), comments:vi.fn(), record: vi.fn(), amend: vi.fn(), draft: vi.fn(), send: vi.fn(), settle: vi.fn(), claim: vi.fn(), waiting: vi.fn(),
   liveRule: vi.fn(), reserve: vi.fn(), verifyFirst: vi.fn(), heads: vi.fn(), fresh: vi.fn(), released: vi.fn(), manual: vi.fn(),
   deep: vi.fn(), whatsapp: vi.fn(), contacts: vi.fn(), read: vi.fn(), markRead: vi.fn(), release: vi.fn(),
   forbidden: vi.fn(() => { throw new Error('No network, fresh orders or unrelated business operations in recovery checks') }),
@@ -22,7 +22,7 @@ vi.mock('./identity', () => ({ ensureAiAgentUser: async () => ({ userId: 'agent'
 vi.mock('./session', () => ({ agentBaseUrl: () => 'https://example.invalid', mintAgentSession: async () => ({ userId: 'agent', cookieHeader: '' }) }))
 vi.mock('@/lib/facebook/rate-pause', () => ({ metaRecentlyPaused: async () => false }))
 vi.mock('@/lib/messenger/cache', () => ({
-  listCachedMessages: io.read, listSalesCachedMessages: io.deep,
+  findHeldMessengerConversation:io.heldThread, listCachedMessages: io.read, listSalesCachedMessages: io.deep,
   findCachedCustomerConversations: async ({ psid }: { psid: string }) => turns.filter(t => t.psid === psid).map(t => t.row),
 }))
 vi.mock('@/lib/messenger/store', () => ({ markMessengerRead: io.markRead }))
@@ -725,4 +725,35 @@ it.each(['503', 'malformed', 'timeout', 'proposal', 'unstamped', 'undated'])('ho
   expect(io.amend).not.toHaveBeenCalled()
   expect(io.send).not.toHaveBeenCalled()
   expect(io.markRead).not.toHaveBeenCalled()
+})
+
+it('uses scoped click hydration for a held Messenger turn outside the Lead Desk page',async()=>{
+  vi.stubEnv('VERCEL_ENV','production')
+  const held=customer(50,20,false)
+  turns=[]
+  io.heldThread.mockResolvedValue({...held.row, adId:'999', product:'Lamp', productId:'123',
+    adClickedAt:held.row.updatedTime, adHistory:[{adId:'999',adName:'Lamp',clickedAt:held.row.updatedTime}]})
+  io.read.mockResolvedValueOnce(held.messages)
+  io.verifyFirst.mockResolvedValueOnce({rows:[{
+    id:'50',business:'MBM',channel:'messenger',thread_key:held.hold.threadKey,
+    inbound_message_id:held.hold.inboundMessageId,customer_text:held.row.snippet,reason:'sales_offer_unverified',
+    inbound_at:new Date(held.hold.inboundAt),assist:{afterSales:false,readyToOrder:false},version:'1',guarded:false,newer:null,
+  }]}).mockResolvedValue({rows:[]})
+  io.comments.mockResolvedValue([])
+  await runAiAgentPass('cron',{reviewHeld:true})
+  expect(io.heldThread).toHaveBeenCalledWith(pageId,held.psid)
+  // The ad, page and catalogue id identify the row. A display label by
+  // itself is insufficient and the missing row here must stop the reply.
+  expect(io.verifyFirst).toHaveBeenCalledWith(expect.stringContaining('from public.products'),['999',pageId,'123'])
+  expect(io.send).not.toHaveBeenCalled()
+})
+
+it('retains addition and pin review flags without copying the raw pin into the hold',async()=>{
+  const draft=response('openai')
+  io.draft.mockResolvedValueOnce({...draft,body:{...draft.body,addition:true,deliveryPinCheck:{state:'review',detail:'Check',coordinates:[1,2]}}})
+  await pass()
+  const assist=io.settle.mock.calls[0][1].assist
+  expect(assist.addition).toBe(true)
+  expect(assist.deliveryPinCheck).toEqual({state:'review'})
+  expect(io.send).not.toHaveBeenCalled()
 })

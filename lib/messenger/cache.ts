@@ -281,6 +281,41 @@ export async function findCachedCustomerConversations(
   }
 }
 
+/** Held Sales turns outside the list need the same click evidence as a
+ * visible conversation. Keep every click scoped to this exact Page and PSID.
+ * A different ad, an absent click or a truncated history cannot prove a quote. */
+export async function findHeldMessengerConversation(pageId: string, psid: string) {
+  const db = await connectInboxDatabase()
+  try {
+    type Click = { ad_id: string; ad_name: string | null; clicked_at: string }
+    const { rows } = await db.query<ConversationRow & { clicks: Click[] }>(`
+      select ${COLUMNS}, coalesce((
+        select jsonb_agg(h order by h.clicked_at desc) from (
+          select k.ad_id, k.ad_name, k.clicked_at from public.inbox_ad_clicks k
+          where k.channel='messenger' and k.page_id=c.page_id and k.customer_id=c.psid
+          order by k.clicked_at desc limit 65
+        ) h
+      ), '[]'::jsonb) as clicks
+      from public.messenger_conversations c where c.page_id=$1 and c.psid=$2`, [pageId, psid])
+    if (rows.length !== 1 || rows[0].clicks.length > 64) return null
+    const row = rows[0]
+    const adHistory: ThreadAdClick[] = row.clicks.map(click => ({
+      adId: click.ad_id, adName: click.ad_name, clickedAt: click.clicked_at,
+      product: click.ad_id === row.ad_id ? row.product : null,
+      productId: click.ad_id === row.ad_id ? row.product_id : null,
+    }))
+    return {
+      ...toConversation({
+        ...row,
+        last_message_at: row.last_message_at ? new Date(row.last_message_at).toISOString() : null,
+        done_at: row.done_at ? new Date(row.done_at).toISOString() : null,
+      }),
+      adClickedAt: row.ad_id && adHistory[0]?.adId === row.ad_id ? adHistory[0].clickedAt : null,
+      adHistory,
+    }
+  } finally { await db.end().catch(() => {}) }
+}
+
 /** Resolve either id form back to the (page_id, psid) the messages table uses. */
 export async function resolveThread(
   id: string,

@@ -4,7 +4,7 @@ import { cancellationInHistory, recentSnapshot, salesHistoryView, sameHistory } 
 import { isCancellationRequest } from '@/lib/inbox/cancellation-review'
 import { reviewMatches } from '@/lib/inbox/address-review'
 import { claimedOrderQuantity } from '@/lib/inbox/quantity-change-review'
-import { findCachedCustomerConversations, listCachedMessages, listSalesCachedMessages } from '@/lib/messenger/cache'
+import { findCachedCustomerConversations, findHeldMessengerConversation, listCachedMessages, listSalesCachedMessages } from '@/lib/messenger/cache'
 import { markMessengerRead } from '@/lib/messenger/store'
 import { listContactsForScopes, listMessages, listSalesMessages, markRead } from '@/lib/whatsapp/store'
 import { fromMessenger, fromWhatsApp, type UnifiedThread } from '@/lib/inbox/unified'
@@ -65,10 +65,11 @@ export type PassOptions = {
 const THREAD_KEY = /^(messenger|whatsapp):(\d{5,30}):(\d{5,30})$/
 
 /** The inbox thread behind an action row's key, read the way the Lead Desk reads it. Null when the channel cache no longer has it. */
-async function threadFromKey(key: string): Promise<UnifiedThread | null> {
+async function threadFromKey(key: string, heldReview = false): Promise<UnifiedThread | null> {
   const [, channel, owner, customer] = THREAD_KEY.exec(key) ?? []
   if (channel === 'messenger') {
-    const [row] = await findCachedCustomerConversations({ pageId: owner, psid: customer })
+    const row = heldReview ? await findHeldMessengerConversation(owner, customer)
+      : (await findCachedCustomerConversations({ pageId: owner, psid: customer }))[0]
     return row ? { ...fromMessenger(row), key } : null
   }
   if (channel === 'whatsapp') {
@@ -217,7 +218,7 @@ export async function runAiAgentPass(trigger: 'cron' | 'webhook' | 'manual', opt
         const {results,checked}=await reviewSalesHolds({
           http,identity:identity.userId,today,deadline:Math.min(started+budgetMs,early?Date.now()+90_000:Infinity),limit,
           configs,businesses:reviewBusinesses,remaining:counts,queued:new Map(queued.map(c=>[c.key,c])),presence,paused,
-          released:owned,resolve:threadFromKey,read:readTranscript,mark:markHandled,
+          released:owned,resolve:key=>threadFromKey(key,true),read:readTranscript,mark:markHandled,
         })
         for (const result of results) {
           remaining.set(result.business,remaining.get(result.business)!-1)
@@ -798,6 +799,9 @@ async function openOrderPlan(http: AgentHttp, order: AssistOrder, reply: string,
 
 function snapshotOf(assist: AssistResponse): AssistSnapshot {
   return {
+    // A held turn keeps its stop signals without copying coordinates or pin details.
+    ...(assist.addition ? { addition: true } : {}),
+    ...(assist.deliveryPinCheck ? { deliveryPinCheck: { state: assist.deliveryPinCheck.state } } : {}),
     addressReview: assist.addressReview,
     intent: assist.intent ?? null,
     readyToOrder: assist.readyToOrder === true,

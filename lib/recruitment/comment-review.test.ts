@@ -8,6 +8,7 @@ import { reviewJobComments } from './comment-review'
 const io = vi.hoisted(() => ({
   connect: vi.fn(), send: vi.fn(), get: vi.fn(), post: vi.fn(), page: vi.fn(), paused: vi.fn(),
 }))
+vi.mock('server-only', () => ({}))
 vi.mock('@/lib/messenger/pg', () => ({ connectInboxDatabase: io.connect }))
 vi.mock('@/lib/facebook/graph', () => ({ fbGet: io.get, fbWrite: io.post }))
 vi.mock('@/lib/facebook/messages', () => ({ getInboxPage: io.page, sendPrivateReply: io.send }))
@@ -223,7 +224,32 @@ it('checks the registered post-to-ad link when the comment lacks its own attribu
   expect(await run()).toEqual([{business:'MBM',status:'sent'}])
 })
 
-it.each([null,{heldReview:publicReview}])('only converts an exact pre-draft recruitment redirect %j',async assist=>{
+const versionedReview = { ...publicReview, version: 2 }
+
+it('converts a version 2 public Sales hold once, preserving the review and waiting for the private receipt', async () => {
+  await hold('sales_offer_unverified', detail, { ...snapshot, heldReview: versionedReview })
+  expect(await run()).toEqual([{ business: 'MBM', status: 'sent' }])
+  expect(await run()).toEqual([])
+  expect(io.send).toHaveBeenCalledOnce()
+  expect(io.post).toHaveBeenCalledOnce()
+  expect(io.send.mock.invocationCallOrder[0]).toBeLessThan(io.post.mock.invocationCallOrder[0])
+  expect((await pg.query("select assist#>'{originalHold,assist,heldReview}' as review from inbox_ai_agent_actions")).rows)
+    .toEqual([{ review: versionedReview }])
+})
+
+it.each([
+  { version: '2' }, { version: null }, { version: 1 }, { version: 3 }, { version: [2] },
+  { version: 2, recheckOf: { reason: 'public', at: publicReview.at } }, { version: 2, extra: null },
+  { version: 2, status: 'waiting' }, { version: 2, reason: 'uncertain' },
+])('protects an unrecognised review marker %j', async delta => {
+  await hold('sales_offer_unverified', detail, { ...snapshot, heldReview: { ...publicReview, ...delta } })
+  expect(await run()).toEqual([])
+  expect(io.get).not.toHaveBeenCalled()
+  expect(io.send).not.toHaveBeenCalled()
+  expect(io.post).not.toHaveBeenCalled()
+})
+
+it.each([null,{heldReview:publicReview},{heldReview:versionedReview}])('only converts an exact pre-draft recruitment redirect %j',async assist=>{
   await hold('agent_has_it',redirect,assist)
   expect(await run()).toEqual([{business:'MBM',status:'sent'}])
   expect(io.send).toHaveBeenCalledOnce()
@@ -257,8 +283,8 @@ it('never reuses a changed version even with otherwise eligible text',async()=>{
   expect(io.send).not.toHaveBeenCalled()
 })
 
-it('keeps a failed private attempt reserved when reusing an earlier hold',async()=>{
-  await hold()
+it.each([publicReview, versionedReview])('keeps a failed private attempt reserved when reusing an earlier hold %j',async heldReview=>{
+  await hold('sales_offer_unverified', detail, { ...snapshot, heldReview })
   io.send.mockRejectedValueOnce(Error('uncertain'))
   expect(await run()).toEqual([{business:'MBM',status:'uncertain'}])
   expect(await run()).toEqual([])
