@@ -335,15 +335,16 @@ describe('one-off held product question with a real conditional SQL reservation'
       const {args,recover}=await held(wa,text)
       const mark=vi.fn(async()=>{})
       const read=vi.fn<Parameters<typeof reviewSalesHolds>[0]['read']>(async()=>({messages:args.messages,readVersion:null}))
+      const resolve=vi.fn(async (key:string)=>key===args.c.key?args.c.thread:null)
       const run=(limit=6)=>reviewSalesHolds({
         identity,http,deadline:Date.now()+200_000,limit,today:args.today,queued:new Map(),paused:new Set(),
         presence:new Map(),released:new Set(),businesses:[business.code],
         configs:{[business.code]:{channels:{messenger:true,whatsapp:true},mode:'live'}} as unknown as Parameters<typeof reviewSalesHolds>[0]['configs'],
-        remaining:new Map([[business.code,5]]),read,mark,resolve:async k=>k===args.c.key?args.c.thread:null,
+        remaining:new Map([[business.code,5]]),read,mark,resolve,
       })
       const state=async()=> (await pg.query(`select decision,reason,assist#>>'{heldReview,status}' as status,
         assist#>>'{heldReview,reason}' as why,reply_text from inbox_ai_agent_actions where id=1`)).rows[0]
-      return {run,mark,read,state,args,recover}
+      return {run,mark,read,state,args,recover,resolve}
     }
     async function previousCheck(reason:string,extra:Record<string,unknown>={}) {
       const finding={status:'protected',reason,at:when,...extra}
@@ -366,6 +367,98 @@ describe('one-off held product question with a real conditional SQL reservation'
       expect((await run()).checked).toBe(0)
       expect(await state()).toMatchObject({reason:'sales_offer_unverified',status:'protected',why:'unsafe'})
       expect(read).toHaveBeenCalledTimes(1)
+      expect(send).not.toHaveBeenCalled()
+    })
+    async function makeRetryDue() {
+      await pg.exec(`update inbox_ai_agent_actions set assist=jsonb_set(assist,'{heldReview,next}','"2000-01-01T00:00:00.000Z"')
+        where id=1 and assist#>>'{heldReview,status}'='waiting'`)
+    }
+    it('keeps the previous price-only restriction when the send budget expires during the read',async()=>{
+      const {run,state,read,args}=await returningBuyer(true)
+      await previousCheck('history',{version:3})
+      const now=Date.now()
+      const clock=vi.spyOn(Date,'now').mockReturnValue(now)
+      read.mockImplementationOnce(async()=>{
+        clock.mockReturnValue(now+126_000) // 74 seconds remain, less than the send reserve.
+        return {messages:args.messages,readVersion:null}
+      })
+      try { await run() } finally { clock.mockRestore() }
+      expect(await state()).toMatchObject({decision:'held',reason:'sales_offer_unverified',status:'waiting',why:'capacity'})
+      const row=(await pg.query<{review:Record<string,unknown>}>("select assist->'heldReview' as review from inbox_ai_agent_actions where id=1")).rows[0]
+      expect(row.review).toMatchObject({priceOnly:true,requiresOlderAd:true,recheckOf:{reason:'history',at:when}})
+      expect(row.review).not.toHaveProperty('claimId')
+      expect(send).not.toHaveBeenCalled()
+      expect((await run()).checked).toBe(0)
+      await makeRetryDue()
+      await Promise.all([run(),run()])
+      expect(await state()).toMatchObject({decision:'sent',why:'price',reply_text:'Blue lamp — Rs 485.'})
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0][1].body.audit).toMatchObject({orderAction:'none',sentOrder:null})
+    })
+    it('still requires the older ad after a version 3 check waited for a transcript',async()=>{
+      const {run,state,read,args}=await returningBuyer(false,false)
+      await previousCheck('history',{version:3})
+      read.mockRejectedValueOnce(new Error('temporary read failure'))
+      await run()
+      expect(await state()).toMatchObject({status:'waiting',why:'verification'})
+      // The latest ad alone would otherwise be a valid first-contact price question.
+      Object.assign(args.c.thread,{adHistory:[]})
+      await pg.exec("delete from inbox_ad_clicks where ad_id='888'; delete from messenger_ad_refs where ad_id='888'")
+      await makeRetryDue()
+      await run()
+      expect(await state()).toMatchObject({decision:'held',status:'protected',why:'history'})
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(send).not.toHaveBeenCalled()
+    })
+    it('shares the two retries across thread and transcript errors, even with an intervening delay',async()=>{
+      const {run,state,resolve,read}=await review()
+      resolve.mockRejectedValueOnce(new Error('thread read interrupted'))
+      await run()
+      expect(read).not.toHaveBeenCalled()
+      expect(await state()).toMatchObject({status:'waiting',why:'verification'})
+      await makeRetryDue()
+      await run(0)
+      expect(await state()).toMatchObject({status:'waiting',why:'capacity'})
+      read.mockRejectedValue(new Error('transcript read interrupted'))
+      for (let i=0;i<2;i++) {
+        await makeRetryDue()
+        await run()
+      }
+      expect(await state()).toMatchObject({status:'protected',why:'history'})
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(send).not.toHaveBeenCalled()
+    })
+    it('retries a failed transcript read just twice without claiming or sending the old hold',async()=>{
+      const {run,state,read,mark}=await review()
+      await previousCheck('unsafe')
+      read.mockRejectedValue(new Error('temporary read failure'))
+      for (let attempt=1;attempt<=3;attempt++) {
+        expect((await run()).checked).toBe(1)
+        expect(await state()).toMatchObject({decision:'held',reason:'sales_offer_unverified',
+          status:attempt<3?'waiting':'protected',why:attempt<3?'verification':'history'})
+        const row=(await pg.query<{review:Record<string,unknown>}>("select assist->'heldReview' as review from inbox_ai_agent_actions where id=1")).rows[0]
+        expect(row.review).not.toHaveProperty('claimId')
+        expect((await run()).checked).toBe(0)
+        await makeRetryDue()
+      }
+      expect((await run()).checked).toBe(0)
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(send).not.toHaveBeenCalled()
+      expect(mark).not.toHaveBeenCalled()
+    })
+    it.each([
+      ['changed customer text',"update messenger_messages set body='Please cancel' where mid='original'"],
+      ['staff reply',"insert into messenger_messages select page_id,psid,'staff','out','Answered' from messenger_messages"],
+    ])('checks for a %s after the original transcript read failed',async(_,sql)=>{
+      const {run,state,read}=await review()
+      await previousCheck('history')
+      read.mockRejectedValueOnce(new Error('temporary read failure'))
+      await run()
+      expect(await state()).toMatchObject({status:'waiting',why:'verification'})
+      await pg.exec(sql)
+      await makeRetryDue()
+      expect((await run()).checked).toBe(1)
+      expect(await state()).toMatchObject({decision:'held',reason:'sales_offer_unverified',status:'protected'})
       expect(send).not.toHaveBeenCalled()
     })
     it('retains the old finding across capacity deferral and stops after a failed native check',async()=>{
