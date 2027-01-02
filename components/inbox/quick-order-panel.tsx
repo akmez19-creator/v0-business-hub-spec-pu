@@ -11,7 +11,10 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
-import { beginAnotherOrder, readInbox, type OrderOperation, type RecordSeedFields } from './inbox-session'
+import { beginAnotherOrder, readInbox, type OrderOperation, type OrderResult, type RecordSeedFields } from './inbox-session'
+import { pairUnitLabel, quotePair } from '@/lib/orders/quick-pair'
+import { initialPairQuantity, paidLabel, pairMessage, pairReceipt, rupees, type PairDraft } from './quick-pair'
+import { isOurBusinessLine, localContactDigits } from '@/lib/orders/quick-order'
 import useSWR from 'swr'
 import { Check, Copy, Loader2, PackagePlus, Sparkles, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -149,13 +152,14 @@ export function QuickOrderPanel({
   /** Values the AI read but could not match to the catalogue. */
   unmatched?: { product: string | null; locality: string | null } | null
   addressReview?: AddressReview | null
-  onOrderCreated: (result: { proformaLink: string | null }) => void
+  onOrderCreated: (result: OrderResult) => void
   /** Details recorded on this number's last delivery; the session fills only empty, untouched fields. */
   onPrefill: (fields: RecordSeedFields) => void
   /** Append an existing order's receipt link to the reply being written. */
   onInsertReceipt?: (url: string) => void
 }) {
-  const { saving, created, previousCreated, business } = operation
+  const { saving, created, previousCreated, business, pair, pairUnverified } = operation
+  const [reviewed, setReviewed] = useState<string | null>(null)
   const submitting = useRef(false)
   const setSaving = (value: boolean) => onOperationChange((state) => ({ ...state, saving: value }))
   const setCreated = (value: OrderOperation['created']) => onOperationChange((state) => ({ ...state, created: value }))
@@ -255,7 +259,7 @@ export function QuickOrderPanel({
   // and the locality list are both here. Keyed on the delivery id so a re-render
   // never re-applies; the session helper is a no-op for anything already filled.
   const lookup = localMobile(draft.contact1) ?? (thread.channel === 'whatsapp' ? localMobile(thread.recipientId) : null)
-  const { data: record, mutate: mutateRecord } = useCustomerRecord(lookup, draft.customerName?.trim() || thread.name)
+  const { data: record, mutate: mutateRecord, isValidating: checkingRecord, error: recordError } = useCustomerRecord(lookup, draft.customerName?.trim() || thread.name)
   const lastDelivery = record?.lastDelivery ?? null
   const openOrders = record?.openOrders ?? []
   const orderBusiness = operation.business || pageCode || null
@@ -263,7 +267,7 @@ export function QuickOrderPanel({
   // Check the named customer before the open order can seed another person's
   // details. Keep all original rows visible for duplicate checks.
   const recipient = draft.customerName?.trim() || thread.name
-  const candidate = created || isFollowUp ? null : primaryOpenOrder(openOrders, today, orderBusiness)
+  const candidate = created || isFollowUp || pair ? null : primaryOpenOrder(openOrders, today, orderBusiness)
   const differentCustomer = differentRecipients(recipient, candidate?.customerName)
   const addOnTarget = differentCustomer ? null : candidate
   const hasCurrentDrop = Boolean(addOnTarget)
@@ -335,6 +339,7 @@ export function QuickOrderPanel({
   // reply changes (Marie-Ange, 9 Oct: new Sun Protection Sleeves were going to
   // "update" her 31 Aug Spatula Tongs).
   const liveOrders = amendableOrders(openOrders, today)
+  const pairConflict = liveOrders.some(o => !business || !o.business || o.business === business)
   const staleOpen = openOrders.filter(o => !liveOrders.includes(o) && !o.parentDeliveryId)
   // Same product as a live open line is the duplicate case, not an add-on.
   // (An exchange is the same product by definition, so it is never a duplicate.)
@@ -346,7 +351,7 @@ export function QuickOrderPanel({
   // product, else the only live root order on the number. Rows missed in the
   // last week count here (rescheduling one is exactly the point), unlike the
   // add-on target which must still be ahead.
-  const proposedAmendment = created || isFollowUp
+  const proposedAmendment = created || isFollowUp || pair
     ? null
     : (product ? liveOrders.find(o => (o.products ?? '').trim().toLowerCase() === product.name.trim().toLowerCase()) : undefined)
       ?? (() => {
@@ -507,8 +512,43 @@ export function QuickOrderPanel({
   })()
   if (closedDay) missing.push(`another delivery date (${deliveryDayLabel(draft.deliveryDate)} is ${closedDay})`)
 
-  const submit = async (): Promise<{ ok: boolean; error?: string; dateMoved?: { from: string; to: string } }> => {
+  const second = pair ? products.find(p => p.id === pair.second.productId) : null
+  const quote = pair ? quotePair(products, [{ productId: draft.productId ?? '', qty: pair.firstQty }, pair.second]) : null
+  const basket = quote && 'lines' in quote ? quote : null
+  const editPair = (next?: PairDraft) => {
+    if (readOnly || saving || pairUnverified || created) return
+    setReviewed(null)
+    setSubmitError(null)
+    onOperationChange(state => ({ ...state, pair: next }))
+  }
+  if (pair && !created) {
+    if (isFollowUp || draft.sourceDeliveryId) missing.push('a new sale')
+    if (!draft.deliveryDate) missing.push('delivery date')
+    if (!pair.second.productId) missing.push('second product')
+    else if (quote && 'error' in quote) missing.push(quote.error)
+    if (draft.contact1.trim() && (!localContactDigits(draft.contact1) || isOurBusinessLine(draft.contact1))) missing.push('a valid customer phone')
+    if (draft.contact2.trim() && (!localContactDigits(draft.contact2) || isOurBusinessLine(draft.contact2))) missing.push('a valid alternate phone')
+    if (lookup && (checkingRecord || !record || recordError)) missing.push('a successful open order check')
+    if (pairConflict) missing.push('check the existing order first. Use the add-on option for an extra item')
+    if (aiPending) missing.push('the current conversation check')
+    if (pairUnverified) missing.push('verification of the last save')
+  }
+  // A review only applies to these exact prices, customer details and latest conversation.
+  const reviewKey = pair && basket && !missing.length && !readOnly
+    ? JSON.stringify([thread.key, thread.updatedAt, thread.adId, thread.productId, customerMessages?.length, customerMessages?.slice(-3),
+        draft, business, pair, basket]) : null
+  const reviewedBoth = Boolean(reviewKey && reviewed === reviewKey)
+  useEffect(() => { setReviewed(key => key === reviewKey ? key : null) }, [reviewKey])
+  const uncertainPair = () => {
+    const error = 'Could not verify both products. Check the order history before trying again.'
+    onOperationChange(state => ({ ...state, pairUnverified: true }))
+    void mutateRecord().catch(() => {})
+    return { ok: false, error }
+  }
+
+  const submit = async (manualPair = false): Promise<{ ok: boolean; error?: string; dateMoved?: { from: string; to: string } }> => {
     if (created) return { ok: true }
+    if (pair && (!manualPair || !reviewedBoth || !basket || pairUnverified)) return { ok: false, error: 'Review both products in Quick order before saving.' }
     if (missing.length || !product) return { ok: false, error: `Still need: ${missing.join(', ')}` }
     if (saving || submitting.current) return { ok: false, error: 'An order is already being created.' }
     submitting.current = true
@@ -522,14 +562,15 @@ export function QuickOrderPanel({
           contact1: draft.contact1.trim(),
           contact2: draft.contact2.trim(),
           region: draft.region,
-          products: product.name,
-          qty: draft.qty,
-          amount,
+          products: basket ? basket.lines.map(line => line.name).join(' + ') : product.name,
+          qty: basket ? basket.lines.reduce((sum, line) => sum + line.qty, 0) : draft.qty,
+          amount: basket ? basket.total : amount,
+          ...(pair && basket ? { quickPairId: pair.requestId, productLines: basket.lines, adProductId: thread.productId === product.id ? product.id : undefined } : {}),
           deliveryDate: draft.deliveryDate || undefined,
           notes: draft.notes.trim(),
           // Ties the order back to the ad that produced the lead, so the
           // campaign gets credit for the sale without anyone typing an id.
-          adId: thread.adId ?? undefined,
+          adId: pair && thread.productId !== product.id ? undefined : thread.adId ?? undefined,
           pageCode: business,
           salesType: draft.salesType,
           // The faulty unit the rider collects, and the delivered order it came
@@ -551,10 +592,15 @@ export function QuickOrderPanel({
         success: boolean
         error?: string
         proformaLink?: string | null
+        proformaLinks?: {id: string; products: string; url: string}[]
+        orderIds?: string[]
+        entryCount?: number
         deliveryDate?: string
         deliveryDateLifted?: string | null
       }
+      if (pair && (res.status >= 500 || typeof json.success !== 'boolean')) return uncertainPair()
       if (!json.success) {
+        setReviewed(null)
         setSubmitError(json.error ?? 'Unknown error')
         toast({
           title: 'Order not created',
@@ -564,6 +610,16 @@ export function QuickOrderPanel({
         return { ok: false, error: json.error ?? 'Unknown error' }
       }
       setSubmitError(null)
+      if (pair && basket) {
+        const receipt = pairReceipt(json, pair.requestId, draft.deliveryDate, basket, products)
+        if (!receipt) return uncertainPair()
+        const result = { proformaLink: null, pair: receipt }
+        onOperationChange(state => ({ ...state, pair: undefined, created: result }))
+        onOrderCreated(result)
+        void mutateRecord().catch(() => {})
+        toast({ title: 'Both products saved', description: `${rupees(receipt.total)} · ${deliveryDayLabel(receipt.deliveryDate)}. Review your reply before sending.` })
+        return { ok: true }
+      }
       const result = { proformaLink: json.proformaLink ?? null }
       setCreated(result)
       onOrderCreated(result)
@@ -587,6 +643,7 @@ export function QuickOrderPanel({
       })
       return { ok: true, dateMoved }
     } catch (e) {
+      if (pair) return uncertainPair()
       const error = e instanceof Error ? e.message : 'Network error'
       toast({ title: 'Order not created', description: error, variant: 'destructive' })
       return { ok: false, error }
@@ -597,7 +654,33 @@ export function QuickOrderPanel({
   }
 
   if (controller) {
-    controller.current = { readyToCreate: !created && missing.length === 0 && Boolean(product), created: Boolean(created), missing, submit, pendingAmendments: picked, quantityBlock: quantity.block, applyAmendments }
+    controller.current = { readyToCreate: !pair && !created && missing.length === 0 && Boolean(product), created: Boolean(created), missing, submit: () => submit(), pendingAmendments: picked, quantityBlock: quantity.block, applyAmendments }
+  }
+
+  if (created?.pair) {
+    const receipt = created.pair
+    const reply = pairMessage(receipt)
+    return (
+      <aside className="flex h-full min-h-0 w-full flex-col gap-4 overflow-y-auto border-l border-border p-4">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-primary"><Check className="size-4" />Both products saved</h3>
+        <p className="text-sm">{draft.customerName} · {draft.region} · {deliveryDayLabel(receipt.deliveryDate)}</p>
+        {receipt.lines.map(line => (
+          <div key={line.productId} className="space-y-1 rounded-lg border p-3 text-sm">
+            <div className="font-medium">{line.name}</div>
+            <div className="text-xs text-muted-foreground">{line.label} · {rupees(line.amount)}</div>
+            <a className="inline-block py-1.5 text-xs text-primary underline" href={line.url} target="_blank" rel="noopener noreferrer">View proforma</a>
+          </div>
+        ))}
+        <p className="flex items-center justify-between font-semibold">Total <span>{rupees(receipt.total)}</span></p>
+        <Button variant="outline" disabled={readOnly || Boolean(messageText.trim())} onClick={() => onOrderCreated(created)}>
+          Use both in reply
+        </Button>
+        <p className="text-xs text-muted-foreground">{messageText.trim() && !messageText.includes(reply)
+          ? 'Your draft was kept. Clear it to use the confirmation for both items.'
+          : 'Saving does not send a message. Check both items before sending.'}</p>
+        <Button variant="ghost" disabled={readOnly || Boolean(messageText.trim())} onClick={() => onOperationChange(beginAnotherOrder)}>New order for this customer</Button>
+      </aside>
+    )
   }
 
   return (
@@ -613,7 +696,7 @@ export function QuickOrderPanel({
         ) : null}
       </div>
 
-      <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <fieldset disabled={Boolean(pair && (saving || pairUnverified || readOnly))} className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
         {/* What we already know about this number: past orders and, critically,
             any order still in flight - the guard against two agents raising the
             same order. Falls back to the WhatsApp number until the phone fills. */}
@@ -738,6 +821,7 @@ export function QuickOrderPanel({
                 key={type}
                 type="button"
                 role="radio"
+                disabled={Boolean(pair) && type !== 'sale'}
                 aria-checked={draft.salesType === type}
                 variant={draft.salesType === type ? 'default' : 'outline'}
                 size="sm"
@@ -787,8 +871,8 @@ export function QuickOrderPanel({
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="qo-product">Product</Label>
-          <OrderProductSelect id="qo-product" products={products} value={draft.productId ?? ''} onChange={(id) => set('productId', id)} />
+          <Label htmlFor="qo-product">{pair ? 'First product' : 'Product'}</Label>
+          <OrderProductSelect id="qo-product" disabled={Boolean(pair)} products={products} value={draft.productId ?? ''} onChange={(id) => set('productId', id)} />
           {product && offerLabel(product) ? (
             <p className="text-xs text-primary">{offerLabel(product)}</p>
           ) : null}
@@ -796,14 +880,15 @@ export function QuickOrderPanel({
 
         <div className="flex gap-2">
           <div className="flex w-[110px] flex-col gap-1.5">
-            <Label htmlFor="qo-qty">Quantity</Label>
+            <Label htmlFor="qo-qty">{pair && product ? pairUnitLabel(product) : 'Quantity'}</Label>
             <Input
               id="qo-qty"
               type="number"
               min={1}
               max={MAX_QUICK_ORDER_QTY}
-              value={draft.qty}
-              onChange={(e) => set('qty', Math.min(MAX_QUICK_ORDER_QTY, Math.max(1, Number(e.target.value) || 1)))}
+              value={pair ? pair.firstQty || '' : draft.qty}
+              onChange={(e) => pair ? editPair({ ...pair, firstQty: Number(e.target.value) }) :
+                set('qty', Math.min(MAX_QUICK_ORDER_QTY, Math.max(1, Number(e.target.value) || 1)))}
             />
           </div>
           <div className="flex flex-1 flex-col gap-1.5">
@@ -817,6 +902,34 @@ export function QuickOrderPanel({
             />
           </div>
         </div>
+        {pair ? (
+          <div className="space-y-2 rounded-xl border border-primary/25 bg-primary/5 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="qo-second">Second product</Label>
+              <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => editPair()}>Remove</Button>
+            </div>
+            <OrderProductSelect id="qo-second" products={products.filter(p => p.id !== draft.productId)}
+              value={pair.second.productId} onChange={id => editPair({ ...pair, second: { productId: id, qty: 1 } })} />
+            <div className="flex items-end gap-3">
+              <div className="flex w-[110px] flex-col gap-1.5">
+                <Label htmlFor="qo-second-qty">{second ? pairUnitLabel(second) : 'Quantity'}</Label>
+                <Input id="qo-second-qty" type="number" min={1} max={MAX_QUICK_ORDER_QTY} disabled={!second}
+                  value={pair.second.qty || ''} onChange={e => editPair({ ...pair, second: { ...pair.second, qty: Number(e.target.value) } })}/>
+              </div>
+              {second && <span className="pb-2 text-xs text-primary">{offerLabel(second)}</span>}
+            </div>
+            <p className="text-xs text-muted-foreground">Same customer, address and delivery day. Count each set or buy-one-get-one offer once.</p>
+            {product && pair.firstQty !== initialPairQuantity(product, draft.qty) && (
+              <p className="text-xs text-amber-700 dark:text-amber-400">Removing the second product restores the original first quantity of {draft.qty}.</p>
+            )}
+          </div>
+        ) : !created && !isFollowUp && !pairConflict && product ? (
+          <Button type="button" variant="outline" className="w-full shrink-0 gap-2 border-dashed text-primary"
+            disabled={readOnly || saving || aiPending}
+            onClick={() => editPair({ requestId: crypto.randomUUID(), firstQty: initialPairQuantity(product, draft.qty), second: { productId: '', qty: 1 } })}>
+            <PackagePlus className="size-4" aria-hidden="true" /> Add another product
+          </Button>
+        ) : null}
         {closedDay ? (
           <p className="flex items-start gap-2 text-xs text-amber-500">
             <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -954,10 +1067,29 @@ export function QuickOrderPanel({
             placeholder="Delivery instructions"
           />
         </div>
-      </div>
+      </fieldset>
 
-      <div className="flex flex-col gap-2 border-t border-border p-4">
-        {product ? (
+      <div className={'flex flex-col gap-2 border-t border-border p-4' + (pair ? ' max-h-[50%] shrink-0 overflow-y-auto' : '')}>
+        {pair && basket && product && second ? (
+          <div aria-live="polite" className="space-y-2 text-sm">
+            {basket.lines.map((line, i) => (
+              <div key={line.productId} className="flex items-start justify-between gap-2">
+                <div className="min-w-0 break-words">{line.name}
+                  <div className="text-xs text-muted-foreground">{paidLabel(i ? second : product, line.qty)}</div>
+                </div>
+                <span className="shrink-0 tabular-nums">{rupees(line.amount)}</span>
+              </div>
+            ))}
+            <div className="flex items-center justify-between border-t pt-2 font-semibold">Total for both
+              <span className="text-lg tabular-nums">{rupees(basket.total)}</span>
+            </div>
+            {reviewedBoth && <div className="rounded-lg bg-primary/5 p-2 text-xs">
+              <p className="font-medium">{business} · {draft.customerName} · {draft.contact1}</p>
+              <p>{draft.region} · {deliveryDayLabel(draft.deliveryDate)}</p>
+              <p className="mt-1">Save both together. Review the reply separately.</p>
+            </div>}
+          </div>
+        ) : !pair && product ? (
           <div className="flex items-baseline justify-between">
             <span className="text-xs text-muted-foreground">
               {draft.qty} × {product.name}
@@ -1011,18 +1143,21 @@ export function QuickOrderPanel({
         ) : (
           <>
             {previousCreated?.proformaLink ? <a href={previousCreated.proformaLink} target="_blank" rel="noopener noreferrer" className="text-center text-xs underline">View previous order confirmation</a> : null}
-            <Button onClick={submit} disabled={missing.length > 0 || saving || readOnly}>
+            {previousCreated?.pair?.lines.map(line => <a key={line.productId} href={line.url} target="_blank" rel="noopener noreferrer" className="text-center text-xs underline">Previous proforma · {line.name}</a>)}
+            <Button onClick={() => pair && !reviewedBoth ? setReviewed(reviewKey) : void submit(Boolean(pair))} disabled={missing.length > 0 || saving || readOnly}>
               {saving ? (
                 <Loader2 className="mr-1.5 h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
                 <Sparkles className="mr-1.5 h-4 w-4" aria-hidden="true" />
               )}
-              {saving ? (addingTo ? 'Adding...' : 'Creating...') : isExchange ? 'Create exchange' : isTradeIn ? 'Create trade-in' : addingTo ? 'Add to open order' : 'Create order'}
+              {saving ? (addingTo ? 'Adding...' : 'Creating...') : pair ? reviewedBoth ? 'Save both products' : 'Review both products' : isExchange ? 'Create exchange' : isTradeIn ? 'Create trade-in' : addingTo ? 'Add to open order' : 'Create order'}
             </Button>
             {readOnly ? (
               <p role="status" className="text-center text-xs text-amber-600 dark:text-amber-400">
                 {readOnlyReason || 'Another agent has this lead.'} Take over the lead to raise the order.
               </p>
+            ) : pairUnverified ? (
+              <p role="alert" className="text-xs font-medium text-amber-700 dark:text-amber-400">Save unverified. Check both products in order history before reloading. Do not submit a second order.</p>
             ) : submitError ? (
               <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-center text-xs font-medium text-destructive">
                 Not created: {submitError}

@@ -21,7 +21,7 @@ const sql = String.raw`
   with scope as (
     select * from jsonb_to_recordset($2::jsonb) as s(business text,channel text,owner text)
   ), batch as materialized (
-    select d.id,d.order_code,d.active_date,d.created_at,d.medium,d.created_by,d.reply_token,
+    select d.id,d.order_code,d.active_date,d.created_at,d.medium,d.created_by,d.reply_token,d.sales_type,
       d.status,d.qty,d.products,d.list_product,d.parent_delivery_id,d.delivery_date,d.rescheduled_to,
       d.reschedule_at,d.reschedule_stock_mode,d.stock_out,d.stock_out_at,d.replacement_from_van,
       case when d.active_date=($1::timestamptz at time zone 'Indian/Mauritius')::date then 0
@@ -47,8 +47,26 @@ const sql = String.raw`
     from selected d join public.inbox_reply_audits a
       on a.user_id=d.created_by and a.created_at between d.created_at and d.created_at+interval '10 minutes'
     where a.created_at<=$1 and d.reply_token is not null and a.sent_text like '%/reply/%'
-      and a.sent_text not like '%/reply/%/reply/%'
+      and a.sent_text not like '%/reply/%/reply/%' and a.sent_text not like '%Total for both products is Rs %'
       and substring(a.sent_text from '(?:^|\s)https://(?:(?:www\.)?(?:madebymoris\.co|akmez\.tech)|madebymoris\.vercel\.app)/reply/([a-zA-Z0-9_-]{8,100})(?=$|\s|[.,!?](?:\s|$))')=d.reply_token
+    union all
+    -- The two-product Quick Order receipt names the original sale first.
+    -- Both exact links must belong to one insert. Keep both lines marked
+    -- multi and subject to the same scope and conflicting-thread checks.
+    select item.id,p.medium,a.thread_key,a.channel,a.business
+    from selected p join selected c on c.parent_delivery_id=p.id and p.parent_delivery_id is null
+      and c.created_by=p.created_by and c.created_at=p.created_at and c.medium=p.medium
+      and c.delivery_date=p.delivery_date and c.active_date=p.active_date
+      and p.sales_type='sale' and c.sales_type='sale' and c.products<>p.products and c.reply_token<>p.reply_token
+    join public.inbox_reply_audits a on a.user_id=p.created_by and a.business=p.medium
+      and a.created_at between p.created_at and p.created_at+interval '10 minutes'
+    cross join lateral (values (p.id),(c.id)) item(id)
+    where a.created_at<=$1 and a.sent_text like '%Total for both products is Rs %'
+      and a.sent_text not like '%/reply/%/reply/%/reply/%'
+      and a.sent_text !~* 'https?://.*https?://.*https?://'
+      and array(select part[1] from regexp_matches(a.sent_text,
+        '(?:^|\s)https://www\.madebymoris\.co/reply/([a-zA-Z0-9_-]{8,100})(?=$|\s)','g') part)
+        =array[p.reply_token,c.reply_token]
   ), links as (
     select e.id,case when count(distinct e.thread_key)=1 and bool_and((
       s.owner is not null and e.medium=s.business and e.thread_key=e.channel||':'||s.owner||':'||split_part(e.thread_key,':',3)

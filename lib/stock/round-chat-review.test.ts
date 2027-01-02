@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { AI_AGENT_BUSINESSES } from '../inbox-ai-agent/contract'
 import { loadRoundChatReview } from './round-chat-review'
 
 const booked = '2026-01-06T03:00:00Z'
@@ -203,5 +204,52 @@ describe('manual Quick Order links', () => {
     })
     expect(await loadRoundChatReview(db, [line])).toEqual({ flags: new Map(), unavailable: false })
     expect(queries).not.toContain('whatsapp_messages')
+  })
+})
+
+describe('two-product Quick Order receipts', () => {
+  const owner = AI_AGENT_BUSINESSES.find(b => b.code === 'MBM')!.phoneNumberId
+  const first = { ...manual, parent_delivery_id: null, delivery_date: '2026-01-07', active_date: '2026-01-07',
+    products: 'Fan', sales_type: 'sale' }
+  const child = { ...first, id: second.id, parent_delivery_id: first.id, products: 'Glass', reply_token: 'second-token' }
+  const receipt = { ...audit, thread_key: 'whatsapp:' + owner + ':' + wa.customer, channel: 'whatsapp',
+    sent_text: audit.sent_text + '\n\nGlass\nhttps://www.madebymoris.co/reply/' + child.reply_token +
+      '\n\nTotal for both products is Rs 950. The rider will call you before delivery.' }
+
+  async function checkPair(changes: object = {}, audits: object[] = [receipt], earlier = 0) {
+    const list = Array.from({ length: earlier }, (_, i) => ({ ...line, id: String(i), created_at: stopped.created_at }))
+    const { db, queries } = fixture({
+      inbox_ai_agent_actions: list.map(o => ({ ...link, delivery_id: o.id })),
+      deliveries: [first, { ...child, ...changes }], inbox_reply_audits: audits,
+      whatsapp_messages: [{ ...wa, owner, body: 'Please cancel' }],
+    })
+    const result = await loadRoundChatReview(db, [...list, second, line])
+    return { result, queries }
+  }
+
+  it('checks both lines together even at the batch boundary, without leaking tokens into filters', async () => {
+    const { result, queries } = await checkPair({}, [receipt], 23)
+    expect(result).toEqual({ flags: new Map([[line.id, 'cancellation'], [second.id, 'cancellation']]), unavailable: false })
+    for (const row of [first, child]) expect(queries.join(' ')).not.toContain(row.reply_token)
+  })
+
+  it('requires the same two-product insert and two exact links on one verified thread', async () => {
+    const text = receipt.sent_text
+    for (const change of [
+      { parent_delivery_id: null }, { products: 'Fan' }, { sales_type: 'exchange' },
+      { created_by: 'other' }, { medium: 'DBM' }, { created_at: '2026-01-06T03:00:00.000001Z' },
+      { delivery_date: '2026-01-08' }, { active_date: '2026-01-08' },
+    ]) expect((await checkPair(change)).queries).not.toContain('whatsapp_messages')
+    for (const audits of [
+      [receipt, { ...receipt, thread_key: 'whatsapp:' + owner + ':77777' }],
+      [{ ...receipt, channel: 'messenger' }], [{ ...receipt, thread_key: link.thread_key }],
+      [{ ...receipt, user_id: 'other' }], [{ ...receipt, business: 'DBM' }], [{ ...receipt, created_at: after }],
+      [{ ...receipt, sent_text: text.replace('Total for both', 'Price for both') }],
+      [{ ...receipt, sent_text: text.replace('https://www.madebymoris.co/reply/second-token', '') }],
+      [{ ...receipt, sent_text: text.replace('www.madebymoris.co', 'foreign.invalid') }],
+      [{ ...receipt, sent_text: text.replace(child.reply_token, first.reply_token) }],
+      [{ ...receipt, sent_text: text + ' https://www.madebymoris.co/reply/other-token' }],
+      [{ ...receipt, sent_text: text + ' https://foreign.invalid/' }],
+    ]) expect((await checkPair({}, audits)).queries).not.toContain('whatsapp_messages')
   })
 })

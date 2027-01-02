@@ -222,3 +222,53 @@ it('distinguishes a missing link from a verified clear order and rejects tainted
   await pg.exec("update inbox_sync_state set cursor = (cursor::jsonb || '{\"unsafe\":true}'::jsonb)::text")
   expect(await savedOrderReport(current,now)).toBeNull()
 })
+
+const secondToken = 'second-valid-token'
+const pairText = 'Fan\nhttps://www.madebymoris.co/reply/' + token +
+  '\n\nGlass\nhttps://www.madebymoris.co/reply/' + secondToken +
+  '\n\nTotal for both products is Rs 950. The rider will call you before delivery.'
+
+async function manualPair() {
+  await pg.query("insert into deliveries(parent_delivery_id,created_by,reply_token,products) values ($1,$2,$3,'Glass')",
+    [id,author,secondToken])
+  await manual(messenger,pairText)
+}
+
+it('reads one exact manual pair as two related orders, without disclosing either link',async()=>{
+  await manualPair()
+  await pg.query('insert into messenger_messages(mid,page_id,psid,direction,created_at,body) values ' +
+    "('a',$1,$2,'out','2026-12-27T09:01Z',$3), ('b',$1,$2,'in','2026-12-27T10:00Z','Cancel please')",
+    [pageId,customer,pairText])
+  const {orders} = await read()
+  expect(orders).toHaveLength(2)
+  for (const order of orders) {
+    expect(order).toMatchObject({link:'linked',multi:true})
+    expect(order.messages.map(m=>m.text)).toEqual([pairText.replace(token,'[private]').replace(secondToken,'[private]'),'Cancel please'])
+  }
+  await manual(wa,pairText)
+  for (const order of (await read()).orders) expect(order).toMatchObject({link:'ambiguous',messages:[]})
+})
+
+it.each([
+  "update deliveries set parent_delivery_id=null",
+  "update deliveries set products='Fan'",
+  "update deliveries set sales_type='exchange'",
+  "update deliveries set created_by=gen_random_uuid() where parent_delivery_id is not null",
+  "update deliveries set created_at=created_at+interval '1 microsecond' where parent_delivery_id is not null",
+  "update deliveries set delivery_date=delivery_date+1 where parent_delivery_id is not null",
+  "update deliveries set active_date=active_date+1 where parent_delivery_id is not null",
+  "update deliveries set medium='DBM' where parent_delivery_id is not null",
+  "update inbox_reply_audits set user_id=gen_random_uuid()",
+  "update inbox_reply_audits set business='DBM'",
+  "update inbox_reply_audits set created_at=created_at+interval '10 minutes'",
+  "update inbox_reply_audits set sent_text=replace(sent_text,'Total for both','Price of both')",
+  "update inbox_reply_audits set sent_text=replace(sent_text,'www.madebymoris.co/reply/second','foreign.invalid/reply/second')",
+  "update inbox_reply_audits set sent_text=replace(sent_text,'https://www.madebymoris.co/reply/second-valid-token','')",
+  "update inbox_reply_audits set sent_text=replace(sent_text,'second-valid-token','a-b-c-valid-token')",
+  "update inbox_reply_audits set sent_text=sent_text||' https://www.madebymoris.co/reply/other-token'",
+  "update inbox_reply_audits set sent_text=sent_text||' https://foreign.invalid/'",
+])('never infers a booking from unrelated or incomplete pair evidence (%s)',async sql=>{
+  await manualPair()
+  await pg.exec(sql)
+  for (const order of (await read()).orders) expect(order).toMatchObject({link:'unlinked',messages:[]})
+})

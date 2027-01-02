@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { AI_AGENT_BUSINESSES } from '../inbox-ai-agent/contract'
 import { isCancellationRequest, hasCancellationClaim } from '../inbox/cancellation-review'
 import { localDigits } from '../inbox/number-in-text'
 import { claimedOrderQuantity } from '../inbox/quantity-change-review'
@@ -18,6 +19,7 @@ const PHONE = /^(?:\+?230[ .-]?)?(?:5(?:[ .-]?\d){7}|[2-4](?:[ .-]?\d){6,7})$/
 const BATCH = 24
 const LIMIT = 400
 const TEN_MINUTES = 10 * 60_000
+const PAIR_LINK = /(?:^|\s)https:\/\/www\.madebymoris\.co\/reply\/([a-zA-Z0-9_-]{8,100})(?=$|\s)/g
 const CONFIRMATION_LINK = /(?:^|\s)https:\/\/(?:(?:www\.)?(?:madebymoris\.co|akmez\.tech)|madebymoris\.vercel\.app)\/reply\/([a-zA-Z0-9_-]{8,100})(?=$|\s|[.,!?](?:\s|$))/g
 
 // Quick Order sends the unique proforma link separately. Match the exact
@@ -26,7 +28,7 @@ const CONFIRMATION_LINK = /(?:^|\s)https:\/\/(?:(?:www\.)?(?:madebymoris\.co|akm
 async function manualLinks(db: SupabaseClient, missing: Order[], linked: Map<string, string>, exact: Set<string>) {
   if (!missing.length) return
   const { data: rows, error } = await db.from('deliveries')
-    .select('id,created_at,created_by,medium,reply_token')
+    .select('id,created_at,created_by,medium,reply_token,parent_delivery_id,delivery_date,active_date,sales_type,products')
     .in('id', missing.map(o => o.id)).limit(missing.length)
   if (error || !rows || rows.length !== missing.length) throw new Error('Could not check manual bookings')
   const booked = rows.filter(row => row.created_by && row.reply_token && Number.isFinite(Date.parse(row.created_at)))
@@ -38,19 +40,43 @@ async function manualLinks(db: SupabaseClient, missing: Order[], linked: Map<str
     return `and(created_at.gte.${new Date(start).toISOString()},created_at.lte.${new Date(start + TEN_MINUTES).toISOString()})`
   })
   const { data: audits, error: failed } = await db.from('inbox_reply_audits')
-    .select('user_id,business,created_at,thread_key,sent_text')
+    .select('user_id,business,channel,created_at,thread_key,sent_text')
     .in('user_id', [...new Set(booked.map(row => row.created_by))])
     .or([...new Set(windows)].join(','))
     .like('sent_text', '%/reply/%').order('id').limit(LIMIT + 1)
   if (failed || !audits || audits.length > LIMIT) throw new Error('Incomplete booking audits')
+  const byToken = new Map(booked.map(row => [row.reply_token, row]))
+  const candidates = audits.map(audit => {
+    const text: string = audit.sent_text
+    const pair = text.includes('Total for both products is Rs ')
+    const tokens = [...text.matchAll(pair ? PAIR_LINK : CONFIRMATION_LINK)].map(m => m[1])
+    if (!pair) return { audit, tokens: tokens.length === 1 && text.split('/reply/').length === 2 ? tokens : [] }
+
+    // Only the Quick Order parent and its paid second line, in receipt
+    // order, may share a two-link audit. Never guess from one valid URL.
+    const parent = byToken.get(tokens[0])
+    const child = byToken.get(tokens[1])
+    const thread = THREAD.exec(audit.thread_key)
+    const business = AI_AGENT_BUSINESSES.find(b => b.code === audit.business)
+    const valid = tokens.length === 2 && tokens[0] !== tokens[1] && text.split('/reply/').length === 3 &&
+      text.match(/https?:\/\//gi)?.length === 2 && business && thread && thread[1] === audit.channel &&
+      thread[2] === (thread[1] === 'messenger' ? business.pageId : business.phoneNumberId) &&
+      parent && child && parent.parent_delivery_id === null && child.parent_delivery_id === parent.id &&
+      parent.created_by === child.created_by && parent.created_at === child.created_at &&
+      parent.medium === audit.business && child.medium === parent.medium &&
+      parent.delivery_date && child.delivery_date === parent.delivery_date &&
+      parent.active_date && child.active_date === parent.active_date &&
+      parent.sales_type === 'sale' && child.sales_type === 'sale' && parent.products && child.products &&
+      parent.products !== child.products
+    return { audit, tokens: valid ? tokens : [] }
+  })
   for (const row of booked) {
     const threads = new Set<string>()
-    for (const audit of audits) {
+    for (const { audit, tokens } of candidates) {
       const elapsed = Date.parse(audit.created_at) - Date.parse(row.created_at)
       if (!(elapsed >= 0 && elapsed <= TEN_MINUTES) || audit.user_id !== row.created_by ||
           (audit.business && audit.business !== row.medium)) continue
-      const tokens = [...audit.sent_text.matchAll(CONFIRMATION_LINK)].map(m => m[1])
-      if (tokens.length === 1 && tokens[0] === row.reply_token) threads.add(audit.thread_key)
+      if (tokens.includes(row.reply_token)) threads.add(audit.thread_key)
     }
     if (threads.size !== 1) continue
     linked.set(row.id, [...threads][0])
@@ -173,6 +199,10 @@ export async function loadRoundChatReview(db: SupabaseClient, orders: Order[], u
     while (next < orders.length) {
       const start = next
       next += BATCH
+      // Keep an isolated two-row insert together without raising the batch limit.
+      if (next < sorted.length && sorted[next - 1].created_at === sorted[next].created_at &&
+          sorted[next - 2].created_at !== sorted[next].created_at &&
+          sorted[next + 1]?.created_at !== sorted[next].created_at) next--
       await scanBatch(sorted.slice(start, next))
     }
   }

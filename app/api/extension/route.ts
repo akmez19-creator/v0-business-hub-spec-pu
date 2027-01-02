@@ -1,6 +1,7 @@
 import { customerReplyUrl } from '@/lib/customer-brand'
 import { productFieldsFor, productFieldsForRows } from '@/lib/orders/product-identity'
 import { creationSetQuantity } from '@/lib/orders/creation-set-quantity'
+import { quickPairLabel, quickPairRequest, saveQuickPair, verifyQuickPair } from '@/lib/orders/quick-pair-server'
 import { canManageAi } from '@/lib/mega-ai/management'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
@@ -293,7 +294,7 @@ export async function POST(request: NextRequest) {
     // Get user profile to verify they can create orders
     const { data: profile } = await supabase
       .from('profiles')
-      .select('role, name')
+      .select('role, name, email, approved')
       .eq('id', user.id)
       .single()
     
@@ -308,6 +309,15 @@ export async function POST(request: NextRequest) {
     }
     
     const body = await request.json()
+    const pairRequest = body.quickPairId !== undefined ? quickPairRequest.safeParse(body) : null
+    if (pairRequest && (profile.approved !== true || user.email?.toLowerCase() === AI_AGENT_EMAIL ||
+        profile.email?.toLowerCase() === AI_AGENT_EMAIL)) {
+      return NextResponse.json({ success: false, error: 'Only approved staff can create a two-product order.' }, { status: 403, headers: corsHeaders })
+    }
+    if (pairRequest && !pairRequest.success) {
+      return NextResponse.json({ success: false, error: 'Choose two different products for a new sale and check the customer, phone, business and delivery date.' }, { status: 400, headers: corsHeaders })
+    }
+    const pair = pairRequest?.data
     const { customerName, contact1, contact2, region, products, qty, notes, adId, pageCode, salesType, returnProduct, productLines, parentDeliveryId, sourceDeliveryId, outValue, returnQty } = body
     let deliveryDate: string | undefined = typeof body.deliveryDate === 'string' && body.deliveryDate ? body.deliveryDate : undefined
     let amount: number = Number(body.amount) || 0
@@ -414,7 +424,7 @@ export async function POST(request: NextRequest) {
     if (!region?.trim()) {
       return NextResponse.json({ success: false, error: 'Region is required' }, { status: 400, headers: corsHeaders })
     }
-    if (!products) {
+    if (!pair && !products) {
       return NextResponse.json({ success: false, error: 'At least one product is required' }, { status: 400, headers: corsHeaders })
     }
     
@@ -431,11 +441,18 @@ export async function POST(request: NextRequest) {
     // order onto a Sunday or an admin-configured non-delivery day (public
     // holiday, moon-based holiday, or cyclone/rain closure). Push forward to the
     // first working day on/after the requested date.
-    const { data: hSettings } = await supabase
+    const { data: hSettings, error: settingsError } = await supabase
       .from('extension_settings')
-      .select('holidays, cutoff_time, delivery_day_scheme, pinned_delivery_date')
+      .select('holidays, cutoff_time, delivery_day_scheme, pinned_delivery_date, page_mappings')
       .eq('id', 1)
       .single()
+    if (pair && (settingsError || !hSettings)) {
+      return NextResponse.json({ success: false, error: 'Could not check the business and delivery settings. Try again.' }, { status: 503, headers: corsHeaders })
+    }
+    if (pair && (!Array.isArray(hSettings?.page_mappings) ||
+        !hSettings.page_mappings.some((mapping: { code?: string }) => mapping?.code === pair.pageCode))) {
+      return NextResponse.json({ success: false, error: 'Choose a listed business for this sale.' }, { status: 409, headers: corsHeaders })
+    }
     const holidayList: Array<{ start: string; end: string }> = Array.isArray(hSettings?.holidays) ? hSettings.holidays : []
     // THE RULE DECIDES THE EARLIEST DAY, NOT THE PANEL. Agents keep the panel open for hours: a date computed
     // last night ("tomorrow" = today) was still submitted at 13:00, and the AI between 00:00 and 04:00 Mauritius
@@ -446,6 +463,9 @@ export async function POST(request: NextRequest) {
     const sameDayAllowed = body.allowSameDay === true && ['admin', 'manager', 'storekeeper'].includes(String(profile?.role ?? ''))
     let deliveryDateLifted: string | null = null
     if (!sameDayAllowed && typeof deliveryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) && deliveryDate < earliestDeliveryDate) {
+      if (pair) {
+        return NextResponse.json({ success: false, error: `Choose a delivery date on or after ${earliestDeliveryDate} for both products.` }, { status: 409, headers: corsHeaders })
+      }
       deliveryDateLifted = deliveryDate
       deliveryDate = earliestDeliveryDate
     }
@@ -479,6 +499,9 @@ export async function POST(request: NextRequest) {
     // name whoever covers the locality today; a day assignment for the
     // delivery date outranks it.
     const allocation = await resolveRegionAllocation(supabase, localityName, resolvedDeliveryDate)
+    if (pair && (!allocation.localityId || allocation.localityName !== pair.region)) {
+      return NextResponse.json({ success: false, error: 'Could not verify this locality. Select the delivery area again.' }, { status: 409, headers: corsHeaders })
+    }
 
     // Fields shared by every row created for this order (mirrors the import
     // sheet: INDEX and Payment Method stay blank, RTE comes from the locality)
@@ -510,19 +533,31 @@ export async function POST(request: NextRequest) {
       medium: (typeof pageCode === 'string' && pageCode.trim()) ? pageCode.trim().slice(0, 20) : 'Extension',
     }
 
+    // Cookie-authenticated staff need the server client for the existing
+    // deliveries insert and for a complete check across all agents' orders.
+    const writeClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+      ? createAdminClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
+      : supabase
+    const verifiedPair = pair ? await verifyQuickPair(writeClient, pair) : null
+    if (verifiedPair && !verifiedPair.catalogue) {
+      return NextResponse.json({ success: false, error: verifiedPair.error }, { status: verifiedPair.status, headers: corsHeaders })
+    }
+
     // Normalise the per-product lines sent by the extension. Each valid line
     // becomes its own delivery entry. Exchange / Trade In stay as a single
     // combined row because their amount is calculated at the order level.
-    const validLines = Array.isArray(productLines)
+    const validLines = verifiedPair?.lines ?? (Array.isArray(productLines)
       ? productLines.filter((l: any) => l && typeof l.name === 'string' && l.name.trim())
-      : []
+      : [])
     const splitPerProduct = validLines.length > 0 && orderSalesType !== 'exchange' && orderSalesType !== 'trade_in'
 
     // Preserve the legacy packaging rules for other offers. Plain single-tier
     // sales are checked against the original input once the product ID is known.
-    const { data: setProducts, error: setError } = await supabase.from('products')
-      .select('id, name, price, bundle_prices, is_b1g1, has_variants, promo_price, product_variants(id)')
-      .eq('is_active', true).or('price.eq.0,price.is.null').not('bundle_prices', 'is', null)
+    const { data: setProducts, error: setError } = verifiedPair
+      ? { data: verifiedPair.catalogue, error: null }
+      : await supabase.from('products')
+        .select('id, name, price, bundle_prices, is_b1g1, has_variants, promo_price, product_variants(id)')
+        .eq('is_active', true).or('price.eq.0,price.is.null').not('bundle_prices', 'is', null)
     const setSizeByName = new Map<string, number>()
     for (const p of setProducts ?? []) {
       const sizes = Object.keys((p.bundle_prices as Record<string, unknown>) ?? {}).map((k) => Number.parseInt(k, 10)).filter((n) => n > 1)
@@ -535,10 +570,17 @@ export async function POST(request: NextRequest) {
 
     // Each row gets its own unique reply token (one product = one entry = one reply link)
     const rows = splitPerProduct
-      ? validLines.map((l: any) => ({
+      ? validLines.map((l: any, i: number) => ({
           ...baseRow,
+          // Both rows are inserted in one statement. A retry of this pair
+          // reuses the root PK, so a second copy cannot be committed.
+          ...(pair ? {
+            id: i === 0 ? pair.quickPairId : uuidv4(),
+            parent_delivery_id: i === 0 ? null : pair.quickPairId,
+            ad_id: i === 0 && l.productId === pair.adProductId ? baseRow.ad_id : null,
+          } : {}),
           products: l.name.trim(),
-          qty: inSets(l.name, Number(l.qty) > 0 ? Number(l.qty) : 1),
+          qty: pair ? l.qty : inSets(l.name, Number(l.qty) > 0 ? Number(l.qty) : 1),
           amount: Number(l.amount) >= 0 ? Number(l.amount) : 0,
           reply_token: uuidv4(),
           reply_token_created_at: nowIso,
@@ -557,7 +599,7 @@ export async function POST(request: NextRequest) {
     // 23 Sep were created seconds apart by two different agents, whose panels
     // were both drawn before either order existed, so neither could have warned
     // anyone. The database at insert time is the only place that sees both.
-    {
+    if (!pair) {
       const phones = [...new Set(rows.map((r: { contact_1?: string | null }) => orderPhone(r.contact_1)).filter(Boolean))]
       if (phones.length) {
         const { data: liveOrders } = await supabase
@@ -583,34 +625,34 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // The order creator is already authorized above by profile.role. When the
-    // request comes in via cookie auth, `supabase` is the user-scoped client and
-    // the deliveries RLS INSERT policy rejects the row ("new row violates
-    // row-level security policy for table deliveries"). Perform this privileged
-    // write with the service-role client so authorized agents can always create
-    // orders regardless of the deliveries RLS policy. (See note below on RLS.)
-    const writeClient = process.env.SUPABASE_SERVICE_ROLE_KEY
-      ? createAdminClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!)
-      : supabase
-
     // List name ("... - B1G1", "... - Set of 3") stamped at booking, same as the AD list does.
     {
       const fields = await productFieldsForRows(writeClient, rows.map((row, i) => ({
         products: row.products, productId: splitPerProduct ? validLines[i].productId : undefined,
       })))
       for (const [i, row] of rows.entries()) {
+        const product = setProducts?.find(p => p.id === fields[i].product_id)
+        if (pair) {
+          const label = quickPairLabel(product, fields[i].list_product)
+          if (fields[i].product_id !== pair.productLines[i].productId || !label) {
+            return NextResponse.json({ success: false, error: 'Could not verify both catalogue products and their pack labels. Check both offers before saving.' }, { status: 409, headers: corsHeaders })
+          }
+          fields[i].list_product = label
+        }
         Object.assign(row, fields[i])
         if (orderSalesType !== 'sale') continue
         if (setError && /\bset of \d+\b/i.test(fields[i].list_product ?? row.products)) {
           return NextResponse.json({ success: false, error: 'Could not verify the set price. Refresh Quick Order and try again.' }, { status: 503, headers: corsHeaders })
         }
-        const product = setProducts?.find(p => p.id === fields[i].product_id)
         const checked = creationSetQuantity(product, {
           name: row.products, quantity: (splitPerProduct ? validLines[i].qty : qty) ?? 1,
           amount: row.amount, salesType: orderSalesType,
         })
         if (checked && 'error' in checked) {
           return NextResponse.json({ success: false, error: checked.error }, { status: 409, headers: corsHeaders })
+        }
+        if (pair && checked && checked.qty !== row.qty) {
+          return NextResponse.json({ success: false, error: 'Check the number of paid sets before saving.' }, { status: 409, headers: corsHeaders })
         }
         if (checked) row.qty = checked.qty
       }
@@ -640,7 +682,13 @@ export async function POST(request: NextRequest) {
       }
       pinFields = { client_lat: checked.pin.lat, client_lng: checked.pin.lng, location_source: 'whatsapp_pin' }
     }
-    const { data: inserted, error } = await writeClient.from('deliveries').insert(pinFields ? rows.map((row: (typeof rows)[number]) => ({ ...row, ...pinFields })) : rows).select('id, reply_token, products')
+    const pairResult = pair && verifiedPair ? await saveQuickPair(pair, verifiedPair.catalogue, rows) : null
+    if (pairResult && 'error' in pairResult) {
+      return NextResponse.json({ success: false, error: pairResult.error }, { status: pairResult.status, headers: corsHeaders })
+    }
+    const { data: inserted, error } = pairResult
+      ? { data: pairResult.data, error: null }
+      : await writeClient.from('deliveries').insert(pinFields ? rows.map((row: (typeof rows)[number]) => ({ ...row, ...pinFields })) : rows).select('id, reply_token, products')
 
     if (error) {
       console.error('Insert error:', error)
