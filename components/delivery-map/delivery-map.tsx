@@ -23,7 +23,7 @@ import { CmsReasonPopup } from './cms-reason-popup'
 import { NwdReasonPopup } from './nwd-reason-popup'
 import { Drive3D } from './drive-3d'
 import { MapAi } from './map-ai'
-import { isLocalPin, previewPin, type PinEditor } from './pin-review'
+import { isLocalPin, previewPin, samePoint, type PinPoint, type PinEditor } from './pin-review'
 import { PinAddressSearch } from './pin-address-search'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -425,7 +425,8 @@ export function DeliveryMap({
   const [locationLinkValue, setLocationLinkValue] = useState('')
   const [savingPin, setSavingPin] = useState(false)
   const googleTarget = useRef<DeliveryPin | null>(null)
-  const [pinReview, setPinReview] = useState<{ target: DeliveryPin; ok: boolean } | null>(null)
+  const [pinReview, setPinReview] = useState<{ target: DeliveryPin; ok: boolean; approximate?: PinPoint } | null>(null)
+  const resolvingLink = useRef(false)
   const confirmingPin = useRef(false)
   // General map search (all Mauritius)
   const [showMapSearch, setShowMapSearch] = useState(false)
@@ -1978,6 +1979,10 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
     try {
       if (pinReview?.target === placingPin) map.stop()
       const center = map.getCenter()
+      if (pinReview?.target === placingPin && pinReview.approximate && samePoint(center, pinReview.approximate)) {
+        alert('This is only a map view or landmark. Move the crosshair to the verified delivery spot first.')
+        return
+      }
       if (pinReview?.target === placingPin && !isLocalPin(center)) {
         alert('Choose a delivery location on Mauritius island.')
         return
@@ -2004,29 +2009,33 @@ const confirmCmsReason = useCallback(async (reason: string, extraData?: { newPro
     }
   }
 
-  // ── Paste location link handler ──
+  // Pasted links use the same stop check and explicit confirmation as a
+  // Google pin. Opening a link never writes over an existing location.
   const handlePasteLocationLink = useCallback(async (pin: DeliveryPin, link: string) => {
+    if (resolvingLink.current || !link.trim() || savingPin) return
+    resolvingLink.current = true
     setUpdatingPinId(pin.id)
-    // Short links (maps.app.goo.gl) and named places have no coordinates in the text: the server follows and resolves them.
-    const resolved = await resolveLocationLink(link.trim())
-    if ('error' in resolved) { setUpdatingPinId(null); alert(resolved.error); return }
-    if (resolved.approximate && (pin.pinRecheck || !window.confirm(`This link only names a place (${resolved.label}). Pin the client at the centre of that place? You can move the pin to the house afterwards.`))) {
+    try {
+      const resolved = await resolveLocationLink(link.trim())
+      if ('error' in resolved) { alert(resolved.error); return }
+      if (!canReviewPin(pin)) { alert('This stop changed. Reopen it to review the location.'); return }
+      if (resolved.approximate && !window.confirm('This link shows a map view or landmark. Open it to locate the exact delivery spot?')) return
+      if (!previewPin(mapRef.current, resolved)) {
+        alert('Could not preview this location in Mauritius. Check the link or place the pin manually.')
+        return
+      }
+      googleTarget.current = pin
+      setPinReview({ target: pin, ok: true, approximate: resolved.approximate ? resolved : undefined })
+      setPlacingPin(pin)
+      setSelectedPin(null); setSelectedRegion(null); setShowClientList(false); setNavStopsExpanded(false)
+      setLocationLinkInput(null); setLocationLinkValue('')
+    } catch {
+      alert('Could not open this location. Check the link and try again.')
+    } finally {
+      resolvingLink.current = false
       setUpdatingPinId(null)
-      return
     }
-    const coords = { lat: resolved.lat, lng: resolved.lng }
-    const pinLocality = pin.locality // Save the region before updating
-    const ids = pin.itemIds?.length ? pin.itemIds : [pin.id]
-    await Promise.all(ids.map(id => updateDeliveryLocation(id, coords.lat, coords.lng, resolved.approximate ? 'approximate' : 'shared')))
-    setUpdatingPinId(null); setLocationLinkInput(null); setLocationLinkValue('')
-    // Re-open client list with the same region expanded so user can continue with next client
-    if (pinLocality) {
-      setClientSearch(pinLocality)
-      setExpandedRegions(new Set([pinLocality]))
-    }
-    setShowClientList(true)
-    router.refresh()
-  }, [router])
+  }, [canReviewPin, savingPin])
 
   // ── Optimize route ──
   const optimizeRegionRoute = useCallback(async (regionName: string) => {

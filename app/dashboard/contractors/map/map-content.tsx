@@ -10,25 +10,7 @@ import { selectedRegionOrder, type MapRegionOrders } from '@/lib/map-region-orde
 import { getRegionCoords } from '@/lib/mauritius-regions'
 import { hasUsableDeliveryPin, verifiedAddress } from '@/lib/delivery-address'
 import { MapPin, Users, ChevronDown } from 'lucide-react'
-
-const MAPS_URL_REGEX = new RegExp(
-  'https?://(maps\\.app\\.goo\\.gl|goo\\.gl/maps|www\\.google\\.com/maps|maps\\.google\\.com|google\\.com/maps)[^\\s)}"\'\\]]*',
-  'gi'
-)
-
-function extractCoordsFromUrl(url: string): { lat: number; lng: number } | null {
-  const qMatch = url.match(/[?&]q=(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-  if (qMatch) return { lat: parseFloat(qMatch[1]), lng: parseFloat(qMatch[2]) }
-  const atMatch = url.match(/@(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-  if (atMatch) return { lat: parseFloat(atMatch[1]), lng: parseFloat(atMatch[2]) }
-  const dirMatch = url.match(/\/(-?\d+\.?\d*),(-?\d+\.?\d*)/)
-  if (dirMatch) return { lat: parseFloat(dirMatch[1]), lng: parseFloat(dirMatch[2]) }
-  return null
-}
-
-function extractMapsLinks(text: string): string[] {
-  return text.match(MAPS_URL_REGEX) || []
-}
+import { MAPS_URL_REGEX, exactNotePin } from '@/lib/delivery-note-pin'
 
 // Parse products string to extract item name without quantity prefix
 // If products is "2x Large Scale Spoon", returns { name: "Large Scale Spoon", qty: 2 }
@@ -173,31 +155,13 @@ export function MapPageContent({ deliveries, riderMap, regionOrders, deliveryDat
           break
         }
       }
-      // 2) Check client_response for maps links
+      // The same drop may have more than one product. Never choose the
+      // first of two conflicting directions or use a viewport as a pin.
       if (lat === null && !first.address_pin_recheck) {
-        for (const d of items) {
-          if (d.client_response) {
-            for (const link of extractMapsLinks(d.client_response)) {
-              const coords = extractCoordsFromUrl(link)
-              if (coords) { lat = coords.lat; lng = coords.lng; source = 'response'; break }
-            }
-            if (lat) break
-          }
-        }
+        const coords = exactNotePin(items)
+        if (coords) { lat = coords.lat; lng = coords.lng; source = 'response' }
       }
-      // 3) Check delivery_notes for maps links
-      if (lat === null && !first.address_pin_recheck) {
-        for (const d of items) {
-          if (d.delivery_notes) {
-            for (const link of extractMapsLinks(d.delivery_notes)) {
-              const coords = extractCoordsFromUrl(link)
-              if (coords) { lat = coords.lat; lng = coords.lng; source = 'response'; break }
-            }
-            if (lat) break
-          }
-        }
-      }
-      // 4) Fallback: use geocoded latitude/longitude from data import (NOT real location)
+      // 3) Fallback: use geocoded latitude/longitude from data import (NOT real location)
       if (lat === null && !first.address_pin_recheck) {
         for (const d of items) {
           if (d.latitude && d.longitude) {

@@ -72,7 +72,7 @@ function price(line: string) {
 // catalogue item and the offer total before it can answer this question.
 export function directPriceRequest(texts: string[]): boolean {
   const line = request(texts, false)
-  return line !== null && price(line)
+  return line !== null && (price(line) || line === 'can you check the price of a product')
 }
 
 function productEnquiry(line: string) {
@@ -91,7 +91,7 @@ function language(line: string, texts: string[], prior: string | null): Customer
 // A verified label alone cannot tell us whether the last message was a
 // quote, a support reply, a request for an address or a booking. Accept
 // only a short, complete quote or availability statement for that item.
-function discussed(product: string | null, prior: string | null) {
+export function discussed(product: string | null, prior: string | null) {
   if (!product || !prior || prior.length > 300 ||
       /[^a-z0-9àâäçéèêëîïôöùûüÿ '’.,!:–—\u00a0\u202f\r\n-]/i.test(prior.normalize('NFC'))) return false
   const name = normalise(product)

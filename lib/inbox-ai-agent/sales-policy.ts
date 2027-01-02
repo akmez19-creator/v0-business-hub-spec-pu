@@ -6,7 +6,7 @@ import { MAX_QUICK_ORDER_QTY, priceFor, type QuickOrderProduct } from '@/lib/ord
 export type SalesScope =
   | { kind: 'support' }
   | { kind: 'review'; detail: string }
-  | { kind: 'offer'; productId: string; productName: string; qty: number; amount: number; requiredAdId: string | null; requiredPostId?: string; labels: string[] }
+  | { kind: 'offer'; productId: string; productName: string; qty: number; amount: number; requiredAdId: string | null; requiredPostId?: string; labels: string[]; verifiedPriceReply?: string }
 
 type Offer = Extract<SalesScope, { kind: 'offer' }>
 type Sale = { productId: string; products: string; qty: number; amount: number }
@@ -15,6 +15,7 @@ export async function checkSalesAction(scope: SalesScope | undefined, order: Sal
   if (!scope) return 'No exact active-ad product was established for this enquiry.'
   if (scope.kind === 'review') return scope.detail
   if (scope.kind === 'support') return order || addsStock ? 'A new item or quantity increase needs a verified sales offer.' : null
+  if (scope.verifiedPriceReply && (order || addsStock)) return 'A price question cannot authorise a booking or stock change.'
   if (order && (order.productId !== scope.productId || order.products !== scope.productName || order.qty !== scope.qty || order.amount !== scope.amount)) {
     return 'The proposed booking does not match the product, quantity and price verified for the enquiry.'
   }

@@ -26,7 +26,9 @@ beforeAll(async()=>{
     insert into recruitment.control values ('{"adIds":[]}');
     create table products(id text,name text,price numeric,bundle_prices jsonb,sold_out boolean default false,
       has_variants boolean default false,is_b1g1 boolean default false,is_active boolean default true);
-    create table page_post_ads(page_id text,ad_id text,post_id text,product_id text,match_confidence text);
+    alter table products add column promo_price numeric;
+    create table product_variants(product_id text,is_active boolean);
+    create table page_post_ads(page_id text,ad_id text,post_id text,product_id text,match_confidence text,ad_name text);
     create table whatsapp_messages(phone_number_id text,wa_id text,id text,created_at timestamptz,direction text,
       type text,body text,ad_id text,ad_source_type text,raw jsonb,media_id text,status text,error text);
     create table whatsapp_conversations(phone_number_id text,wa_id text,latest_ad_id text,latest_ad_name text,
@@ -36,7 +38,7 @@ beforeAll(async()=>{
   connect.mockResolvedValue({query:(sql:string,values:unknown[])=>pg.query(sql,values),end:async()=>{}})
 })
 beforeEach(async()=>{
-  await pg.exec(`truncate products,page_post_ads,whatsapp_messages,whatsapp_conversations,inbox_ad_clicks;
+  await pg.exec(`truncate products,product_variants,page_post_ads,whatsapp_messages,whatsapp_conversations,inbox_ad_clicks;
     update recruitment.control set settings='{"adIds":[]}'`)
   await pg.query("insert into products(id,name,price) values('test',$1,475)",[name])
   await pg.query("insert into page_post_ads values($1,$2,'page_555555','test','strong')",[pageId,adId])
@@ -113,3 +115,38 @@ it('accepts provider sender metadata and disabled previews but never a different
   await pg.exec(`update whatsapp_messages set raw=jsonb_set(raw,'{text,preview_url}','true') where id='current'`)
   expect(await run()).toBeNull()
 })
+
+it('quotes a verified free unit without booking, then rechecks the same ad before sending', async () => {
+  const { verifySalesOffer } = await import('./sales-offers')
+  const { checkSalesAction } = await import('./sales-policy')
+  const { decide } = await import('./gate')
+  const current = {...input,product:{...product,name:'Funnel'}}
+  await pg.exec("update products set name='Funnel',is_b1g1=true; update whatsapp_conversations set latest_ad_name='Funnel - B1G1'")
+  expect(await verifiedWhatsAppAdPrice(current)).toBeNull()
+  await pg.exec("update page_post_ads set ad_name='MBM - Funnel - B1G1 - 3'")
+  const quote=await verifiedWhatsAppAdPrice(current)
+  const reply='Funnel (Buy 1 Get 1 Free) — Rs 475.'
+  expect(quote).toMatchObject({reply,replyOnly:true,readyToOrder:false,salesScope:{qty:1,amount:475,verifiedPriceReply:reply}})
+  if (!quote || quote.salesScope.kind!=='offer') throw Error('No offer')
+  const scope=quote.salesScope
+  const gate={channel:'whatsapp' as const,business:code,assist:quote,openOrders:0,ordersEnabled:true,
+    thread:{adId,canSend:true,outsideWindow:false},today:'2027-01-02',previousOutbound:null}
+  expect(decide(gate)).toEqual({kind:'send',reply,order:null})
+  expect(decide({...gate,assist:{...quote,reply:'Funnel — Rs 475.'}})).toMatchObject({kind:'hold'})
+  expect(decide({...gate,previousOutbound:reply})).toMatchObject({kind:'hold'})
+  expect(await checkSalesAction(scope,null,true,async()=>null)).toBeTruthy()
+  expect(await verifySalesOffer(pageId,scope)).toBeNull()
+  await pg.exec("update page_post_ads set ad_name='MBM - Funnel - 2'")
+  expect(await verifySalesOffer(pageId,scope)).toBeTruthy()
+  expect(await verifiedWhatsAppAdPrice(current)).toBeNull()
+  await pg.exec("update page_post_ads set ad_name='MBM - Funnel - B1G1 - 3'; update products set is_b1g1=false")
+  expect(await verifySalesOffer(pageId,scope)).toBeTruthy()
+  expect(await verifiedWhatsAppAdPrice(current)).toBeNull()
+})
+
+it.each(["update products set promo_price=375","insert into product_variants values('test',true)",
+    "update page_post_ads set ad_name='MBM - Soap Dispenser Scrubber - Set of 4'"])(
+  'holds a stale catalogue or ad · %s',async sql=>{
+    await pg.exec(sql)
+    expect(await run()).toBeNull()
+  })

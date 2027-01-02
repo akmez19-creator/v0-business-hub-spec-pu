@@ -31,6 +31,7 @@ import { asksForPhoneNumber, buildAssistSystemPrompt, confirmationDayLabel, cont
 import { isClosingAcknowledgement } from '@/lib/inbox/acknowledgement'
 import { acknowledgesColourList, fixedColourDecision, fixedColourReply, readColourExceptions, removeLocalityMentions } from '@/lib/inbox/product-colour-policy'
 import { confirmationHold, currentPurchaseConsent, deliveryTimeAnswer, describeHold, isAddOnInvitation, isOrderConfirmation, missingFactsQuestion, mobileAlsoLine, orderInvitation, prefersFrench, turnsOf, withoutConfirmation, type MissingFact } from '@/lib/inbox/confirmation-gate'
+import { setFollowUp } from '@/lib/inbox/set-follow-up'
 import { dateStatedIn, regionStatedIn } from '@/lib/inbox/order-amendment'
 import { confirmedOnThread, currentEnquiry, decideProduct, enquiryOpenedByAdClick, enquiryTranscript, isAdClickGreeting, pitchedProducts, restateSetCount, setUnits, type DatedTurn } from '@/lib/inbox/thread-subject'
 import { matchName, matchProductName, normalise } from '@/lib/inbox/name-match'
@@ -50,7 +51,7 @@ import { todayInMauritius, mauritiusNow } from '@/lib/business-date'
 import { loadWhatsAppDraftContext, assertWhatsAppDraftContextCurrent, unreadWhatsAppContext, type WhatsAppDraftContext } from '@/lib/whatsapp/draft-context'
 import { ATTACHMENT_MARKER, MISSING_TEXT_MARKER, TRUNCATED_MARKER, UNAVAILABLE_MARKER, WhatsAppDraftBlocked } from '@/lib/whatsapp/draft-policy'
 import { WhatsAppScopeError } from '@/lib/whatsapp/number-scope'
-import { askForPinLocality } from '@/lib/whatsapp/delivery-pin'
+import { askForPinClarification, askForPinLocality } from '@/lib/whatsapp/delivery-pin'
 import { checkWhatsAppDeliveryPin } from '@/lib/whatsapp/delivery-pin-check'
 import {
   deliveryDayLabel,
@@ -247,7 +248,7 @@ export async function POST(request: Request) {
       // a fresh catalogue row and Meta status before any reply or booking.
       supabase
         .from('products')
-        .select('id, name, price, bundle_prices, is_b1g1, sold_out')
+        .select('id, name, price, bundle_prices, is_b1g1, sold_out, has_variants')
         .eq('is_active', true)
         .order('name'),
       // The options a product is sold in (colours) - about 70 rows in total, so
@@ -358,7 +359,7 @@ export async function POST(request: Request) {
     // drafted a second confirmation. Which number is "the" phone is unchanged.
     const orderPhones = [...new Set([...extractPhones(transcript), ...extractLandlines(transcript), waPhone, onFile?.phone].filter((p): p is string => Boolean(p)))].slice(0, 4)
     const loadOrders = async () => {
-      if (!orderPhones.length) return { open: [], past: [] }
+      if (!orderPhones.length) return { open: [], past: [], complete: true }
       try {
         const results = await Promise.all(orderPhones.map((p) => supabase.rpc('get_client_open_orders', { p_phone: p })))
         const seen = new Set<string>()
@@ -374,9 +375,9 @@ export async function POST(request: Request) {
         const open = rideableOrders(all, todayInMauritius(), typeof body.business === 'string' ? body.business : null)
         const today = todayInMauritius()
         const past = all.filter((o) => o.deliveryDate && o.deliveryDate.slice(0, 10) < today)
-        return { open, past }
+        return { open, past, complete: results.every(r => !r.error && Array.isArray(r.data)) }
       } catch {
-        return { open: [], past: [] }
+        return { open: [], past: [], complete: false }
       }
     }
     // A click identifies an ad; a public comment identifies the promoted post.
@@ -454,7 +455,7 @@ export async function POST(request: Request) {
     if (automated && whatsappContext && onlyTurn && !sharedProductName && enquiry.freshAd && body.adId) {
       const { isWhatsAppAdPriceQuestion, verifiedWhatsAppAdPrice } = await import('@/lib/inbox-ai-agent/whatsapp-ad-price')
       if (isWhatsAppAdPriceQuestion(onlyTurn.text)) {
-        const quote = !orders.open.length && adRowProduct && !adRowProduct.variants.length
+        const quote = orders.complete && !orders.open.length && Array.isArray(variantRows) && adRowProduct && !adRowProduct.variants.length
           ? await verifiedWhatsAppAdPrice({ context: whatsappContext, turn: onlyTurn, business: body.business,
             pageId: body.pageId, adId: body.adId, clickedAt: adClicks.currentClickedAt, product: adRowProduct })
           : null
@@ -594,7 +595,7 @@ export async function POST(request: Request) {
       const review = pinCheck.state === 'review' ? pinCheck.detail : null
       return NextResponse.json({
         success: true,
-        reply: askForPinLocality(language),
+        reply: review ? askForPinClarification(language) : askForPinLocality(language),
         notice: review,
         intent: 'other',
         readyToOrder: false,
@@ -1167,10 +1168,33 @@ export async function POST(request: Request) {
     const supportOnly = !afterSales && !existingChange && !isAddition && (
       hold === 'delivery_status' || (waitingForConsent && (acknowledgement || (detailsAlreadyShared && !customerNow.includes('?'))))
     )
-    const protectedTurn = waitingForConsent || supportOnly || (returning && Boolean(hold) && !additionAgreed)
     const afterBookingSupport = waitingForConsent && turnHold === 'no_intent' && !supportOnly && !clarifyOpenOrder
       && (hasConfirmation || openOrders.length > 0) && !restartedEnquiry && !enquiry.freshAd
-    if (protectedTurn || existingChange) {
+    // A customer may answer a quantity check and then send their locality.
+    // Do not overwrite that count with a one-item pitch or a booking.
+    const followUp = !afterSales && !existingChange && !isAddition && !openOrders.length && !supportOnly &&
+      !afterBookingSupport && !colourHold && !askingArea && !pinCheck && !specGap && out.intent !== 'complaint' &&
+      (!turnHold || turnHold === 'no_intent') && (body.channel === 'messenger' || body.channel === 'whatsapp')
+      ? setFollowUp({
+          turns: enquiry.turns, product, needsInvitation: waitingForConsent || !allKnown, orderQty: allKnown ? qty : undefined, french,
+          verified: Boolean(orders.complete && Array.isArray(variantRows) && product && !salesRequest?.detail && !wrongPitch.length &&
+            (pitchedOne?.id === product.id || (freshAdClick && adRowProduct?.id === product.id))),
+          competingProduct: () => namedSalesProducts(customerTextsSince.join(' '), catalogue).some(p => p.id !== product?.id),
+          phone: knownPhone, locality: addressReview?.status === 'verified' ? locality?.name ?? null : null, day: deliveryOptions[0],
+        }) : null
+    const protectedTurn = Boolean(followUp) || waitingForConsent || supportOnly || (returning && Boolean(hold) && !additionAgreed)
+    if (followUp) {
+      readyToOrder = false
+      if ('review' in followUp) {
+        reply = ''
+        notice = followUp.review
+        missing = []
+      } else {
+        qty = followUp.qty
+        reply = followUp.reply
+        missing = followUp.missing
+      }
+    } else if (protectedTurn || existingChange) {
       readyToOrder = false
       missing = []
       if (supportOnly) {
@@ -1236,7 +1260,8 @@ export async function POST(request: Request) {
       const usesAdSource = !salesRequest?.product && !shared && adProduct && adProduct.id === product?.id && !adConverted
       const refersToExistingItem = !salesRequest?.product || openOrders.some((order) => matchProduct(order.products)?.id === salesRequest.product?.id)
       const grounded = Boolean(salesRequest?.product || shared || usesAdSource || (product && pitchedOne?.id === product.id) || customerNamesIt(product))
-      if (afterSales || (support && !detail && refersToExistingItem)) salesScope = { kind: 'support' }
+      if (followUp && 'review' in followUp) salesScope = { kind: 'review', detail: followUp.review }
+      else if (afterSales || (support && !detail && refersToExistingItem)) salesScope = { kind: 'support' }
       else if (detail || wrongDraftProduct || !product || !grounded) {
         salesScope = { kind: 'review', detail: detail ?? (wrongDraftProduct ? 'The draft refers to a different product from the customer’s enquiry.' : 'No exact active-ad product could be identified for this enquiry.') }
       } else {
@@ -1256,7 +1281,7 @@ export async function POST(request: Request) {
       salesScope,
       notice,
       specGap: colourHold && fixedDecision?.replacement ? null : specGap,
-      intent: afterSales ? 'complaint' : waitingForConsent && consent.priceQuestion ? 'price_enquiry' : waitingForConsent || colourHold ? 'other' : allKnown && readyToOrder ? 'ready_to_order' : out.intent,
+      intent: afterSales ? 'complaint' : followUp ? 'other' : waitingForConsent && consent.priceQuestion ? 'price_enquiry' : waitingForConsent || colourHold ? 'other' : allKnown && readyToOrder ? 'ready_to_order' : out.intent,
       readyToOrder,
       // The CUSTOMER asked for a second item and the reply books it. The gate
       // books an addition only on this flag: the model saying "we'll add..." on

@@ -72,6 +72,10 @@ export function decide(input: GateInput): GateVerdict {
     return hold('no_draft', assist.error ?? 'The draft route answered without a reply.')
   }
   const reply = (assist.reply ?? '').trim()
+  if (assist.salesScope?.kind === 'offer' && assist.salesScope.verifiedPriceReply &&
+      (reply !== assist.salesScope.verifiedPriceReply || assist.order || assist.readyToOrder || assist.addition)) {
+    return hold('sales_offer_unverified', 'The verified price reply was changed or includes an order.', reply)
+  }
   // A non-booking reply normally goes straight out. Never let the model
   // report a cancellation as completed or promise one on its own.
   if (hasCancellationClaim(reply)) {

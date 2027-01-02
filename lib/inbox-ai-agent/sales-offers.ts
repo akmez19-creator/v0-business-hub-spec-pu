@@ -1,5 +1,8 @@
 import 'server-only'
 import { fbGet } from '@/lib/facebook/graph'
+import { connectInboxDatabase } from '@/lib/messenger/pg'
+import { checkedPrice } from './checked-price'
+import { linkedItem } from './held-review-store'
 import { createAdminClient } from '@/lib/supabase/server'
 import { activeSalesAd, matchesSalesAd, salesAdIsSource, salesPriceIssue, type MetaSaleAd, type SalesScope } from './sales-policy'
 
@@ -55,6 +58,18 @@ function liveAds() {
 }
 
 export async function verifySalesOffer(pageId: string, scope: Extract<SalesScope, { kind: 'offer' }>): Promise<string | null> {
+  // An unchanged amount alone is insufficient when a free unit was advertised.
+  // Require the original ad and the same offer, even if another ad is active.
+  if (scope.verifiedPriceReply) {
+    if (!scope.requiredAdId) return 'The original offer needs an exact ad link.'
+    const client = await connectInboxDatabase()
+    try {
+      const item = await linkedItem(client, scope.requiredAdId, pageId, scope.productId, scope.productName)
+      const quote = item && checkedPrice(item)
+      return quote && quote.reply === scope.verifiedPriceReply && quote.qty === scope.qty && quote.amount === scope.amount
+        ? null : 'The advertised offer has changed or is no longer verified.'
+    } finally { await client.end().catch(() => {}) }
+  }
   const db = createAdminClient()
   const [{ data: product, error }, { data: mapped, error: mappingError }] = await Promise.all([
     db.from('products').select('id,name,price,bundle_prices,is_b1g1,has_variants').eq('id', scope.productId).eq('is_active', true).maybeSingle(),
