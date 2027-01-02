@@ -33,6 +33,7 @@ import { costPerResultRs, RESULT_LABEL, type ResultKind } from '@/lib/ads-conver
 import { USD_TO_RS } from '@/lib/ads/currency'
 import { readCampaignLinks, saveCampaignLink, type CampaignLinks } from '@/lib/ads/campaign-links-client'
 import { type TvPeriod, type EntryWindow, periodFacebookRange, periodWindow, mruToday } from '@/lib/ads/tv-period'
+import { campaignSnapshot, campaignWarning, snapshotCurrent, TV_REFRESH_SECONDS, withCampaignControls, type CampaignSnapshot } from '@/lib/ads/tv-campaign-controls'
 import { Tv } from 'lucide-react'
 import {
   Table,
@@ -179,12 +180,9 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
   const [statsKey, setStatsKey] = useState('')
   const [adsKey, setAdsKey] = useState('')
   const [statsError, setStatsError] = useState('')
-  const [adsWarning, setAdsWarning] = useState('')
-  const [partialIds, setPartialIds] = useState<string[]>([])
-  const [adsRequestedAt, setAdsRequestedAt] = useState(0)
+  const [snapshot, setSnapshot] = useState<CampaignSnapshot | null>(null)
   const [activityWarning, setActivityWarning] = useState('')
   const adsSeq = useRef(0)
-  const cacheAds = useRef(new Map<string, Campaign['ads']>())
   const activitiesSeq = useRef(0)
   const searchParams = useSearchParams()
   const effectiveRole = useEffectiveRole()
@@ -238,7 +236,7 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
   // Auto-refresh state
   const [lastRefresh, setLastRefresh] = useState<Date>(new Date())
   const [countdown, setCountdown] = useState(15 * 60) // 15 minutes in seconds
-  const AUTO_REFRESH_INTERVAL = 15 * 60 // 15 minutes in seconds
+  const AUTO_REFRESH_INTERVAL = TV_REFRESH_SECONDS
   const clientStatsSeqRef = useRef(0)
 
   // Keep the TV shortcut, reloads and browser history in sync with this view.
@@ -560,7 +558,7 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
     if (datePreset === 'custom' && !(dateRange?.from && dateRange?.to)) return
     fetchCampaignsData()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedAccount, accountFilter, datePreset, dateRange])
+  }, [selectedAccount, accountFilter, datePreset, dateRange, wallDay])
 
   // When switching to today's spend mode, use cached data
   useEffect(() => {
@@ -655,12 +653,8 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
         if (!res.ok || wrongDay || !Array.isArray(data.campaigns) || !Array.isArray(data.accounts)) {
           throw new Error('Could not load campaigns for today')
         }
-        cacheAds.current = new Map(data.campaigns.map((c:Campaign) =>
-          [c.id, c.ads?.length ? c.ads : c.adIds?.map(id => ({ id, postId: null }))]))
+        setSnapshot(campaignSnapshot(data, requestedAt))
         setAdsKey(mruToday() + '|null')
-        setAdsRequestedAt(requestedAt)
-        setPartialIds(Array.isArray(data.partialAccountIds) ? data.partialAccountIds : [])
-        setAdsWarning(data.stale || data.error || (data.partialAccounts && !data.partialAccountIds?.length) ? 'Meta is showing a saved snapshot. Refresh before editing.' : '')
       }
       // If we got data (even stale), render it. Show the error as a warning if present.
       if (data.accounts || data.campaigns) {
@@ -683,9 +677,25 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
     }
   }
 
+  // Keep period metrics independent of current settings. Reuse the Today feed
+  // across date changes. An explicit refresh also renews the controls in place.
+  async function currentSettings(forceRefresh: boolean) {
+    if (!forceRefresh && snapshotCurrent(snapshot)) return snapshot
+    const requestedAt = Date.now()
+    try {
+      const newDay = snapshot && mruToday(new Date(snapshot.at)) !== mruToday()
+      const res = await fetch('/api/facebook-ads/cached' + (forceRefresh || newDay ? '?forceRefresh=true' : ''), { cache: 'no-store' })
+      const data = await res.json()
+      if (res.ok && Array.isArray(data.campaigns) && Array.isArray(data.accounts)) {
+        return campaignSnapshot(data, requestedAt)
+      }
+    } catch { /* Keep historical results readable when Meta is unavailable. */ }
+    return snapshot ? { ...snapshot, stale: true } : null
+  }
+
   async function fetchCampaignsData(forceRefresh = false) {
     const seq = ++adsSeq.current
-    if (tablet) { setError(null); setAdsWarning('') }
+    if (tablet) setError(null)
     const buildParams = () => {
       let params = `datePreset=${datePreset}`
       if (datePreset === 'custom' && dateRange?.from && dateRange?.to) {
@@ -710,7 +720,8 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
 
     setLoadingCampaigns(true)
 
-    if (selectedAccount === 'all') {
+    if (tablet || selectedAccount === 'all') {
+      const settings = tablet ? currentSettings(forceRefresh) : null
       // Fetch from all accounts
       const allCampaigns: Campaign[] = []
       let partial = false
@@ -730,7 +741,6 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
           if (data.data) {
             allCampaigns.push(...data.data.map((c: Campaign) => ({
               ...c,
-              ...(tablet && !c.ads?.length ? { ads: cacheAds.current.get(c.id) } : {}),
               accountId: account.id,
               accountName: account.name || account.id
             })))
@@ -747,14 +757,20 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
       }
 
       if (tablet) {
+        const current = await settings
         if (seq !== adsSeq.current) return
         if (partial) {
           setError('Could not load all ad accounts for these dates. Retry to see a complete comparison.')
           setLoadingCampaigns(false)
           return
         }
+        setSnapshot(current)
         setAdsKey(entryWindowKey)
-        setCountdown(AUTO_REFRESH_INTERVAL)
+        for (const [i, row] of allCampaigns.entries()) allCampaigns[i] = withCampaignControls(row, current)
+        // Changing the reporting period must not restart the live data lifetime.
+        setCountdown(current && snapshotCurrent(current)
+          ? Math.max(1, Math.ceil(AUTO_REFRESH_INTERVAL - (Date.now() - current.at) / 1000))
+          : AUTO_REFRESH_INTERVAL)
       }
       // Sort by spend
       allCampaigns.sort((a, b) => parseFloat(b.spend) - parseFloat(a.spend))
@@ -1363,7 +1379,8 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
     ),
     recommendation: tablet && (!showTodayOnly || statsError || activityWarning || statsKey !== entryWindowKey) ? null : groupRecommendation(g),
     todayEdit: (() => {
-      const e = tablet && !showTodayOnly ? null : todaysEdit(g)
+      // This badge describes today's activity regardless of the results period.
+      const e = todaysEdit(g)
       return e ? { direction: e.direction as 'increase' | 'decrease', summary: `${e.changeSummary} \u00b7 by ${e.actorName}` } : null
     })(),
   }))
@@ -1376,7 +1393,7 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
   // Fallback to campaign sum if account spend not available
   const campaignSum = filteredCampaigns.reduce((sum, c) => sum + parseFloat(c.spend || '0'), 0)
   const visibleAccounts = accounts.filter(a => !accountFilter.length || accountFilter.includes(a.id))
-  const partialAds = tablet && showTodayOnly && partialIds.some(id => !accountFilter.length || accountFilter.includes(id))
+  const adsWarning = tablet ? campaignWarning(snapshot, visibleAccounts.map(a => a.id)) : ''
   const totalSpend = tablet
     ? visibleAccounts.reduce((sum,a) => sum + (accountSpends[a.id] || filteredCampaigns.reduce((s,c) =>
         s + (c.accountId === a.id ? Number(c.spend || 0) : 0),0)),0)
@@ -1529,10 +1546,10 @@ function AdsManagerContent({ tablet }: { tablet: boolean }) {
           onExit={() => tablet ? router.push('/dashboard/ads') : setTvMode(false)}
           {...(tablet ? {
             version: 'v2' as const, onShowReport: () => setReport(true), reportOpen: report,
-            blockEdits: Boolean(error || adsWarning || partialAds || linkReadFailed || loadingCampaigns || wallDay !== mruToday()),
-            adsRequestedAt,
+            blockEdits: Boolean(error || adsWarning || linkReadFailed || loadingCampaigns || wallDay !== mruToday()),
+            adsRequestedAt: snapshot?.requestedAt,
+            adsSnapshotAt: snapshot?.at,
             warning: [panels.warning, statsError, activityWarning, adsWarning, error,
-              partialAds ? 'Some campaigns could not refresh. Check Meta before editing.' : '',
               linkReadFailed ? 'Campaign links could not refresh. Using the last saved list.' : ''].filter(Boolean).join(' ') || null,
             waiting: statsKey !== entryWindowKey || adsKey !== entryWindowKey,
             accountNames: visibleAccounts.map(a => a.name || a.id),

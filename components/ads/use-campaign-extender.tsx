@@ -24,13 +24,16 @@ export function useCampaignExtender({
   candidates,
   onExtended,
   onUncertain,
-  blocked = false,
+  blocked: unavailable = false,
+  snapshotAt,
   tablet = false,
 }: {
   /** Use the touch layout on Sales TV 2.0 only. */
   tablet?: boolean
   /** Stop new confirmations if the displayed ad information has gone stale. */
   blocked?: boolean
+  /** A paused campaign can be pinned in the dialog even after a refresh replaces the source list. */
+  snapshotAt?: number
   /** Lock this campaign pending fresh data after a partial or unconfirmed write. */
   onUncertain?: (campaignId: string) => void
   /** Every campaign that can be extended (running, lifetime budget, end date). */
@@ -39,6 +42,8 @@ export function useCampaignExtender({
   onExtended?: (id: string, result: ExtendResult) => void
 }) {
   const [openWith, setOpenWith] = useState<string[] | null>(null)
+  const openedAt = useRef<number | undefined>(undefined)
+  const blocked = unavailable || (tablet && openWith !== null && openedAt.current !== snapshotAt)
   // A campaign opened from its own row that is not in `candidates` (paused).
   const [extra, setExtra] = useState<ExtendTarget[]>([])
   const pool = [...new Map([...extra, ...candidates].map((c) => [c.id, c])).values()]
@@ -174,7 +179,7 @@ export function useCampaignExtender({
 
   return {
     /** Open the dialog with these campaigns ticked (`also`: ones not in candidates). */
-    openFor: (ids: string[], also: ExtendTarget[] = []) => { setExtra(also); setOpenWith(ids) },
+    openFor: (ids: string[], also: ExtendTarget[] = []) => { openedAt.current = snapshotAt; setExtra(also); setOpenWith(ids) },
     dialog,
     /** The campaign being written right now, for a row spinner. */
     busyId,

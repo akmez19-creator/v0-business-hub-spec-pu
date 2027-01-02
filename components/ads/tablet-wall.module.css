@@ -130,6 +130,8 @@
 .sheet .description {font-size:14px;color:var(--hint);margin-top:5px}
 .sheetBody {padding:18px 22px;overflow:auto;min-height:0;overscroll-behavior:contain;display:flex;flex-direction:column;gap:12px}
 .sheetBody>* {flex:none}
+.periodNotice {display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;padding:10px 14px;border:1px solid #357367;border-radius:12px;background:#143e38;color:#c8eee6;font-size:14px}
+.periodNotice b {color:var(--mint)}
 .sheet small {font-size:13px;color:var(--hint)}
 .campaign {background:var(--panel);border:1px solid var(--edge);border-radius:13px;padding:15px}
 .sheet button,.actions a {font-size:14px;min-height:44px;padding:0 14px}

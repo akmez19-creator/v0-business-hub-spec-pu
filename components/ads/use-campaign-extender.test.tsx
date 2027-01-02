@@ -14,8 +14,8 @@ const uncertain = vi.fn()
 const extended = vi.fn()
 let root: Root
 let hook: ReturnType<typeof useCampaignExtender>
-function Probe({ blocked }: { blocked: boolean }) {
-  hook = useCampaignExtender({ tablet: true, blocked, candidates: [fan, lamp], onExtended: extended, onUncertain: uncertain })
+function Probe({ blocked, snapshotAt }: { blocked: boolean; snapshotAt?: number }) {
+  hook = useCampaignExtender({ tablet: true, blocked, snapshotAt, candidates: [fan, lamp], onExtended: extended, onUncertain: uncertain })
   return null
 }
 function dialog() {
@@ -53,6 +53,18 @@ it('rejects a new confirmation after data becomes stale with the dialog already 
   expect(dialog().blocked).toBe(true)
   await act(async () => { dialog().onConfirm(4, [fan.id], true) })
   expect(send).not.toHaveBeenCalled()
+})
+
+it('requires a new review when a refresh replaces the settings for a paused campaign', async () => {
+  const paused = { ...fan, id: 'paused' }
+  await act(async () => { hook.openFor([paused.id], [paused]) })
+  expect(dialog().blocked).toBe(false)
+  await act(async () => { root.render(<Probe blocked={false} snapshotAt={100} />) })
+  expect(dialog().blocked).toBe(true)
+  await act(async () => { dialog().onConfirm(4, [paused.id], true) })
+  expect(send).not.toHaveBeenCalled()
+  await act(async () => { hook.openFor([paused.id], [paused]) })
+  expect(dialog().blocked).toBe(false)
 })
 
 it('accepts one tap, keeps the chosen budget mode and completes the accepted batch after a stale refresh', async () => {
