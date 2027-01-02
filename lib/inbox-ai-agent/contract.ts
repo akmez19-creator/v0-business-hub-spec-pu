@@ -230,6 +230,8 @@ export type ActionRow = {
 
 /** The part of the ai-assist answer worth keeping on the row (never the transcript). */
 export type AssistSnapshot = {
+  /** Server prefill only. Never a requested date or authority to book. */
+  quoteDefaultDate?: string
   addition?: boolean
   deliveryPinCheck?: { state: 'needs_locality' | 'ready' | 'review' }
   /** The Sales wording approval used to reserve this one clarification. */

@@ -570,6 +570,28 @@ describe('one-off held product question with a real conditional SQL reservation'
     }
     const quoteOne='Blue lamp is Rs 485, including free home delivery. Would you like to order one?'
     const twoQuestion='Two please! How much will it cost?'
+    it.each(['verified','first WhatsApp','first Messenger','missing','changed','invalid','earlier','product mismatch','live order'])(
+      'only accepts proven Quick Order defaults on a held quantity quote · %s',async mode=>{
+        const first=mode.startsWith('first')
+        const {run,state}=first ? await priceAfterGap(mode==='first WhatsApp',false,undefined,'I want to buy two')
+          : await priceAfterGap(true,true,quoteOne,twoQuestion,true)
+        if(first) await pg.exec("update page_post_ads set ad_name='MBM - Blue lamp - 1'")
+        const day=mode==='invalid'?'2099-02-29':mode==='earlier'?'2001-01-01':when.slice(0,10)
+        const marker=mode==='missing'?{}:{quoteDefaultDate:mode==='changed'?'2099-01-01':day}
+        const order={deliveryDate:day,productName:'Blue lamp',productId:mode==='product mismatch'?null:'111',qty:2,amount:970}
+        await pg.query(`update inbox_ai_agent_actions set assist=jsonb_set(assist||$1::jsonb,'{order}',(assist->'order')||$2::jsonb) where id=1`,[marker,order])
+        if(mode==='live order') await pg.exec("insert into deliveries values('assigned','50000000','')")
+        await Promise.all([run(),run()])
+        if(first || mode==='verified') {
+          expect(await state()).toMatchObject({decision:'sent',why:'price',reply_text:'Blue lamp — Rs 970 for 2 units, including free home delivery.'})
+          expect(send).toHaveBeenCalledTimes(1)
+          expect(send.mock.calls[0][1].body.audit).toMatchObject({orderAction:'none',sentOrder:null})
+        } else {
+          expect(send).not.toHaveBeenCalled()
+          expect(await state()).toMatchObject({decision:'held'})
+        }
+      })
+
     it.each([true,false])('verifies the previous AI invitation and current two-unit tier only once · WA %s',async wa=>{
       const {run,state}=await priceAfterGap(wa,true,quoteOne,twoQuestion,true)
       await pg.exec(`update products set bundle_prices='{"2":850}'`)
@@ -682,6 +704,74 @@ describe('one-off held product question with a real conditional SQL reservation'
           expect(send).toHaveBeenCalledTimes(1)
         } else expect(send).not.toHaveBeenCalled()
       })
+    async function returningBuyer(wa:boolean,history=true,text='Price?',earlier='Red mug is Rs 345. Free delivery.') {
+      const ctx=await priceAfterGap(wa,history,earlier,text)
+      const old=history?ctx.args.messages[0].createdAt:new Date(Date.parse(when)-3*86400_000).toISOString()
+      Object.assign(ctx.args.c.thread,{adHistory:[
+        {adId:'999',productId:'111',product:'Blue lamp',adName:'Blue lamp',clickedAt:when},
+        {adId:'888',productId:null,product:null,adName:'Red mug',clickedAt:old},
+      ]})
+      await pg.exec(`insert into products(id,name,price,is_active) values('222','Red mug',345,true);
+        update page_post_ads set ad_name='Blue lamp'`)
+      await pg.query("insert into page_post_ads(ad_id,page_id,product_id,match_confidence,ad_name) values('888',$1,'222','exact','Red mug')",[pageId])
+      await pg.query(`insert into inbox_ad_clicks(channel,page_id,phone_number_id,customer_id,ad_id,clicked_at)
+        values($1,$2,$3,$4,'888',$5)`,[wa?'whatsapp':'messenger',wa?null:pageId,wa?phoneNumberId:null,person,old])
+      if (wa) await pg.exec(`update whatsapp_conversations set first_ad_id='888';
+        update whatsapp_messages set ad_id='888',ad_source_type='ad',raw=raw||'{"referral":{"source_id":"888","source_type":"ad"}}' where id='old-in'`)
+      else {
+        await pg.query("insert into messenger_ad_refs values($1,$2,'888')",[pageId,person])
+        await pg.exec(`update messenger_messages set raw=raw||'{"referral":{"ad_id":"888"}}' where mid='old-in'`)
+      }
+      return ctx
+    }
+    it.each([
+      ['Red mug is Rs 345, including free home delivery. Would you like to order one?',1],
+      ['Red mug est à Rs 345, livraison gratuite à domicile. Souhaitez-vous commander ?',1],
+      ['Red mug is Rs 345, including free home delivery. Would you like to order one? Cancelled.',0],
+      ['Other product is Rs 345, including free home delivery. Would you like to order one?',0],
+    ] as const)('requires an exact audited invitation from the earlier ad %s',async(earlier,n)=>{
+      const {run}=await returningBuyer(true,true,'Price?',earlier)
+      await run()
+      expect(send).toHaveBeenCalledTimes(n)
+    })
+    it.each([[true,true],[false,true],[true,false],[false,false]])('uses only the latest verified price after another ad (WA %s, earlier exchange %s)',async(wa,history)=>{
+      const {run,state}=await returningBuyer(wa,history)
+      await previousCheck('history',{version:3})
+      await Promise.all([run(),run()])
+      expect(await state()).toMatchObject({decision:'sent',why:'price',reply_text:'Blue lamp — Rs 485.'})
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send.mock.calls[0][1].body.audit).toMatchObject({orderAction:'none',sentOrder:null})
+      expect((await run()).checked).toBe(0)
+    })
+    it.each([
+      [true,"update whatsapp_conversations set latest_ad_id='888'"],
+      [true,"update whatsapp_messages set raw=raw-'referral' where id='original'"],
+      [true,"update whatsapp_messages set raw=raw-'referral' where id='old-in'"],
+      [true,"update inbox_ad_clicks set clicked_at=now()-interval '1 hour' where ad_id='888'"],
+      [true,"insert into deliveries values ('pending','50000000',null)"],
+      [true,"update inbox_reply_audits set origin='manual'"],
+      [false,"update messenger_messages set raw=raw-'referral' where mid='original'"],
+      [false,"update messenger_messages set raw=raw-'referral' where mid='old-in'"],
+      [false,"insert into messenger_messages select page_id,psid,'reply','out','Hello' from messenger_messages where mid='original'"],
+      [false,"update messenger_ad_refs set ad_id='other'"],
+      [false,"insert into recruitment.control values ('{\"adIds\":[\"888\"]}')"],
+      [false,"update page_post_ads set match_confidence='weak' where ad_id='888'"],
+      [false,"update inbox_ai_agent_actions set reason='send_unavailable' where id=1"],
+    ] as const)('keeps cross-ad holds protected when source evidence differs (WA %s, %s)',async(wa,sql)=>{
+      const {run,state}=await returningBuyer(wa)
+      await previousCheck('history',{version:3})
+      await pg.exec(sql)
+      await run()
+      await pg.exec(`update inbox_ai_agent_actions set assist=jsonb_set(assist,'{heldReview,at}','"2000-01-01T00:00:00.000Z"') where id=1`)
+      expect((await run()).checked).toBe(0)
+      expect(await state()).toMatchObject({decision:'held'})
+      expect(send).not.toHaveBeenCalled()
+    })
+    it.each(['Price? Cancel mine','Need two','Please change my order','The other one?','Price of that red mug?'])('does not guess past-ad intent for %s',async text=>{
+      const {run}=await returningBuyer(false,true,text)
+      await run()
+      expect(send).not.toHaveBeenCalled()
+    })
     it.each([true,false])('answers a fresh linked price question after an audited quote exactly once (WA %s)',async wa=>{
       const {run,state}=await priceAfterGap(wa)
       await run()

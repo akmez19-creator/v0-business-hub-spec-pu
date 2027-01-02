@@ -8,10 +8,11 @@ import type { OpenOrder } from './use-customer-record'
 
 const tray = { id: 'tray', name: 'Ice tray', price: 0, bundle_prices: { 3: 475 } }
 const funnel = { id: 'funnel', name: 'Funnel', price: 475, is_b1g1: true }
+const solar = { id: 'solar', name: 'Solar Powered LED Wall Light - Set of 3', price: 875, bundle_prices: { 2: 1500 } }
 const day = '2027-01-05'
 const received = '2027-01-04T06:00:00Z'
 const catalogue = {
-  products: [tray, funnel], regions: ['Stanley'],
+  products: [tray, funnel, solar], regions: ['Stanley'],
   settings: { pageMappings: [{ match: 'Example', code: 'MBM' }] },
 }
 const lookup = { openOrders: [] as OpenOrder[], checking: false }
@@ -59,7 +60,7 @@ function fixture() {
     onOperationChange: change => { props.operation = change(props.operation) },
   }
 
-  function render(review = false, afterReview?: () => void) {
+  function render(review = false, afterReview?: () => void, chooseSet?: string) {
     const buttons = new Map<string, Action>()
     const pickers = new Map<string, Picker>()
     function visit(children: ReactNode) {
@@ -80,6 +81,12 @@ function fixture() {
       buttons.clear()
       pickers.clear()
       visit(tree)
+      if (chooseSet) {
+        const button = buttons.get(chooseSet)
+        if (!button || button.disabled) throw Error('Set choice is unavailable')
+        chooseSet = undefined
+        button.onClick()
+      }
       if (review) {
         review = false
         const button = buttons.get('Review both products')
@@ -98,7 +105,7 @@ function fixture() {
     render().buttons.get('Add another product')!.onClick()
     const first = render()
     expect(first.pickers.get('qo-product')).toMatchObject({ value: tray.id, disabled: true })
-    expect(first.pickers.get('qo-second')?.products).toEqual([funnel])
+    expect(first.pickers.get('qo-second')?.products).toEqual([funnel, solar])
     expect(first.buttons.get('Review both products')?.disabled).toBe(true)
     first.pickers.get('qo-second')!.onChange(funnel.id)
   }
@@ -231,4 +238,40 @@ it('does not label a pending sale as the unit being returned during an exchange'
   expect(render().buttons.get('Create exchange')?.disabled).toBe(true)
   expect(await controller.current!.submit()).toMatchObject({ ok: false })
   expect(post).not.toHaveBeenCalled()
+})
+
+
+it('requires a choice between pieces and sets for a named offer before creating or adding an item', async () => {
+  const { props, controller, render } = fixture()
+  const text = 'hi can I get 3 solar light plz .the sensor detection'
+  props.customerMessages = [{ fromBusiness: false, text, createdAt: received }]
+  props.draft = { ...props.draft, productId: solar.id, qty: 3 }
+  const before = render()
+  expect(before.html).toContain('Sets of 3')
+  expect(before.html).toContain('2 sets for Rs1500')
+  expect(before.html).not.toContain('3 × Solar')
+  expect(before.buttons.get('Add another product')?.disabled).toBe(true)
+  expect(before.buttons.has('3 sets · 9 pieces · Rs 2,375')).toBe(true)
+  expect(controller.current?.missing).toContain('the confirmed number of sets')
+  expect(await controller.current!.submit()).toMatchObject({ ok: false })
+  expect(post).not.toHaveBeenCalled()
+  const selected = render(false, undefined, '1 set · 3 pieces · Rs 875')
+  expect(props.draft.qty).toBe(1)
+  expect(selected.html).toContain('1 × Solar Powered LED Wall Light - Set of 3 · 3 pieces')
+  expect(controller.current?.missing).not.toContain('the confirmed number of sets')
+  expect(post).not.toHaveBeenCalled()
+  props.customerMessages = [...props.customerMessages,
+    { fromBusiness: true, text: 'Do you mean 3 pieces in total (1 set) or 3 sets (9 pieces in total)?', createdAt: received },
+    { fromBusiness: false, text: '3 pieces in total', createdAt: received }]
+  expect(render().html).not.toContain('Check the latest set count')
+  props.draft.qty = 3
+  const stale = render()
+  expect(stale.buttons.has('3 sets · 9 pieces · Rs 2,375')).toBe(false)
+  expect(stale.buttons.has('1 set · 3 pieces · Rs 875')).toBe(true)
+  expect(controller.current?.readyToCreate).toBe(false)
+  expect(await controller.current!.submit()).toMatchObject({ ok: false })
+  expect(post).not.toHaveBeenCalled()
+  props.customerMessages = [...props.customerMessages, { fromBusiness: false, text: '3 sets please', createdAt: received }]
+  props.draft.qty = 3
+  expect(render().html).toContain('3 × Solar Powered LED Wall Light - Set of 3 · 9 pieces')
 })

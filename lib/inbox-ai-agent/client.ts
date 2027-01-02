@@ -62,6 +62,8 @@ export type AssistOrder = {
 }
 
 export type AssistResponse = {
+  quoteDefaultDate?: string
+  deliveryOptions?: string[]
   addressReview?: import('@/lib/inbox/address-review').AddressReview
   success: boolean
   error?: string

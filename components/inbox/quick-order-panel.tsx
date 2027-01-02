@@ -40,6 +40,8 @@ import { amendableOrders, differentRecipients, needsOrderDateReview } from '@/li
 import { crossCheckLocality } from '@/lib/inbox/locality-crosscheck'
 import type { AddressReview } from '@/lib/inbox/address-review'
 import { quantityReview } from './quantity-review'
+import { namedSetChoice, namedSetQuestion, namedSetSize } from '@/lib/inbox/named-set'
+import { currentEnquiry, setsCounted } from '@/lib/inbox/thread-subject'
 import { CustomerOrderHistory } from './customer-order-history'
 import { OrderProductSelect } from './order-product-select'
 import { localMobile, prefillFromLastDelivery, prefillFromOpenOrder, primaryOpenOrder, useCustomerRecord } from './use-customer-record'
@@ -490,7 +492,36 @@ export function QuickOrderPanel({
   const [keptLocality, setKeptLocality] = useState<string | null>(null)
   const localityHeld = Boolean(localityCheck?.blocking) && keptLocality !== `${thread.key}|${draft.region}`
 
+  // A catalogue name can already include a paid set. In this case 3 ×
+  // the product is 9 pieces, even if a discount tier also exists for two.
+  const paidSize = !pair && !isFollowUp ? namedSetSize(product) : 0
+  const [checkedCount, setCheckedCount] = useState<string | null>(null)
+  const setReview = useMemo(() => {
+    if (!paidSize || !product || created || liveOrders.length || !customerMessages?.length) return null
+    const { turns } = currentEnquiry(customerMessages.slice(-25).map(m => ({
+      from: m.fromBusiness ? 'business' as const : 'customer' as const, text: m.text ?? '',
+      at: m.createdAt ? Date.parse(m.createdAt) : undefined,
+    })), thread.adClickedAt ?? null)
+    const asked = turns.findLastIndex(t => t.from === 'customer' && namedSetQuestion(product, t.text))
+    if (asked < 0) return null
+    const later = turns.slice(asked + 1)
+    let confirmed: number | null = null
+    for (const [i, t] of later.entries()) {
+      if (t.from !== 'customer') continue
+      const previous = later[i - 1]
+      const choice = previous?.from === 'business' ? namedSetChoice(paidSize, previous.text, t.text) : null
+      confirmed = choice ?? setsCounted(t.text) ?? confirmed
+    }
+    return { confirmed, key: JSON.stringify([thread.key, product.id, product.price, product.bundle_prices, turns[asked], confirmed, turns.at(-1)]) }
+  }, [paidSize, product, created, liveOrders.length, customerMessages, thread.adClickedAt, thread.key])
+  const checkSets = Boolean(setReview && setReview.confirmed !== draft.qty && checkedCount !== setReview.key + ':' + draft.qty)
+  const chooseQuantity = (qty: number) => {
+    if (setReview) setCheckedCount(setReview.key + ':' + qty)
+    set('qty', qty)
+  }
+
   const missing: string[] = []
+  if (checkSets) missing.push('the confirmed number of sets')
   if (!isFollowUp && lookupPending) missing.push('a successful open order check')
   if (!isFollowUp && checkDate) missing.push('Dispatch to verify the open delivery date')
   if (localityHeld && localityCheck) missing.push(`a look at the locality (the customer wrote ${localityCheck.suggestion})`)
@@ -879,21 +910,23 @@ export function QuickOrderPanel({
           <Label htmlFor="qo-product">{pair ? 'First product' : 'Product'}</Label>
           <OrderProductSelect id="qo-product" disabled={Boolean(pair)} products={products} value={draft.productId ?? ''} onChange={(id) => set('productId', id)} />
           {product && offerLabel(product) ? (
-            <p className="text-xs text-primary">{offerLabel(product)}</p>
+            <p className="text-xs text-primary">{paidSize ? offerLabel(product).replace(' for ', ' sets for ') : offerLabel(product)}</p>
           ) : null}
         </div>
 
         <div className="flex gap-2">
           <div className="flex w-[110px] flex-col gap-1.5">
-            <Label htmlFor="qo-qty">{pair && product ? pairUnitLabel(product) : 'Quantity'}</Label>
+            <Label htmlFor="qo-qty">{pair && product ? pairUnitLabel(product) : paidSize ? `Sets of ${paidSize}` : 'Quantity'}</Label>
             <Input
               id="qo-qty"
               type="number"
               min={1}
               max={MAX_QUICK_ORDER_QTY}
-              value={pair ? pair.firstQty || '' : draft.qty}
+              value={pair ? pair.firstQty || '' : checkSets ? '' : draft.qty}
+              disabled={checkSets}
+              placeholder={checkSets ? 'Check' : undefined}
               onChange={(e) => pair ? editPair({ ...pair, firstQty: Number(e.target.value) }) :
-                set('qty', Math.min(MAX_QUICK_ORDER_QTY, Math.max(1, Number(e.target.value) || 1)))}
+                chooseQuantity(Math.min(MAX_QUICK_ORDER_QTY, Math.max(1, Number(e.target.value) || 1)))}
             />
           </div>
           <div className="flex flex-1 flex-col gap-1.5">
@@ -907,6 +940,19 @@ export function QuickOrderPanel({
             />
           </div>
         </div>
+        {checkSets && product && (
+          <div role="status" className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+            <p>{setReview?.confirmed
+              ? 'Check the latest set count before saving.'
+              : `Check with the customer before saving. Do they want ${paidSize} pieces or ${paidSize} sets?`}</p>
+            {(setReview?.confirmed && setReview.confirmed <= MAX_QUICK_ORDER_QTY ? [setReview.confirmed] : [1, paidSize]).map(n => (
+              <Button type="button" key={n} variant="outline" size="sm" className="w-full"
+                disabled={readOnly || saving || aiPending} onClick={() => chooseQuantity(n)}>
+                {`${n} ${n === 1 ? 'set' : 'sets'} · ${n * paidSize} pieces · ${rupees(priceFor(product, n))}`}
+              </Button>
+            ))}
+          </div>
+        )}
         {pair ? (
           <div className="space-y-2 rounded-xl border border-primary/25 bg-primary/5 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -930,7 +976,7 @@ export function QuickOrderPanel({
           </div>
         ) : !created && !isFollowUp && !pairConflict && product ? (
           <Button type="button" variant="outline" className="w-full shrink-0 gap-2 border-dashed text-primary"
-            disabled={readOnly || saving || aiPending}
+            disabled={readOnly || saving || aiPending || checkSets}
             onClick={() => editPair({ requestId: crypto.randomUUID(), firstQty: initialPairQuantity(product, draft.qty), second: { productId: '', qty: 1 } })}>
             <PackagePlus className="size-4" aria-hidden="true" /> Add another product
           </Button>
@@ -1094,10 +1140,10 @@ export function QuickOrderPanel({
               <p className="mt-1">Save both together. Review the reply separately.</p>
             </div>}
           </div>
-        ) : !pair && product ? (
+        ) : !pair && product && !checkSets ? (
           <div className="flex items-baseline justify-between">
             <span className="text-xs text-muted-foreground">
-              {draft.qty} × {product.name}
+              {draft.qty} × {product.name}{paidSize ? ` · ${draft.qty * paidSize} pieces` : ''}
             </span>
             <span className="flex items-baseline gap-2">
               {saved > 0 ? (
