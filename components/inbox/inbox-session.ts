@@ -3,6 +3,7 @@ import type { UnifiedThread } from '@/lib/inbox/unified'
 import { whatsappConversationKey } from '@/lib/inbox/whatsapp-identity'
 import type { SpecGap } from '@/lib/inbox/product-facts'
 import type { AddressReview } from '@/lib/inbox/address-review'
+import { pairMessage, type PairDraft, type PairReceipt } from './quick-pair'
 
 export type AssistResult = {
   success: boolean
@@ -20,10 +21,14 @@ export type AssistResult = {
   unmatched?: { product: string | null; locality: string | null } | null
 }
 
+export type OrderResult = { proformaLink: string | null; pair?: PairReceipt }
+
 export type OrderOperation = {
   saving: boolean
-  created: { proformaLink: string | null } | null
-  previousCreated: { proformaLink: string | null } | null
+  created: OrderResult | null
+  previousCreated: OrderResult | null
+  pair?: PairDraft
+  pairUnverified?: boolean
   business: string
 }
 
@@ -138,7 +143,47 @@ export function seedOrderFromRecord(state: LeadSession, fields: RecordSeedFields
 }
 
 export function beginAnotherOrder(state: OrderOperation): OrderOperation {
-  return state.saving || !state.created ? state : { ...state, previousCreated: state.created, created: null }
+  if (state.saving || !state.created) return state
+  return { saving: false, business: state.business, previousCreated: state.created, created: null }
+}
+
+/** Keep each basket in the thread that opened it, including while another
+ * chat is selected. A one-item suggestion cannot confirm a two-item sale. */
+export function changeOrderOperation(state: LeadSession, update: (op: OrderOperation) => OrderOperation): LeadSession {
+  const next = update(state.orderOperation)
+  if (state.orderOperation === next) return state
+  const entering = next.pair && !state.orderOperation.pair
+  const leavingReceipt = !next.created && state.orderOperation.created?.pair
+  const dropSuggestion = (entering && state.draftOrigin === 'ai') ||
+    (leavingReceipt && state.draftOrigin === 'order' && state.draft === pairMessage(leavingReceipt))
+  return {
+    ...state,
+    ...(dropSuggestion ? { draft: '', draftVersion: state.draftVersion + 1, draftOrigin: 'manual' as const } : {}),
+    ...(entering ? { assistRequest: 0, assisting: false, assisted: true } : {}),
+    orderOperation: next,
+  }
+}
+
+export function orderReply(state: LeadSession, result: OrderResult): LeadSession {
+  if (state.draft.trim()) return state
+  const draft = result.pair ? pairMessage(result.pair)
+    : result.proformaLink ? 'Here is your order confirmation: ' + result.proformaLink : ''
+  return draft ? { ...state, draft, draftTouched: true, draftVersion: state.draftVersion + 1, draftOrigin: 'order' } : state
+}
+
+export function pairSendBlock(operation: OrderOperation, confirming: boolean, amendments: boolean, text: string) {
+  confirming ||= /\b(?:your|the|both)\s+(?:orders?|items?|products?)\s+(?:is|are|has been|have been)\s+(?:confirmed|booked|scheduled)\b/i.test(text)
+  if (!operation.created && operation.previousCreated?.pair?.lines.some(line => text.includes(line.url)) && (confirming || amendments)) {
+    return 'This reply contains a previous order link. Check the current order before confirming.'
+  }
+  if (!operation.pair && !operation.created?.pair) return null
+  if (operation.saving || operation.pairUnverified) return 'Check that both products were saved before replying.'
+  if (amendments) return 'Check the open order separately before sending this reply.'
+  const links = text.split(/\s+/)
+  if (!confirming && !operation.created?.pair?.lines.some(line => text.includes(line.url))) return null
+  if (!operation.created?.pair) return 'Review and save both products in Quick order before sending a confirmation.'
+  if (operation.created.pair.lines.some(line => links.filter(word => word === line.url).length !== 1)) return 'Include both saved proforma links once before confirming the two products.'
+  return null
 }
 
 /** A previous drop's directions don't belong to a different delivery area. */
@@ -156,6 +201,9 @@ export function editOrderField(state: LeadSession, order: OrderDraft, field: key
 /** An answer belongs to one request; edits made while it ran always win. */
 export function applyAssistResult(state: LeadSession, request: number, draftVersion: number, force: boolean, result: AssistResult): LeadSession {
   if (state.assistRequest !== request) return state
+  if (state.orderOperation.pair || state.orderOperation.created?.pair) {
+    return { ...state, assisting: false, assistError: 'Two products selected. Review the items and write the reply here.' }
+  }
   const next = { ...state, assisting: false, assistError: result.success ? null : result.error || 'Could not draft a reply', assistNotice: result.success ? result.notice ?? null : null, assistSpecGap: result.success ? result.specGap ?? null : null }
   if (!result.success) {
     // Drafting no longer waits on unreadable media, so this should not come back;

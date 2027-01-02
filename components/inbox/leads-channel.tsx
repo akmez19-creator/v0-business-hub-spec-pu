@@ -67,7 +67,7 @@ import { LeadConversation, type CommentModeration } from './lead-conversation'
 import { OrderNumberFromChat } from './order-number-from-chat'
 import { QuickOrderPanel, type QuickOrderController } from './quick-order-panel'
 import { containsExchangeTemplate, isOrderConfirmationMessage, moveConfirmedDay } from '@/lib/inbox/assist-prompt'
-import { applyAssistResult, completeSend, editOrderField, newLeadSession, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, stopSalesAssist, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
+import { applyAssistResult, changeOrderOperation, completeSend, editOrderField, newLeadSession, orderReply, pairSendBlock, readInbox, seedOrderFromRecord, seedOrderFromThread, stableThreadKey, stableMessengerTranscriptUrl, stopSalesAssist, type AssistResult, type LeadSession, type OrderOperation } from './inbox-session'
 import { STAFF_CONVERSATION_EVENT, staffConversationIdentity, staffConversationThread } from './staff-conversation'
 import type { CommentItem } from './comments-channel'
 import { clientSilentWithin, groupCustomerReplies, inboxInvalidationKeys, isAwaitingCustomer, isWaitingOnUs, jobAdList, jobReviewWaiting, jobCommentWaiting, manualCustomerReview, privateRecruitmentWaiting, leadWaiting, leadWaiting24h, latestActivityAt, needsCall, needsReplyWithin, NEEDS_REPLY_WINDOW_MS, newestConversations, presentTranscript, visibleSelection, whatsappAcceptedWarning, type PresentedLeadMessage, type QueueView } from './inbox-behavior'
@@ -261,10 +261,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   }, [updateSession])
 
   const updateOrderOperation = useCallback((update: (value: OrderOperation) => OrderOperation) => {
-    if (selectedKey) updateSession(selectedKey, (state) => {
-      const next = update(state.orderOperation)
-      return next === state.orderOperation ? state : { ...state, orderOperation: next }
-    })
+    if (selectedKey) updateSession(selectedKey, state => changeOrderOperation(state, update))
   }, [selectedKey, updateSession])
   const session = selectedKey ? sessions[selectedKey] ?? newLeadSession() : newLeadSession()
   const { draft, order, assisting, assistError, assistNotice, assistSpecGap, unmatched, sending } = session
@@ -746,7 +743,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
   // Drafting only waits for states that clear on their own. Content the AI
   // cannot read no longer pauses it: the agent could never fix that by looking,
   // so the draft is written and the gap is reported instead.
-  const aiBlockedReason = selected && (jobAdList(selected) || jobSelection)
+  const aiBlockedReason = session.orderOperation.pair || session.orderOperation.created?.pair
+    ? 'Two products selected. Review both items in Quick order before confirming.'
+    : selected && (jobAdList(selected) || jobSelection)
     ? 'This chat has recruitment activity. Check the latest messages before replying.'
     : selected?.jobAdComment
     ? 'Job comment · Reply manually. This message goes to their private inbox.'
@@ -961,6 +960,9 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
         throw new Error('Order confirmation blocked in the job list. Check the conversation in All before creating an order.')
       }
       const quickOrder = allowOrder ? orderController.current : null
+      const pairBlock = pairSendBlock(session.orderOperation, isOrderConfirmationMessage(text) || containsExchangeTemplate(text),
+        Boolean(quickOrder?.pendingAmendments.length), text)
+      if (pairBlock) throw new Error(pairBlock)
       if (quickOrder?.quantityBlock) throw new Error(quickOrder.quantityBlock)
       // Captured before anything is applied: applying empties the list.
       const promisedAmendments = quickOrder?.pendingAmendments.map((a) => ({ field: a.field, from: a.from, to: a.to })) ?? []
@@ -1011,7 +1013,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
         orderAction,
         salesType: session.order.salesType ?? null,
         aiOrder: auditedOrder(session.aiOrder),
-        sentOrder: session.replyOnly ? null : auditedOrder(session.order),
+        sentOrder: session.replyOnly || session.orderOperation.pair || session.orderOperation.created?.pair ? null : auditedOrder(session.order),
         touchedFields: Object.entries(session.orderTouched).filter(([, touched]) => touched).map(([field]) => field),
         amendments: promisedAmendments.length ? promisedAmendments : null,
         hasAttachment: Boolean(attachment),
@@ -1731,7 +1733,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 attachment={session.attachment} mediaProductId={session.order.productId ?? selected.productId ?? null}
                 onAttach={(attachment) => updateSession(selected.key, (state) => ({ ...state, attachment }))}
                 onRemoveAttachment={() => updateSession(selected.key, (state) => ({ ...state, attachment: null }))}
-              sendCreatesOrder={allowOrder && !session.orderOperation.created && (isOrderConfirmationMessage(draft) || containsExchangeTemplate(draft)) && session.order.contact1.replace(/\D/g, '').length > 0}
+              sendCreatesOrder={allowOrder && !session.orderOperation.created && !session.orderOperation.pair && (isOrderConfirmationMessage(draft) || containsExchangeTemplate(draft)) && session.order.contact1.replace(/\D/g, '').length > 0}
               sendUpdatesOrder={allowOrder ? orderUpdateLabels || null : null}
               quantityBlock={allowOrder ? quantityBlock : null}
               onDismissSendError={() => clearSendError(selected.key)} aiPending={assisting} aiError={assistError} aiNotice={assistNotice} aiSpecGap={assistSpecGap}
@@ -1756,8 +1758,7 @@ export function LeadsChannel({ active = true, viewer = null, deliveryConversatio
                 aiRegion={session.aiOrder?.region ?? null}
                 addressReview={session.addressReview}
                 aiPending={assisting} unmatched={unmatched} onPrefill={prefillOrder}
-                onOrderCreated={({ proformaLink }) => updateSession(selected.key, (state) => proformaLink && !state.draft.trim()
-                  ? { ...state, draft: 'Here is your order confirmation: ' + proformaLink, draftTouched: true, draftVersion: state.draftVersion + 1, draftOrigin: 'order' } : state)}
+                onOrderCreated={(result) => updateSession(selected.key, (state) => orderReply(state, result))}
                 // An existing order's receipt is appended, never overwriting what the agent already wrote.
                 onInsertReceipt={(url) => updateSession(selected.key, (state) => state.draft.includes(url) ? state : {
                   ...state,
